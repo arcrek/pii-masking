@@ -10,10 +10,18 @@ from app.contracts.pii_taxonomy import (
     map_raw_label,
 )
 from app.contracts.geometry import (
+    AffineMatrix2D,
+    PageTransforms,
     VisualRect,
     UnrotRect,
+    build_page_transforms,
     visual_to_unrot_rect,
     unrot_to_visual_rect,
+    ocr_quad_to_visual_rect,
+    ocr_bbox_to_visual_rect,
+    unrot_to_pdf_user_rect,
+    pdf_user_to_unrot_rect,
+    merge_line_rects,
     clamp_and_pad_rect,
 )
 from app.contracts.document_ir import (
@@ -45,10 +53,18 @@ __all__ = [
     "ALL_CANONICAL_MAPPINGS",
     "map_raw_label",
     # Geometry
+    "AffineMatrix2D",
+    "PageTransforms",
     "VisualRect",
     "UnrotRect",
+    "build_page_transforms",
     "visual_to_unrot_rect",
     "unrot_to_visual_rect",
+    "ocr_quad_to_visual_rect",
+    "ocr_bbox_to_visual_rect",
+    "unrot_to_pdf_user_rect",
+    "pdf_user_to_unrot_rect",
+    "merge_line_rects",
     "clamp_and_pad_rect",
     # Document IR
     "PageClassification",

@@ -86,12 +86,19 @@ class PageIR:
     visual_width: float
     visual_height: float
     rotation_deg: int  # 0, 90, 180, 270
-    cropbox: List[float]  # [x0, y0, x1, y1]
+    cropbox: List[float]  # [x0, y0, x1, y1] in unrotated MediaBox-relative top-left points
+    mediabox: Optional[List[float]] = None  # [x0, y0, x1, y1] in top-left PDF page points
     has_untrusted_ocr_layer: bool = False
+    normalized_text: str = ""
     tokens: List[TokenIR] = field(default_factory=list)
     entities: List[CanonicalEntity] = field(default_factory=list)
     regions: List[RegionPayload] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+
+    @property
+    def visual_rect(self) -> List[float]:
+        """Return canonical visual CropBox bounds [0.0, 0.0, visual_width, visual_height]."""
+        return [0.0, 0.0, self.visual_width, self.visual_height]
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -103,8 +110,11 @@ class PageIR:
             "visual_width": self.visual_width,
             "visual_height": self.visual_height,
             "rotation_deg": self.rotation_deg,
+            "mediabox": self.mediabox,
             "cropbox": self.cropbox,
+            "visual_rect": self.visual_rect,
             "has_untrusted_ocr_layer": self.has_untrusted_ocr_layer,
+            "normalized_text": self.normalized_text,
             "tokens": [t.to_dict() for t in self.tokens],
             "entities": [e.to_dict() for e in self.entities],
             "regions": [r.to_dict() for r in self.regions],

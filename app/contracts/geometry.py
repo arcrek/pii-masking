@@ -1,21 +1,87 @@
-"""Pure-math coordinate transform utilities (CORE-02 Geometry Law).
+"""Coordinate transform utilities (CORE-02).
 
-Coordinates Invariant:
-- Stored in DB & sent to FE viewer: visual (rotated) top-left CropBox coordinates
-  (x0, y0, x1, y1) where 0 <= x0 < x1 <= visual_width, 0 <= y0 < y1 <= visual_height.
-- Used inside PDF redaction (PyMuPDF add_redact_annot): unrotated CropBox coordinates.
-- Rotation is one of: 0, 90, 180, 270 degrees clockwise.
+Persisted regions and FE viewer use visual (rotated) top-left CropBox coords;
+PyMuPDF text/redaction APIs use unrotated CropBox coords.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple
+
+
+@dataclass(frozen=True)
+class AffineMatrix2D:
+    """Row-vector 2D affine matrix (a, b, c, d, e, f) matching PyMuPDF Matrix."""
+
+    a: float
+    b: float
+    c: float
+    d: float
+    e: float
+    f: float
+
+    @classmethod
+    def identity(cls) -> AffineMatrix2D:
+        return cls(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+    @classmethod
+    def scale(cls, sx: float, sy: Optional[float] = None) -> AffineMatrix2D:
+        sy_val = sx if sy is None else sy
+        return cls(float(sx), 0.0, 0.0, float(sy_val), 0.0, 0.0)
+
+    @classmethod
+    def from_opencv_2x3(cls, mat: Sequence[Sequence[float]]) -> AffineMatrix2D:
+        if len(mat) != 2 or len(mat[0]) != 3 or len(mat[1]) != 3:
+            raise ValueError("Expected a 2x3 OpenCV affine matrix.")
+        m00, m01, m02 = float(mat[0][0]), float(mat[0][1]), float(mat[0][2])
+        m10, m11, m12 = float(mat[1][0]), float(mat[1][1]), float(mat[1][2])
+        # OpenCV uses column vectors, so transpose the 2x2 block for row-vector math.
+        return cls(a=m00, b=m10, c=m01, d=m11, e=m02, f=m12)
+
+    def to_tuple(self) -> Tuple[float, float, float, float, float, float]:
+        return (self.a, self.b, self.c, self.d, self.e, self.f)
+
+    def __matmul__(self, other: AffineMatrix2D) -> AffineMatrix2D:
+        return AffineMatrix2D(
+            a=self.a * other.a + self.b * other.c,
+            b=self.a * other.b + self.b * other.d,
+            c=self.c * other.a + self.d * other.c,
+            d=self.c * other.b + self.d * other.d,
+            e=self.e * other.a + self.f * other.c + other.e,
+            f=self.e * other.b + self.f * other.d + other.f,
+        )
+
+    def inverse(self) -> AffineMatrix2D:
+        det = self.a * self.d - self.b * self.c
+        if abs(det) < 1e-12:
+            raise ValueError("Singular affine matrix cannot be inverted.")
+        ia = self.d / det
+        ib = -self.b / det
+        ic = -self.c / det
+        id_ = self.a / det
+        ie = -(self.e * ia + self.f * ic)
+        if_ = -(self.e * ib + self.f * id_)
+        return AffineMatrix2D(ia, ib, ic, id_, ie, if_)
+
+    def apply_point(self, x: float, y: float) -> Tuple[float, float]:
+        return (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
+
+    def apply_quad(self, points: Iterable[Tuple[float, float]]) -> List[Tuple[float, float]]:
+        return [self.apply_point(float(px), float(py)) for px, py in points]
+
+    def apply_rect(self, rect: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
+        x0, y0, x1, y1 = rect
+        pts = self.apply_quad([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return (min(xs), min(ys), max(xs), max(ys))
 
 
 @dataclass(frozen=True)
 class VisualRect:
-    """A bounding rectangle in visual (rotated) top-left CropBox coordinates."""
+    """Bounding box in visual (rotated) top-left CropBox coordinates."""
+
     x0: float
     y0: float
     x1: float
@@ -46,14 +112,15 @@ class VisualRect:
         iy1 = min(self.y1, other.y1)
         if ix1 <= ix0 or iy1 <= iy0:
             return 0.0
-        intersection = (ix1 - ix0) * (iy1 - iy0)
-        union = (self.width * self.height) + (other.width * other.height) - intersection
-        return intersection / union if union > 0 else 0.0
+        inter = (ix1 - ix0) * (iy1 - iy0)
+        union = (self.width * self.height) + (other.width * other.height) - inter
+        return inter / union if union > 0 else 0.0
 
 
 @dataclass(frozen=True)
 class UnrotRect:
-    """A bounding rectangle in unrotated PDF CropBox coordinates."""
+    """Bounding box in unrotated PDF CropBox coordinates."""
+
     x0: float
     y0: float
     x1: float
@@ -67,62 +134,35 @@ class UnrotRect:
         return (self.x0, self.y0, self.x1, self.y1)
 
 
+def _rect_tuple(rect: VisualRect | UnrotRect | Sequence[float]) -> Tuple[float, float, float, float]:
+    if isinstance(rect, (VisualRect, UnrotRect)):
+        return rect.as_tuple()
+    return (float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3]))
+
+
+def _rotation_matrix_cw(unrot_width: float, unrot_height: float, rotation_deg: int) -> AffineMatrix2D:
+    rot = rotation_deg % 360
+    if rot == 0:
+        return AffineMatrix2D.identity()
+    if rot == 90:
+        return AffineMatrix2D(0.0, 1.0, -1.0, 0.0, float(unrot_height), 0.0)
+    if rot == 180:
+        return AffineMatrix2D(-1.0, 0.0, 0.0, -1.0, float(unrot_width), float(unrot_height))
+    if rot == 270:
+        return AffineMatrix2D(0.0, -1.0, 1.0, 0.0, 0.0, float(unrot_width))
+    raise ValueError(f"Unsupported rotation angle: {rotation_deg}. Must be 0, 90, 180, or 270.")
+
+
 def visual_to_unrot_rect(
     visual_rect: VisualRect | Tuple[float, float, float, float],
     unrot_width: float,
     unrot_height: float,
     rotation_deg: int = 0,
 ) -> UnrotRect:
-    """Convert visual (rotated) top-left CropBox rect to unrotated CropBox rect.
-
-    Args:
-        visual_rect: (x0, y0, x1, y1) in visual top-left coordinates.
-        unrot_width: Width of the unrotated page in points (W).
-        unrot_height: Height of the unrotated page in points (H).
-        rotation_deg: Clockwise rotation in degrees (0, 90, 180, 270).
-
-    Returns:
-        UnrotRect in unrotated space.
-    """
-    if isinstance(visual_rect, (tuple, list)):
-        vx0, vy0, vx1, vy1 = visual_rect
-    else:
-        vx0, vy0, vx1, vy1 = visual_rect.x0, visual_rect.y0, visual_rect.x1, visual_rect.y1
-
-    rot = rotation_deg % 360
-
-    if rot == 0:
-        ux0, uy0, ux1, uy1 = vx0, vy0, vx1, vy1
-    elif rot == 90:
-        # 90 deg CW: visual_w = unrot_h, visual_h = unrot_w
-        # Forward: vx = H - uy, vy = ux
-        # Inverse: ux = vy, uy = H - vx
-        ux0 = vy0
-        uy0 = unrot_height - vx1
-        ux1 = vy1
-        uy1 = unrot_height - vx0
-    elif rot == 180:
-        # 180 deg CW: visual_w = unrot_w, visual_h = unrot_h
-        # Forward: vx = W - ux, vy = H - uy
-        # Inverse: ux = W - vx, uy = H - vy
-        ux0 = unrot_width - vx1
-        uy0 = unrot_height - vy1
-        ux1 = unrot_width - vx0
-        uy1 = unrot_height - vy0
-    elif rot == 270:
-        # 270 deg CW: visual_w = unrot_h, visual_h = unrot_w
-        # Forward: vx = uy, vy = W - ux
-        # Inverse: ux = W - vy, uy = vx
-        ux0 = unrot_width - vy1
-        uy0 = vx0
-        ux1 = unrot_width - vy0
-        uy1 = vx1
-    else:
-        raise ValueError(f"Unsupported rotation angle: {rotation_deg}. Must be 0, 90, 180, or 270.")
-
-    min_x, max_x = min(ux0, ux1), max(ux0, ux1)
-    min_y, max_y = min(uy0, uy1), max(uy0, uy1)
-    return UnrotRect(min_x, min_y, max_x, max_y)
+    """Convert visual top-left CropBox rect to unrotated CropBox rect."""
+    coords = _rect_tuple(visual_rect)
+    ux0, uy0, ux1, uy1 = _rotation_matrix_cw(unrot_width, unrot_height, rotation_deg).inverse().apply_rect(coords)
+    return UnrotRect(ux0, uy0, ux1, uy1)
 
 
 def unrot_to_visual_rect(
@@ -131,41 +171,10 @@ def unrot_to_visual_rect(
     unrot_height: float,
     rotation_deg: int = 0,
 ) -> VisualRect:
-    """Convert unrotated CropBox rect to visual (rotated) top-left CropBox rect."""
-    if isinstance(unrot_rect, (tuple, list)):
-        ux0, uy0, ux1, uy1 = unrot_rect
-    else:
-        ux0, uy0, ux1, uy1 = unrot_rect.x0, unrot_rect.y0, unrot_rect.x1, unrot_rect.y1
-
-    rot = rotation_deg % 360
-
-    if rot == 0:
-        vx0, vy0, vx1, vy1 = ux0, uy0, ux1, uy1
-    elif rot == 90:
-        # 90 deg CW: visual_w = unrot_h, visual_h = unrot_w
-        # vx = H - uy, vy = ux
-        vx0 = unrot_height - uy1
-        vy0 = ux0
-        vx1 = unrot_height - uy0
-        vy1 = ux1
-    elif rot == 180:
-        # 180 deg CW:
-        vx0 = unrot_width - ux1
-        vy0 = unrot_height - uy1
-        vx1 = unrot_width - ux0
-        vy1 = unrot_height - uy0
-    elif rot == 270:
-        # 270 deg CW:
-        vx0 = uy0
-        vy0 = unrot_width - ux1
-        vx1 = uy1
-        vy1 = unrot_width - ux0
-    else:
-        raise ValueError(f"Unsupported rotation angle: {rotation_deg}. Must be 0, 90, 180, or 270.")
-
-    min_x, max_x = min(vx0, vx1), max(vx0, vx1)
-    min_y, max_y = min(vy0, vy1), max(vy0, vy1)
-    return VisualRect(min_x, min_y, max_x, max_y)
+    """Convert unrotated CropBox rect to visual top-left CropBox rect."""
+    coords = _rect_tuple(unrot_rect)
+    vx0, vy0, vx1, vy1 = _rotation_matrix_cw(unrot_width, unrot_height, rotation_deg).apply_rect(coords)
+    return VisualRect(vx0, vy0, vx1, vy1)
 
 
 def clamp_and_pad_rect(
@@ -174,12 +183,178 @@ def clamp_and_pad_rect(
     max_height: float,
     padding: float = 1.5,
 ) -> VisualRect:
-    """Add safety padding in points and clamp strictly to page visual boundary."""
-    # Guard against completely out-of-bounds rects
+    """Pad rect in points and clamp within [0, max_width] x [0, max_height]."""
     clamped_x0 = max(0.0, min(rect.x0 - padding, max_width))
     clamped_y0 = max(0.0, min(rect.y0 - padding, max_height))
     clamped_x1 = max(clamped_x0, min(rect.x1 + padding, max_width))
     clamped_y1 = max(clamped_y0, min(rect.y1 + padding, max_height))
-
-    # If collapsed at border, ensure minimal non-negative span
     return VisualRect(x0=clamped_x0, y0=clamped_y0, x1=clamped_x1, y1=clamped_y1)
+
+
+@dataclass(frozen=True)
+class PageTransforms:
+    """Affine transforms linking unrotated, visual, OCR pixel, and ISO PDF user spaces."""
+
+    unrot_width: float
+    unrot_height: float
+    visual_width: float
+    visual_height: float
+    rotation_deg: int
+    cropbox: Tuple[float, float, float, float]
+    mediabox: Tuple[float, float, float, float]
+    dpi: float
+    unrot_to_visual: AffineMatrix2D
+    visual_to_unrot: AffineMatrix2D
+    visual_to_pixel: AffineMatrix2D
+    pixel_to_visual: AffineMatrix2D
+    pixel_to_unrot: AffineMatrix2D
+    unrot_to_pdf_user: AffineMatrix2D
+    pdf_user_to_unrot: AffineMatrix2D
+
+
+def build_page_transforms(
+    unrot_width: float,
+    unrot_height: float,
+    rotation_deg: int = 0,
+    cropbox: Optional[Sequence[float]] = None,
+    mediabox: Optional[Sequence[float]] = None,
+    dpi: float = 300.0,
+    deskew_cv2_matrix: Optional[Sequence[Sequence[float]]] = None,
+) -> PageTransforms:
+    """Build forward and inverse transforms for a single PDF page."""
+    if unrot_width <= 0 or unrot_height <= 0:
+        raise ValueError(f"Page dimensions must be positive, got ({unrot_width}, {unrot_height}).")
+    if dpi <= 0:
+        raise ValueError(f"DPI must be positive, got {dpi}.")
+
+    rot = rotation_deg % 360
+    unrot_to_vis = _rotation_matrix_cw(unrot_width, unrot_height, rot)
+    vis_to_unrot = unrot_to_vis.inverse()
+
+    if cropbox is None:
+        crop_tuple = (0.0, 0.0, float(unrot_width), float(unrot_height))
+    elif len(cropbox) != 4:
+        raise ValueError("cropbox must have 4 elements [x0, y0, x1, y1].")
+    else:
+        crop_tuple = (float(cropbox[0]), float(cropbox[1]), float(cropbox[2]), float(cropbox[3]))
+
+    if mediabox is None:
+        media_tuple = (0.0, 0.0, crop_tuple[2], crop_tuple[3])
+    elif len(mediabox) != 4:
+        raise ValueError("mediabox must have 4 elements [x0, y0, x1, y1].")
+    else:
+        media_tuple = (float(mediabox[0]), float(mediabox[1]), float(mediabox[2]), float(mediabox[3]))
+
+    vis_w = float(unrot_height if rot in (90, 270) else unrot_width)
+    vis_h = float(unrot_width if rot in (90, 270) else unrot_height)
+
+    scale = float(dpi) / 72.0
+    m_scale = AffineMatrix2D.scale(scale, scale)
+    m_deskew = (
+        AffineMatrix2D.from_opencv_2x3(deskew_cv2_matrix)
+        if deskew_cv2_matrix is not None
+        else AffineMatrix2D.identity()
+    )
+
+    vis_to_px = m_scale @ m_deskew
+    px_to_vis = m_deskew.inverse() @ m_scale.inverse()
+    px_to_unrot = px_to_vis @ vis_to_unrot
+
+    # PyMuPDF page.cropbox.x0 already includes any MediaBox x0 offset.
+    _, _, _, my1 = media_tuple
+    cx0, cy0, _, _ = crop_tuple
+    unrot_to_pdf_user = AffineMatrix2D(1.0, 0.0, 0.0, -1.0, cx0, my1 - cy0)
+    pdf_user_to_unrot = unrot_to_pdf_user.inverse()
+
+    return PageTransforms(
+        unrot_width=float(unrot_width),
+        unrot_height=float(unrot_height),
+        visual_width=vis_w,
+        visual_height=vis_h,
+        rotation_deg=rot,
+        cropbox=crop_tuple,
+        mediabox=media_tuple,
+        dpi=float(dpi),
+        unrot_to_visual=unrot_to_vis,
+        visual_to_unrot=vis_to_unrot,
+        visual_to_pixel=vis_to_px,
+        pixel_to_visual=px_to_vis,
+        pixel_to_unrot=px_to_unrot,
+        unrot_to_pdf_user=unrot_to_pdf_user,
+        pdf_user_to_unrot=pdf_user_to_unrot,
+    )
+
+
+def ocr_quad_to_visual_rect(
+    quad_points: Sequence[Tuple[float, float]],
+    transforms: PageTransforms,
+    clamp: bool = True,
+) -> VisualRect:
+    """Project an OCR pixel polygon back to visual CropBox points."""
+    if not quad_points:
+        raise ValueError("quad_points must not be empty.")
+    vis_pts = transforms.pixel_to_visual.apply_quad(quad_points)
+    xs = [p[0] for p in vis_pts]
+    ys = [p[1] for p in vis_pts]
+    rect = VisualRect(min(xs), min(ys), max(xs), max(ys))
+    if clamp:
+        return clamp_and_pad_rect(rect, transforms.visual_width, transforms.visual_height, padding=0.0)
+    return rect
+
+
+def ocr_bbox_to_visual_rect(
+    pixel_bbox: Tuple[float, float, float, float],
+    transforms: PageTransforms,
+    clamp: bool = True,
+) -> VisualRect:
+    """Project an axis-aligned OCR pixel bbox to visual CropBox points."""
+    px0, py0, px1, py1 = pixel_bbox
+    if px0 > px1 or py0 > py1:
+        raise ValueError(f"Invalid OCR pixel bbox: {pixel_bbox}")
+    quad = [(px0, py0), (px1, py0), (px1, py1), (px0, py1)]
+    return ocr_quad_to_visual_rect(quad, transforms, clamp=clamp)
+
+
+def unrot_to_pdf_user_rect(
+    unrot_rect: UnrotRect | Tuple[float, float, float, float],
+    transforms: PageTransforms,
+) -> Tuple[float, float, float, float]:
+    """Convert unrotated CropBox rect to bottom-left ISO PDF user space."""
+    return transforms.unrot_to_pdf_user.apply_rect(_rect_tuple(unrot_rect))
+
+
+def pdf_user_to_unrot_rect(
+    pdf_user_rect: Tuple[float, float, float, float],
+    transforms: PageTransforms,
+) -> UnrotRect:
+    """Convert bottom-left ISO PDF user space rect to UnrotRect."""
+    ux0, uy0, ux1, uy1 = transforms.pdf_user_to_unrot.apply_rect(pdf_user_rect)
+    return UnrotRect(ux0, uy0, ux1, uy1)
+
+
+def merge_line_rects(
+    rects: Sequence[VisualRect],
+    y_tolerance: float = 3.0,
+    x_gap_tolerance: float = 12.0,
+) -> List[VisualRect]:
+    """Merge token boxes sitting on the same visual line."""
+    if not rects:
+        return []
+    ordered = sorted(rects, key=lambda r: (round(r.y0 / max(y_tolerance, 1e-6)), r.y0, r.x0))
+    merged: List[VisualRect] = [ordered[0]]
+    for rect in ordered[1:]:
+        prev = merged[-1]
+        prev_cy = 0.5 * (prev.y0 + prev.y1)
+        curr_cy = 0.5 * (rect.y0 + rect.y1)
+        same_line = abs(prev_cy - curr_cy) <= max(y_tolerance, 0.45 * min(prev.height, rect.height))
+        close_x = rect.x0 <= prev.x1 + x_gap_tolerance and prev.x0 <= rect.x1 + x_gap_tolerance
+        if same_line and close_x:
+            merged[-1] = VisualRect(
+                x0=min(prev.x0, rect.x0),
+                y0=min(prev.y0, rect.y0),
+                x1=max(prev.x1, rect.x1),
+                y1=max(prev.y1, rect.y1),
+            )
+        else:
+            merged.append(rect)
+    return merged

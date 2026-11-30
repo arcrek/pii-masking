@@ -13,10 +13,17 @@ from app.contracts.pii_taxonomy import (
     map_raw_label,
 )
 from app.contracts.geometry import (
+    AffineMatrix2D,
     VisualRect,
     UnrotRect,
+    build_page_transforms,
     visual_to_unrot_rect,
     unrot_to_visual_rect,
+    ocr_quad_to_visual_rect,
+    ocr_bbox_to_visual_rect,
+    unrot_to_pdf_user_rect,
+    pdf_user_to_unrot_rect,
+    merge_line_rects,
     clamp_and_pad_rect,
 )
 from app.contracts.document_ir import (
@@ -275,3 +282,180 @@ class TestPhase01Contracts(unittest.TestCase):
             max_attempts=3,
         )
         self.assertEqual(job.to_dict()["status"], "RUNNING")
+
+    def test_core02_nonzero_cropbox_pymupdf_parity_and_iso_user_space(self) -> None:
+        """Verify non-zero CropBox + rotation parity with PyMuPDF and ISO 32000-1 round-trips."""
+        import pymupdf
+
+        mediabox = [0.0, 0.0, 612.0, 792.0]
+        cropbox = [50.0, 60.0, 562.0, 732.0]
+        unrot_w = cropbox[2] - cropbox[0]
+        unrot_h = cropbox[3] - cropbox[1]
+        sample_unrot = UnrotRect(100.0, 120.0, 200.0, 160.0)
+
+        doc = pymupdf.open()
+        for rot in (0, 90, 180, 270):
+            page = doc.new_page(width=612.0, height=792.0)
+            page.set_cropbox(pymupdf.Rect(*cropbox))
+            page.set_rotation(rot)
+
+            transforms = build_page_transforms(
+                unrot_width=unrot_w,
+                unrot_height=unrot_h,
+                rotation_deg=rot,
+                cropbox=cropbox,
+                mediabox=mediabox,
+                dpi=300.0,
+            )
+
+            self.assertAlmostEqual(transforms.visual_width, float(page.rect.width), places=4)
+            self.assertAlmostEqual(transforms.visual_height, float(page.rect.height), places=4)
+
+            pymupdf_vis = pymupdf.Rect(*sample_unrot.as_tuple()) * page.rotation_matrix
+            our_vis = transforms.unrot_to_visual.apply_rect(sample_unrot.as_tuple())
+            for a, b in zip(our_vis, (pymupdf_vis.x0, pymupdf_vis.y0, pymupdf_vis.x1, pymupdf_vis.y1)):
+                self.assertAlmostEqual(a, b, places=4)
+
+            back_unrot = transforms.visual_to_unrot.apply_rect(our_vis)
+            for a, b in zip(back_unrot, sample_unrot.as_tuple()):
+                self.assertAlmostEqual(a, b, places=4)
+
+            page.insert_text((sample_unrot.x0, sample_unrot.y0), "ISO")
+            tm_match = re.search(r"1 0 0 1 ([\d.-]+) ([\d.-]+) Tm", page.read_contents().decode("latin1"))
+            self.assertIsNotNone(tm_match)
+            stream_px, stream_py = float(tm_match.group(1)), float(tm_match.group(2))
+            mapped_px, mapped_py = transforms.unrot_to_pdf_user.apply_point(sample_unrot.x0, sample_unrot.y0)
+            self.assertAlmostEqual(mapped_px, stream_px, places=4)
+            self.assertAlmostEqual(mapped_py, stream_py, places=4)
+            if rot == 0:
+                pymupdf_pdf_user = pymupdf.Rect(*sample_unrot.as_tuple()) * (~page.transformation_matrix)
+                pdf_user_check = unrot_to_pdf_user_rect(sample_unrot, transforms)
+                for a, b in zip(pdf_user_check, (pymupdf_pdf_user.x0, pymupdf_pdf_user.y0, pymupdf_pdf_user.x1, pymupdf_pdf_user.y1)):
+                    self.assertAlmostEqual(a, b, places=4)
+
+            pdf_user = unrot_to_pdf_user_rect(sample_unrot, transforms)
+            recovered_unrot = pdf_user_to_unrot_rect(pdf_user, transforms)
+            for a, b in zip(recovered_unrot.as_tuple(), sample_unrot.as_tuple()):
+                self.assertAlmostEqual(a, b, places=4)
+
+        nz_doc = pymupdf.open()
+        nz_page = nz_doc.new_page(width=612.0, height=792.0)
+        nz_doc.xref_set_key(nz_page.xref, "MediaBox", "[100 100 712 892]")
+        nz_doc.xref_set_key(nz_page.xref, "CropBox", "[150 160 662 832]")
+        nz_transforms = build_page_transforms(
+            unrot_width=float(nz_page.cropbox.width),
+            unrot_height=float(nz_page.cropbox.height),
+            rotation_deg=0,
+            cropbox=[float(nz_page.cropbox.x0), float(nz_page.cropbox.y0), float(nz_page.cropbox.x1), float(nz_page.cropbox.y1)],
+            mediabox=[float(nz_page.mediabox.x0), float(nz_page.mediabox.y0), float(nz_page.mediabox.x1), float(nz_page.mediabox.y1)],
+        )
+        nz_pdf_user = unrot_to_pdf_user_rect(sample_unrot, nz_transforms)
+        nz_pymupdf = pymupdf.Rect(*sample_unrot.as_tuple()) * (~nz_page.transformation_matrix)
+        for a, b in zip(nz_pdf_user, (nz_pymupdf.x0, nz_pymupdf.y0, nz_pymupdf.x1, nz_pymupdf.y1)):
+            self.assertAlmostEqual(a, b, places=4)
+        self.assertEqual(nz_pdf_user, (250.0, 672.0, 350.0, 712.0))
+
+    def test_core02_opencv_deskew_transpose_and_ocr_roundtrip(self) -> None:
+        import cv2
+        import numpy as np
+
+        cropbox = [50.0, 60.0, 562.0, 732.0]
+        unrot_w = cropbox[2] - cropbox[0]
+        unrot_h = cropbox[3] - cropbox[1]
+        dpi = 300.0
+        scale = dpi / 72.0
+        gt_vis = (120.0, 140.0, 260.0, 162.0)
+
+        for rot in (0, 90, 180, 270):
+            vis_w = unrot_h if rot in (90, 270) else unrot_w
+            vis_h = unrot_w if rot in (90, 270) else unrot_h
+            img_w, img_h = int(round(vis_w * scale)), int(round(vis_h * scale))
+            px_center = (0.5 * img_w, 0.5 * img_h)
+
+            src = np.full((img_h, img_w), 255, dtype=np.uint8)
+            px0, py0, px1, py1 = [int(round(v * scale)) for v in gt_vis]
+            src[py0:py1, px0:px1] = 0
+
+            for angle in (-5.0, 3.5, 5.0):
+                m_cv = cv2.getRotationMatrix2D(px_center, angle, 1.0)
+                warped = cv2.warpAffine(src, m_cv, (img_w, img_h), borderValue=255)
+                ys, xs = np.where(warped < 128)
+                pts = np.column_stack([xs, ys]).astype(np.float32)
+                warped_quad = [tuple(pt) for pt in cv2.boxPoints(cv2.minAreaRect(pts))]
+
+                transforms = build_page_transforms(
+                    unrot_width=unrot_w,
+                    unrot_height=unrot_h,
+                    rotation_deg=rot,
+                    cropbox=cropbox,
+                    dpi=dpi,
+                    deskew_cv2_matrix=m_cv,
+                )
+
+                recovered_vis = ocr_quad_to_visual_rect(warped_quad, transforms, clamp=True)
+                self.assertLessEqual(abs(recovered_vis.x0 - gt_vis[0]), 1.5)
+                self.assertLessEqual(abs(recovered_vis.y0 - gt_vis[1]), 1.5)
+                self.assertLessEqual(abs(recovered_vis.x1 - gt_vis[2]), 1.5)
+                self.assertLessEqual(abs(recovered_vis.y1 - gt_vis[3]), 1.5)
+
+                untransposed = AffineMatrix2D(
+                    float(m_cv[0][0]), float(m_cv[0][1]), float(m_cv[1][0]), float(m_cv[1][1]), float(m_cv[0][2]), float(m_cv[1][2])
+                )
+                wrong_px_to_vis = untransposed.inverse() @ AffineMatrix2D.scale(1.0 / scale, 1.0 / scale)
+                wrong_pts = wrong_px_to_vis.apply_quad(warped_quad)
+                wrong_x0 = min(p[0] for p in wrong_pts)
+                wrong_y0 = min(p[1] for p in wrong_pts)
+                self.assertGreater(max(abs(wrong_x0 - gt_vis[0]), abs(wrong_y0 - gt_vis[1])), 5.0)
+
+        t0 = build_page_transforms(595.0, 842.0, rotation_deg=0, dpi=300.0)
+        vis_box = ocr_bbox_to_visual_rect((300.0, 600.0, 900.0, 660.0), t0)
+        self.assertAlmostEqual(vis_box.x0, 300.0 / (300.0 / 72.0), places=4)
+        self.assertAlmostEqual(vis_box.y1, 660.0 / (300.0 / 72.0), places=4)
+
+        with self.assertRaises(ValueError):
+            AffineMatrix2D(1.0, 2.0, 2.0, 4.0, 0.0, 0.0).inverse()
+
+    def test_core02_multiline_merge_and_page_ir_mediabox(self) -> None:
+        line1 = [
+            VisualRect(120.0, 100.0, 142.0, 114.0),
+            VisualRect(146.0, 100.0, 192.0, 114.0),
+            VisualRect(196.0, 100.0, 224.0, 114.0),
+        ]
+        line2 = [
+            VisualRect(72.0, 118.0, 108.0, 132.0),
+            VisualRect(112.0, 118.0, 144.0, 132.0),
+            VisualRect(148.0, 118.0, 192.0, 132.0),
+        ]
+        merged = merge_line_rects(line1 + line2)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0].as_tuple(), (120.0, 100.0, 224.0, 114.0))
+        self.assertEqual(merged[1].as_tuple(), (72.0, 118.0, 192.0, 132.0))
+
+        page = PageIR(
+            page_number=1,
+            classification=PageClassification.NATIVE,
+            quality=PageQuality.OK,
+            unrot_width=512.0,
+            unrot_height=672.0,
+            visual_width=672.0,
+            visual_height=512.0,
+            rotation_deg=90,
+            mediabox=[0.0, 0.0, 612.0, 792.0],
+            cropbox=[50.0, 60.0, 562.0, 732.0],
+        )
+        d = page.to_dict()
+        self.assertEqual(d["mediabox"], [0.0, 0.0, 612.0, 792.0])
+        self.assertEqual(d["visual_rect"], [0.0, 0.0, 672.0, 512.0])
+
+        page_no_media = PageIR(
+            page_number=1,
+            classification=PageClassification.NATIVE,
+            quality=PageQuality.OK,
+            unrot_width=512.0,
+            unrot_height=672.0,
+            visual_width=512.0,
+            visual_height=672.0,
+            rotation_deg=0,
+            cropbox=[50.0, 60.0, 562.0, 732.0],
+        )
+        self.assertIsNone(page_no_media.to_dict()["mediabox"])
