@@ -1,4 +1,5 @@
 @import './paper-light.css';
+@import './landing.css';
 
 #lp {
   position: relative;
@@ -47,14 +48,14 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  html:has(.is-intro #lp[data-motion="on"]) { scroll-behavior: smooth; }
+  html:has(#lp[data-motion="on"]) { scroll-behavior: smooth; }
   #lp[data-motion="on"] .lp-daylight::before {
     animation: paper-daylight 12s ease-in-out infinite alternate;
   }
   #lp[data-hero-hidden] .lp-daylight::before { animation-play-state: paused; }
 }
 
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+@media (any-hover: hover) and (any-pointer: fine) and (prefers-reduced-motion: no-preference) {
   #lp[data-motion="on"] .lp-watermark.is-visible {
     display: block;
     position: fixed;
