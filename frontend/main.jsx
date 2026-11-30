@@ -195,7 +195,7 @@ function LoginPreview() {
     <div className="shell" data-motion={motion ? 'on' : 'off'}>
       {motion && <PaperWatermark />}
       <header>
-        <a href="/" aria-label="PII Shield, về trang chủ"><Brand/></a>
+        <Brand/>
         <span className="studio">Studio kiểm duyệt PDF</span>
         <button type="button" className="motion-switch" aria-label="Chuyển động chữ và nền" aria-pressed={motion} onClick={toggleMotion}>
           Chuyển động · {motion ? 'Bật' : 'Tắt'}
@@ -214,7 +214,6 @@ function LoginPreview() {
               <button className="submit" type="submit">Đăng nhập <span aria-hidden="true">↗</span></button>
             </fieldset>
           </form>
-          <a className="preview-link" href="/#studio">Mở Studio với hợp đồng mẫu ↗</a>
         </section>
         <DocumentSample motion={motion}/>
       </main>

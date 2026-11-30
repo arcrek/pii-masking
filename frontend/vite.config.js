@@ -5,8 +5,6 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
-    rolldownOptions: {
-      input: ['index.html', 'login/index.html'],
-    },
+    rolldownOptions: { input: ['index.html', 'login/index.html'] },
   },
 })

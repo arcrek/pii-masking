@@ -29,7 +29,6 @@ main { display: grid; grid-template-columns: 1.12fr 1fr; align-items: center; ga
 h1 { margin: 0; font-size: clamp(48px, 4.8vw, 72px); font-weight: 550; line-height: 1.06; letter-spacing: -.055em; }
 h1 em { color: var(--rust); font-style: normal; }
 .login p { color: #535b53; line-height: 1.55; margin: 18px 0 28px; }
-.preview-link { display: inline-block; margin-top: 18px; color: var(--rust); text-decoration: underline; text-underline-offset: 3px; }
 fieldset { border: 0; padding: 0; margin: 0; }
 label { display: block; margin-bottom: 7px; font-size: .9rem; font-weight: 600; }
 input { width: 100%; min-height: 47px; margin-bottom: 18px; padding-inline: 14px; background: #fffdf8; border: 1px solid #aeb4a6; border-radius: 5px; }
