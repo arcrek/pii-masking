@@ -1,6 +1,14 @@
-# Frontend tuần 1–2
+# PII Shield Studio
 
-Chạy `npm ci` rồi `npm run dev` trong thư mục `frontend` để xem khung React, Vite và Tailwind CSS. Dùng `npm run build` để kiểm tra bản build. Form ở chế độ xem trước và không nhận thông tin tài khoản.
+Chạy `npm ci` rồi `npm run dev` trong thư mục `frontend` và mở địa chỉ Vite in ra. Dùng `npm run build` để tạo bản build.
+
+Vite build hai entry React. Trang giới thiệu và bốn màn hình Studio dùng chung `App.jsx` và điều hướng bằng hash. Trang đăng nhập dùng `login/main.jsx`. Hàng đợi, thao tác khoanh vùng và kiểm định DLP chạy bằng dữ liệu mẫu trong trình duyệt. Tải lại trang sẽ đặt lại phiên demo. Khi khóa một revision, biên bản JSON ghi các vùng được chấp nhận tại thời điểm khóa.
+
+Để chạy kiểm thử giao diện, cài trình duyệt bằng `npx playwright install chromium` rồi chạy `npm run test:e2e` trong thư mục này. Bộ test tự build và mở bản preview trên cổng 4175, kiểm tra cả kích thước desktop và điện thoại.
+
+- `/` mở trang giới thiệu. Chọn **Mở ứng dụng** để vào hàng đợi tài liệu.
+- `/#studio` mở hợp đồng mẫu để thử che thông tin. Thanh điều hướng trong ứng dụng dẫn tới hàng đợi, kiểm định DLP và chính sách PII.
+- `/login/` mở bản xem trước đăng nhập. Dịch vụ xác thực chưa được kết nối.
 
 Trong hợp đồng mẫu, chọn **Bản gốc** hoặc **Đã ẩn** để so sánh tên và email trước và sau khi thay bằng nhãn. Khi bật **Chuyển động**, rê chuột trên tờ giấy để thử độ nghiêng, rồi rê sang nền ngà hoặc phần nền xanh quanh tờ giấy để thấy hoa văn cố định bên dưới. Người xem có thể tắt hiệu ứng ở đầu trang hoặc bật chế độ giảm chuyển động của hệ điều hành.
 

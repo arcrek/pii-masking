@@ -1,4 +1,4 @@
-@import './paper-light.css';
+@import '../paper-light.css';
 
 .motion-switch {
   display: inline-flex;
@@ -51,7 +51,7 @@
     inset: 0;
     z-index: -1;
     pointer-events: none;
-    background: url('./paper-filigree.svg') 0 0 / 280px 214px repeat;
+    background: url('../paper-filigree.svg') 0 0 / 280px 214px repeat;
     mask-image: var(--reveal-window);
   }
 

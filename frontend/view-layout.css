@@ -1,0 +1,132 @@
+.toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.toolbar-document {
+  font-size: var(--text-xs);
+}
+
+.cursor-position {
+  color: var(--text);
+}
+
+.inspector-summary {
+  padding: 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.inspector-heading {
+  font-size: var(--text-base);
+}
+
+.count-pending {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--warning);
+}
+
+.counter-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.count-accepted {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--success);
+}
+
+.count-rejected {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.verification-panel {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.verification-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.revision-title {
+  font-size: var(--text-sm);
+}
+
+.revision-description {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.verification-scenarios {
+  display: flex;
+  gap: 8px;
+}
+
+.policy-panel {
+  padding-inline: 24px;
+}
+
+.policy-settings {
+  border-bottom: 0;
+}
+
+.policy-heading {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.policy-description {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+.policy-options {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.retention-label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  display: block;
+  margin-bottom: 6px;
+}
+
+.retention-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.retention-input {
+  max-width: 140px;
+}
+
+.switch-title {
+  font-size: var(--text-sm);
+  display: block;
+}
+
+.switch-description {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
