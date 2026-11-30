@@ -124,6 +124,7 @@ function Header({ view, documents, pending, white, toggleTheme }) {
               <button
                 key={id}
                 className="nav-item"
+                type="button"
                 onClick={() => {
                   dialog.current.close()
                   location.hash = id

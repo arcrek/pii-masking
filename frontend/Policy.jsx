@@ -3,7 +3,7 @@ import { useState } from 'react'
 export default function Policy({ ttl, setTtl, switches, setSwitches, notify }) {
   const [draft, setDraft] = useState(String(ttl))
   function save() {
-    const minutes = Math.max(5, Math.min(240, Number(draft) || 30))
+    const minutes = draft.trim() === '' ? 30 : Math.max(5, Math.min(240, Number(draft)))
     setTtl(minutes)
     setDraft(String(minutes))
     notify('Đã cập nhật thời hạn Zero-Retention thành ' + minutes + ' phút.')

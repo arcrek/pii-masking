@@ -153,6 +153,11 @@ test('motion preference and policy switches', async ({ page }) => {
   const initial = await policySwitch.getAttribute('aria-checked')
   await policySwitch.click()
   await expect(policySwitch).toHaveAttribute('aria-checked', String(initial !== 'true'))
+  for (const [input, saved] of [['0', '5'], ['241', '240'], ['', '30']]) {
+    await page.locator('#ttlInput').fill(input)
+    await page.locator('#savePolicyBtn').click()
+    await expect(page.locator('#ttlInput')).toHaveValue(saved)
+  }
   await page.locator('#ttlInput').fill('45')
   await page.locator('#savePolicyBtn').click()
   await page.locator('[data-nav="queue"]').click()

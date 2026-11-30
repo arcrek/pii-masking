@@ -55,8 +55,6 @@ export const initialEntities = [
     conf: 96,
     source: 'ML',
     status: 'pending',
-    color: 'var(--pii-person)',
-    fill: 'var(--pii-person-fill)',
   },
   {
     id: 'ent-02',
@@ -66,8 +64,6 @@ export const initialEntities = [
     conf: 99,
     source: 'REGEX',
     status: 'accepted',
-    color: 'var(--pii-id)',
-    fill: 'var(--pii-id-fill)',
   },
   {
     id: 'ent-03',
@@ -77,8 +73,6 @@ export const initialEntities = [
     conf: 92,
     source: 'REGEX',
     status: 'pending',
-    color: 'var(--pii-date)',
-    fill: 'var(--pii-date-fill)',
   },
   {
     id: 'ent-04',
@@ -88,8 +82,6 @@ export const initialEntities = [
     conf: 98,
     source: 'REGEX',
     status: 'accepted',
-    color: 'var(--pii-email)',
-    fill: 'var(--pii-email-fill)',
   },
   {
     id: 'ent-05',
@@ -99,8 +91,6 @@ export const initialEntities = [
     conf: 94,
     source: 'REGEX',
     status: 'pending',
-    color: 'var(--pii-phone)',
-    fill: 'var(--pii-phone-fill)',
   },
   {
     id: 'ent-06',
@@ -110,8 +100,6 @@ export const initialEntities = [
     conf: 89,
     source: 'ML',
     status: 'pending',
-    color: 'var(--pii-address)',
-    fill: 'var(--pii-address-fill)',
   },
   {
     id: 'ent-07',
@@ -121,14 +109,12 @@ export const initialEntities = [
     conf: 100,
     source: 'MANUAL',
     status: 'accepted',
-    color: 'var(--pii-signature)',
-    fill: 'var(--pii-signature-fill)',
   },
 ]
 
 export const statuses = {
-  review_ready: { label: 'Chờ duyệt PII', badge: 'badge--warning', dot: 'var(--warning)' },
-  processing: { label: 'Đang chạy OCR', badge: 'badge--accent', dot: 'var(--accent)' },
-  page_error: { label: 'Lỗi trang OCR', badge: 'badge--danger', dot: 'var(--danger)' },
-  dlp_verified: { label: 'Đạt chuẩn DLP', badge: 'badge--success', dot: 'var(--success)' },
+  review_ready: { label: 'Chờ duyệt PII', badge: 'badge--warning' },
+  processing: { label: 'Đang chạy OCR', badge: 'badge--accent' },
+  page_error: { label: 'Lỗi trang OCR', badge: 'badge--danger' },
+  dlp_verified: { label: 'Đạt chuẩn DLP', badge: 'badge--success' },
 }
