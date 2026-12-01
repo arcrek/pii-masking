@@ -13,7 +13,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.contracts.pii_taxonomy import CanonicalGroup, map_raw_label
 
@@ -115,7 +115,9 @@ def _merge_attribution(
     """Combine attribution from two agreeing or overlapping candidates without fabricating probability."""
     w_attr = dict(winner["attribution"])
     o_attr = dict(other["attribution"])
-    sources = sorted(set(w_attr.get("sources", [winner["source"]])) | set(o_attr.get("sources", [other["source"]])))
+    sources = sorted(
+        set(w_attr.get("sources", [winner["source"]])) | set(o_attr.get("sources", [other["source"]]))
+    )
 
     rule_score = w_attr.get("rule_score") if w_attr.get("rule_score") is not None else o_attr.get("rule_score")
     model_score = w_attr.get("model_score") if w_attr.get("model_score") is not None else o_attr.get("model_score")
@@ -149,6 +151,33 @@ def _overlap_ratio(a: Dict[str, Any], b: Dict[str, Any]) -> float:
     return inter / union if union > 0 else 0.0
 
 
+def _source_set(cand: Dict[str, Any]) -> set[str]:
+    return set(cand["attribution"].get("sources", [cand["source"]]))
+
+
+def _prefer_model_id_over_rule_phone(
+    existing: Dict[str, Any],
+    incoming: Dict[str, Any],
+) -> Optional[Tuple[Dict[str, Any], bool]]:
+    """Protect context-aware model ID_NUMBER predictions from bare rule PHONE conflicts."""
+    e_grp, i_grp = existing["canonical_group"], incoming["canonical_group"]
+    if (
+        e_grp == CanonicalGroup.ID_NUMBER.value
+        and "model" in _source_set(existing)
+        and i_grp == CanonicalGroup.PHONE.value
+        and incoming["source"] == "rule"
+    ):
+        return existing, False
+    if (
+        i_grp == CanonicalGroup.ID_NUMBER.value
+        and "model" in _source_set(incoming)
+        and e_grp == CanonicalGroup.PHONE.value
+        and existing["source"] == "rule"
+    ):
+        return incoming, True
+    return None
+
+
 class HybridArbiter:
     """Deterministic conflict and overlap arbiter for bilingual ML + Rule detections."""
 
@@ -170,40 +199,47 @@ class HybridArbiter:
         )
 
     def _pick_winner(self, existing: Dict[str, Any], incoming: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
-        """Resolve overlap between two candidates. Returns (winning_or_merged_span, replaced_existing)."""
+        """Resolve overlap between two candidates. Returns (winning_or_merged_span, replace_existing)."""
         e_start, e_end = existing["start"], existing["end"]
         i_start, i_end = incoming["start"], incoming["end"]
         e_grp, i_grp = existing["canonical_group"], incoming["canonical_group"]
-        e_src, i_src = existing["source"], incoming["source"]
+        e_sources = _source_set(existing)
+        i_sources = _source_set(incoming)
 
         # 1. Exact coordinate match
         if e_start == i_start and e_end == i_end:
             if e_grp == i_grp:
-                # Structured groups prefer deterministic rule label; contextual groups prefer model label
-                if e_grp in STRUCTURED_RULE_GROUPS:
-                    if i_src == "rule" and e_src != "rule":
-                        return _merge_attribution(incoming, existing, "exact_match_rule_preferred"), True
-                    if e_src == "rule" and i_src != "rule":
-                        return _merge_attribution(existing, incoming, "exact_match_rule_preferred"), True
-                if e_grp in CONTEXTUAL_MODEL_GROUPS:
-                    if i_src == "model" and e_src != "model":
-                        return _merge_attribution(incoming, existing, "exact_match_model_preferred"), True
-                    if e_src == "model" and i_src != "model":
-                        return _merge_attribution(existing, incoming, "exact_match_model_preferred"), True
-                if incoming["score"] > existing["score"]:
-                    return _merge_attribution(incoming, existing, "exact_match_higher_score"), True
-                return _merge_attribution(existing, incoming, "exact_match_corroborated"), True
+                e_has_rule = "rule" in e_sources
+                i_has_rule = "rule" in i_sources
+                e_has_model = "model" in e_sources
+                i_has_model = "model" in i_sources
 
-            # Different canonical groups at exact same span:
-            # 1) Structured rule beats contextual model (PERSON/ADDRESS)
-            # 2) If model predicts ID_NUMBER using context while rule is only PHONE, keep model ID_NUMBER
-            if i_src == "rule" and i_grp in STRUCTURED_RULE_GROUPS and e_src == "model":
-                if e_grp == CanonicalGroup.ID_NUMBER.value and i_grp == CanonicalGroup.PHONE.value:
-                    return existing, False
+                if e_grp in STRUCTURED_RULE_GROUPS:
+                    if i_has_rule and not e_has_rule:
+                        return _merge_attribution(incoming, existing, "exact_match_rule_preferred"), True
+                    if e_has_rule and not i_has_rule:
+                        return _merge_attribution(existing, incoming, "exact_match_rule_preferred"), True
+
+                if e_grp in CONTEXTUAL_MODEL_GROUPS:
+                    if i_has_model and not e_has_model:
+                        return _merge_attribution(incoming, existing, "exact_match_model_preferred"), True
+                    if e_has_model and not i_has_model:
+                        return _merge_attribution(existing, incoming, "exact_match_model_preferred"), True
+
+                # Neither overrides by source role; keep hybrid or higher score without losing label
+                if len(e_sources) > len(i_sources) or (
+                    len(e_sources) == len(i_sources) and existing["score"] >= incoming["score"]
+                ):
+                    return _merge_attribution(existing, incoming, "exact_match_corroborated"), True
+                return _merge_attribution(incoming, existing, "exact_match_higher_score"), True
+
+            phone_id_res = _prefer_model_id_over_rule_phone(existing, incoming)
+            if phone_id_res is not None:
+                return phone_id_res
+
+            if "rule" in i_sources and i_grp in STRUCTURED_RULE_GROUPS and incoming["source"] == "rule" and existing["source"] == "model":
                 return incoming, True
-            if e_src == "rule" and e_grp in STRUCTURED_RULE_GROUPS and i_src == "model":
-                if i_grp == CanonicalGroup.ID_NUMBER.value and e_grp == CanonicalGroup.PHONE.value:
-                    return incoming, True
+            if "rule" in e_sources and e_grp in STRUCTURED_RULE_GROUPS and existing["source"] == "rule" and incoming["source"] == "model":
                 return existing, False
             if incoming["score"] > existing["score"]:
                 return incoming, True
@@ -218,22 +254,23 @@ class HybridArbiter:
 
             if outer["canonical_group"] == inner["canonical_group"]:
                 merged = _merge_attribution(outer, inner, "container_span_merged")
-                return merged, not outer_is_existing or merged is not existing
+                return merged, True
 
-            # Different canonical groups: structured rule inside contextual model wins for high precision
+            phone_id_res = _prefer_model_id_over_rule_phone(existing, incoming)
+            if phone_id_res is not None:
+                return phone_id_res
+
             if inner["source"] == "rule" and inner["canonical_group"] in STRUCTURED_RULE_GROUPS and outer["source"] == "model":
                 return inner, outer_is_existing
 
-            # Otherwise keep the longer container span (e.g., full IBAN over embedded digits)
             return outer, not outer_is_existing
 
         # 3. Partial overlap
         if e_grp == i_grp and _overlap_ratio(existing, incoming) >= 0.3:
-            # Same canonical group with significant overlap: merge union if one is rule and one is model
-            if {e_src, i_src} == {"rule", "model"} or "hybrid" in {e_src, i_src}:
+            if e_sources != i_sources or "hybrid" in {existing["source"], incoming["source"]}:
                 primary = existing if (
-                    (e_grp in STRUCTURED_RULE_GROUPS and e_src == "rule")
-                    or (e_grp in CONTEXTUAL_MODEL_GROUPS and e_src == "model")
+                    (e_grp in STRUCTURED_RULE_GROUPS and "rule" in e_sources and "rule" not in i_sources)
+                    or (e_grp in CONTEXTUAL_MODEL_GROUPS and "model" in e_sources and "model" not in i_sources)
                     or existing["score"] >= incoming["score"]
                 ) else incoming
                 secondary = incoming if primary is existing else existing
@@ -246,10 +283,13 @@ class HybridArbiter:
                 )
                 return merged, True
 
-        # Different groups or low overlap: structured rule > longer span > higher score
-        if i_src == "rule" and i_grp in STRUCTURED_RULE_GROUPS and e_src == "model":
+        phone_id_res = _prefer_model_id_over_rule_phone(existing, incoming)
+        if phone_id_res is not None:
+            return phone_id_res
+
+        if incoming["source"] == "rule" and i_grp in STRUCTURED_RULE_GROUPS and existing["source"] == "model":
             return incoming, True
-        if e_src == "rule" and e_grp in STRUCTURED_RULE_GROUPS and i_src == "model":
+        if existing["source"] == "rule" and e_grp in STRUCTURED_RULE_GROUPS and incoming["source"] == "model":
             return existing, False
 
         i_len = i_end - i_start
@@ -289,7 +329,6 @@ class HybridArbiter:
         resolved: List[Dict[str, Any]] = []
 
         for cand in ordered:
-            # Find any overlapping span currently in resolved
             overlapping_indices = [
                 idx
                 for idx, r in enumerate(resolved)
@@ -350,8 +389,9 @@ def compare_ml_rules_hybrid(
             text = doc["text"]
             lang = engine.detect_language(text)
 
+            raw_gold = doc.get("spans") if doc.get("spans") is not None else (doc.get("entities") or [])
             gold_spans: List[Dict[str, Any]] = []
-            for s in doc.get("spans", []):
+            for s in raw_gold:
                 grp, is_excl = map_raw_label(s["label"])
                 if grp is not None and not is_excl:
                     gold_spans.append({"start": s["start"], "end": s["end"], "label": grp.value})
@@ -361,7 +401,7 @@ def compare_ml_rules_hybrid(
             model_raw = engine._extract_model(text, lang)
 
             r_resolved = arbiter.resolve(rule_raw, apply_thresholds=True, source_text=text)
-            m_resolved = arbiter.resolve(model_raw, apply_thresholds=True)
+            m_resolved = arbiter.resolve(model_raw, apply_thresholds=True, source_text=text)
             h_resolved = arbiter.resolve(rule_raw + model_raw, apply_thresholds=True, source_text=text)
 
             rules_by_doc[doc_id] = [

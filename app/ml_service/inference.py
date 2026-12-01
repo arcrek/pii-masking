@@ -17,7 +17,6 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
-from app.contracts.pii_taxonomy import map_raw_label
 from app.ml_service.hybrid import HybridArbiter, HybridThresholds
 from app.ml_service.rules.vn_rules import extract_vn_production_rules
 from app.ml_service.rules.en_rules import extract_en_production_rules
@@ -115,26 +114,12 @@ class PiiInferenceEngine:
             except Exception as e:
                 logger.error("Error executing English production rules: %s", e)
                 raise
-        elif lang == "vi":
+        elif lang in ("vi", "mixed"):
             try:
                 results.extend(extract_vn_production_rules(text))
-                # Vietnamese documents frequently contain foreign IBANs, US SSNs, and cards,
-                # but bare 10-digit numbers must not be misclassified as US phone numbers.
-                for span in extract_en_production_rules(text):
-                    if span["raw_label"] == "PHONE_NUMBER":
-                        matched = text[span["start"]:span["end"]]
-                        if not re.search(r"[+()\-. ]", matched):
-                            continue
-                        # In pure Vietnamese docs, skip US 3-3-4 phone rules that clash with local IDs
-                        continue
-                    results.append(span)
-            except Exception as e:
-                logger.error("Error executing Vietnamese/dual production rules: %s", e)
-                raise
-        else:
-            # Dual pass for mixed text: require explicit US formatting for EN phone numbers
-            try:
-                results.extend(extract_vn_production_rules(text))
+                # Vietnamese and mixed documents may contain foreign IBANs, SSNs, cards, or
+                # explicitly formatted international phones, while bare 10-digit numbers must not
+                # be misclassified as US phone numbers.
                 for span in extract_en_production_rules(text):
                     if span["raw_label"] == "PHONE_NUMBER":
                         matched = text[span["start"]:span["end"]]
@@ -142,7 +127,7 @@ class PiiInferenceEngine:
                             continue
                     results.append(span)
             except Exception as e:
-                logger.error("Error executing dual-pass rules: %s", e)
+                logger.error("Error executing Vietnamese/dual production rules: %s", e)
                 raise
 
         return results
@@ -175,46 +160,6 @@ class PiiInferenceEngine:
         except Exception as e:
             logger.error("Error during spaCy model inference: %s", e)
             raise
-
-    def _deduplicate_spans(self, spans: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Deduplicate overlapping spans: prefer longer match or higher score."""
-        if not spans:
-            return []
-
-        # Sort by start asc, length desc (so longer span is considered first), score desc
-        sorted_spans = sorted(
-            spans,
-            key=lambda x: (x["start"], -(x["end"] - x["start"]), -x.get("score", 0.0)),
-        )
-
-        deduped: List[Dict[str, Any]] = []
-        for span in sorted_spans:
-            s_start, s_end = span["start"], span["end"]
-            overlap = False
-            for d in deduped:
-                d_start, d_end = d["start"], d["end"]
-                # If current span is within or equal to existing span
-                if s_start >= d_start and s_end <= d_end:
-                    overlap = True
-                    break
-                # If existing span is strictly within current span, replace existing
-                if d_start >= s_start and d_end <= s_end:
-                    deduped.remove(d)
-                    break
-                # Partial intersection: preserve longer match
-                if not (s_end <= d_start or s_start >= d_end):
-                    curr_len = s_end - s_start
-                    prev_len = d_end - d_start
-                    if curr_len > prev_len:
-                        deduped.remove(d)
-                        break
-                    else:
-                        overlap = True
-                        break
-            if not overlap:
-                deduped.append(span)
-
-        return sorted(deduped, key=lambda x: x["start"])
 
     def predict_chunk(self, chunk_text: str, offset: int = 0, lang_hint: str = "auto") -> List[DetectedEntitySpan]:
         """Run prediction on a single chunk of text via HybridArbiter."""
