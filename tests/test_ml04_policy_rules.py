@@ -17,8 +17,9 @@ from app.ml_service.rules.vn_rules import extract_vn_production_rules
 
 
 def test_luhn_and_iban_validators_reject_near_misses():
-    # Valid Luhn test card (4111-1111-1111-1111 passes Luhn) vs non-Luhn order number
+    # Valid Luhn cards (16-digit Visa & 15-digit Amex) vs non-Luhn order number
     assert is_valid_luhn("4111-1111-1111-1111") is True
+    assert is_valid_luhn("3782-822463-10005") is True
     assert is_valid_luhn("1234-5678-9012-3456") is False
     assert is_valid_luhn("0000-0000-0000-0000") is False
 
@@ -39,21 +40,26 @@ def test_us_ssn_and_itin_structural_rules():
     assert is_valid_us_itin("912-68-1234") is False  # 68 not in IRS ITIN ranges
 
 
-def test_vn_cccd_and_bhxh_and_near_miss_rejection():
+def test_vn_cccd_02x_not_misclassified_as_landline_and_no_duplicate_spans():
     assert is_valid_vn_cccd("001095012345") is True
+    assert is_valid_vn_cccd("024095012345") is True  # Bac Giang province code 024
+    assert is_valid_vn_cccd("003095012345") is False  # unassigned code 003
     assert is_valid_vn_cccd("099095012345") is False  # invalid province 099
-    assert is_valid_vn_cccd("000095012345") is False  # invalid province 000
 
     text = (
-        "CCCD hợp lệ: 001095012345, mã lỗi tỉnh: 099095012345, "
+        "CCCD: 001095012345 và CCCD Bắc Giang 024095012345. "
+        "Số máy bàn Hà Nội 024-3825-1234, tỉnh 0203-382-1234. "
         "Số BHXH: 7912345678, số đơn hàng 7912345678."
     )
     spans = extract_vn_production_rules(text)
     idcards = [text[s["start"]:s["end"]] for s in spans if s["raw_label"] == "IDCARDNUM"]
+    phones = [text[s["start"]:s["end"]] for s in spans if s["raw_label"] == "TELEPHONENUM"]
     bhxh = [text[s["start"]:s["end"]] for s in spans if s["raw_label"] == "SOCIALNUM"]
 
-    assert idcards == ["001095012345"]
-    assert bhxh == ["7912345678"]  # only the context-anchored BHXH matches
+    # Each 12-digit CCCD appears exactly once (no duplicate emission, and 024095012345 is NOT a phone)
+    assert idcards == ["001095012345", "024095012345"]
+    assert phones == ["024-3825-1234", "0203-382-1234"]
+    assert bhxh == ["7912345678"]
 
 
 def test_calendar_date_validation_and_dob_context_boost():
@@ -77,30 +83,36 @@ def test_calendar_date_validation_and_dob_context_boost():
     assert en_vals == ["1990-04-12", "Jan 15, 2026"]
 
 
-def test_contextual_en_ids_and_taxonomy_projection():
+def test_contextual_en_ids_amex_and_password_prose_guards():
     text = (
         "Passport No: P12345678, Driver's License: D9876543, "
-        "Bank Account: 123456789012, Password: s3cr3t!Pass, "
+        "Bank Account: 123456789012, Password: MyPass123. "
+        "Your password is required. Note: secret key is rotated daily. "
         "ITIN: 912-75-1234, Fake Card: 1234-5678-9012-3456, "
-        "Valid Card: 4111-1111-1111-1111."
+        "Amex: 3782-822463-10005, Visa: 4111-1111-1111-1111. "
+        "Ref 991-555-234-5678."
     )
     engine = PiiInferenceEngine()
     entities = engine.predict(text, lang_hint="en")
-    by_label = {e.raw_label: e for e in entities}
+    by_label_multi = {}
+    for e in entities:
+        by_label_multi.setdefault(e.raw_label, []).append(e.text)
 
-    assert "US_PASSPORT" in by_label and by_label["US_PASSPORT"].text == "P12345678"
-    assert "US_DRIVER_LICENSE" in by_label and by_label["US_DRIVER_LICENSE"].text == "D9876543"
-    assert "US_BANK_NUMBER" in by_label and by_label["US_BANK_NUMBER"].text == "123456789012"
-    assert "PASSWORD" in by_label and by_label["PASSWORD"].text == "s3cr3t!Pass"
-    assert "US_ITIN" in by_label and by_label["US_ITIN"].text == "912-75-1234"
-    assert "CREDIT_CARD" in by_label and by_label["CREDIT_CARD"].text == "4111-1111-1111-1111"
+    assert by_label_multi["US_PASSPORT"] == ["P12345678"]
+    assert by_label_multi["US_DRIVER_LICENSE"] == ["D9876543"]
+    assert by_label_multi["US_BANK_NUMBER"] == ["123456789012"]
+    assert by_label_multi["PASSWORD"] == ["MyPass123"]  # trailing '.' stripped, prose 'required'/'rotated' ignored
+    assert by_label_multi["US_ITIN"] == ["912-75-1234"]
+    assert by_label_multi["CREDIT_CARD"] == ["3782-822463-10005", "4111-1111-1111-1111"]
+    assert "PHONE_NUMBER" not in by_label_multi  # Ref 991-555-234-5678 must not partially match
     for e in entities:
         assert e.canonical_group == "ID_NUMBER"
 
 
-def test_vn_tax_checksum_helper_behaves_consistently():
-    # Synthetic MST used in ML-03 still matches via context, while checksum helper distinguishes valid checksums
+def test_vn_tax_checksum_helper_validates_branch_suffix():
     assert is_valid_vn_tax_checksum("0100109106") is True
+    assert is_valid_vn_tax_checksum("0100109106-001") is True
+    assert is_valid_vn_tax_checksum("0100109106-INVALID") is False
     assert is_valid_vn_tax_checksum("12345") is False
 
 

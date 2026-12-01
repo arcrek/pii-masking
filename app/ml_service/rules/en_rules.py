@@ -23,9 +23,9 @@ EMAIL_RE = re.compile(
     r"\b[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,24}\b"
 )
 
-# US / International Phone Numbers (matched parentheses or bare 3-3-4)
+# US / International Phone Numbers (leading negative lookbehind avoids partial digit captures like 991-555-234-5678 or 1234-567-8901)
 EN_PHONE_RE = re.compile(
-    r"(?:\+?1[-. ]?)?(?:\([2-9]\d{2}\)|\b[2-9]\d{2})[-. ]?\d{3}[-. ]?\d{4}\b"
+    r"(?<![A-Za-z0-9-])(?:\+?1[-. ]|\+?1(?=\())?(?:\([2-9]\d{2}\)|[2-9]\d{2})[-. ]?\d{3}[-. ]?\d{4}\b"
 )
 
 # US Social Security Number (SSN: 3-2-4 digits, validated against SSA rules)
@@ -48,11 +48,21 @@ US_BANK_ACCOUNT_CTX_RE = re.compile(
     r"(?i)\b(?:bank\s+account(?:\s+(?:no|number|#))?|account\s+(?:no|number)|acct\s*#?)\s*(?:is|:|#)?\s*(\d{6,17})\b"
 )
 PASSWORD_CTX_RE = re.compile(
-    r"(?i)\b(?:password|passcode|pin\s+code|secret\s+key)\s*(?:is|:|=)\s*([^\s,;]{4,64})"
+    r"(?i)\b(?:password|passcode|pin\s+code|secret\s+key)\s*(?P<sep>is|:|=)\s*(?P<val>[^\s,;]{4,64})"
+)
+PASSWORD_PROSE_STOPWORDS = frozenset(
+    {
+        "required", "optional", "expired", "invalid", "missing", "incorrect",
+        "wrong", "reset", "changed", "protected", "encrypted", "masked",
+        "hidden", "stored", "hashed", "valid", "strong", "weak", "empty",
+        "blank", "unknown", "redacted", "deleted", "verified", "updated",
+    }
 )
 
-# Credit Card Numbers (Luhn-validated)
-CREDIT_CARD_RE = re.compile(r"\b(?:\d{4}[ -]?){3}\d{4}\b")
+# Credit Card Numbers (15-digit Amex 4-6-5, 16-digit 4-4-4-4, or 13-19 bare digits, Luhn validated)
+CREDIT_CARD_RE = re.compile(
+    r"\b(?:\d{4}[ -]?\d{6}[ -]?\d{5}|(?:\d{4}[ -]?){3}\d{4}|\d{13,19})\b"
+)
 
 # Dates (ISO, numeric slash, and month-name formats)
 ISO_DATE_RE = re.compile(r"\b(?P<year>\d{4})-(?P<month>\d{1,2})-(?P<day>\d{1,2})\b")
@@ -207,9 +217,18 @@ def extract_en_production_rules(text: str) -> List[Dict[str, Any]]:
         })
 
     for m in PASSWORD_CTX_RE.finditer(text):
+        raw_val = m.group("val")
+        trimmed = raw_val.rstrip(".,;:!?)]}'\"")
+        if len(trimmed) < 4:
+            continue
+        sep = m.group("sep").lower()
+        if trimmed.lower() in PASSWORD_PROSE_STOPWORDS:
+            continue
+        if sep == "is" and trimmed.isalpha() and trimmed.islower():
+            continue
         spans.append({
-            "start": m.start(1),
-            "end": m.end(1),
+            "start": m.start("val"),
+            "end": m.start("val") + len(trimmed),
             "raw_label": "PASSWORD",
             "score": 0.95,
             "source": "rule",

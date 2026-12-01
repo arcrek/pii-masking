@@ -2,7 +2,8 @@
 
 Only identifiers with deterministic mathematical or official structural rules
 are checksum-validated here (credit cards via Luhn, IBAN via ISO 13616 MOD-97,
-US SSN/ITIN structural ranges, Vietnamese CCCD province/century rules, calendar dates).
+US SSN/ITIN structural ranges, Vietnamese CCCD 63 official province codes,
+VN MST 10/10-3 weighted checksum, and Gregorian calendar dates).
 """
 
 from __future__ import annotations
@@ -10,7 +11,20 @@ from __future__ import annotations
 import datetime
 import re
 
-VALID_VN_PROVINCE_CODES = frozenset(range(1, 97))  # 001..096
+# Official 63 Vietnam province/municipality codes used in 12-digit CCCD
+VALID_VN_PROVINCE_CODES = frozenset(
+    {
+        1, 2, 4, 6, 8, 10, 11, 12, 14, 15, 17, 19,
+        20, 22, 24, 25, 26, 27,
+        30, 31, 33, 34, 35, 36, 37, 38,
+        40, 42, 44, 45, 46, 48, 49,
+        51, 52, 54, 56, 58,
+        60, 62, 64, 66, 67, 68,
+        70, 72, 74, 75, 77, 79,
+        80, 82, 83, 84, 86, 87, 89,
+        91, 92, 93, 94, 95, 96,
+    }
+)
 
 # Valid IRS ITIN middle 2-digit ranges: 50-65, 70-88, 90-92, 94-99
 VALID_ITIN_MIDDLE_RANGES = (
@@ -86,7 +100,7 @@ def is_valid_us_itin(raw_itin: str) -> bool:
 
 
 def is_valid_vn_cccd(raw_cccd: str) -> bool:
-    """Validate 12-digit Vietnamese CCCD province code (001..096) and gender/century digit."""
+    """Validate 12-digit Vietnamese CCCD against the 63 official province codes."""
     digits = raw_cccd.strip()
     if not digits.isdigit() or len(digits) != 12:
         return False
@@ -97,7 +111,15 @@ def is_valid_vn_cccd(raw_cccd: str) -> bool:
 
 def is_valid_vn_tax_checksum(raw_mst: str) -> bool:
     """Check official 10-digit (or 10-3 branch) Vietnamese MST weighted checksum."""
-    base = raw_mst.split("-")[0].strip()
+    cleaned = raw_mst.strip()
+    if "-" in cleaned:
+        parts = cleaned.split("-")
+        if len(parts) != 2 or not (parts[1].isdigit() and len(parts[1]) == 3):
+            return False
+        base = parts[0]
+    else:
+        base = cleaned
+
     if not base.isdigit() or len(base) != 10:
         return False
     weights = (31, 29, 23, 19, 17, 13, 7, 5, 3)

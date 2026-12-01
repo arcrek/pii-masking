@@ -21,17 +21,16 @@ EMAIL_RE = re.compile(
     r"\b[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,24}\b"
 )
 
-# Vietnamese Phone Numbers (mobile + landline with optional separators . - space)
-# Mobiles: 10 digits total starting with 03, 05, 07, 08, 09 or +84 / (+84)
+# Vietnamese Phone Numbers (mobile + strict 11-digit landline so 12-digit CCCDs never match)
 VN_MOBILE_RE = re.compile(
     r"(?<![A-Za-z0-9.])(?:\(\+?84\)|\+?84|0)[-.\s]?(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9\d)(?:[-.\s]?\d){7}\b"
 )
-# Landlines: 11 digits total starting with 02x (e.g. 024 Hanoi, 028 HCMC, 02xx provinces)
+# Landlines: 024/028 + 8 digits (11 total) or 02[0-35-79]x + 7 digits (11 total)
 VN_LANDLINE_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(?:\(\+?84\)|\+?84|0)[-.\s]?2\d{1,2}(?:[-.\s]?\d){7,8}\b"
+    r"(?<![A-Za-z0-9.])(?:\(\+?84\)|\+?84|0)[-.\s]?(?:2[48](?:[-.\s]?\d){8}|2[0-35-79]\d(?:[-.\s]?\d){7})\b"
 )
 
-# Citizen ID: CCCD (12 digits starting with 0, validated for province 001..096), CMND (9 digits with context)
+# Citizen ID: CCCD (12 digits validated against 63 provinces), CMND (9 digits with context)
 CCCD_STANDALONE_RE = re.compile(r"\b0\d{11}\b")
 VN_ID_CTX_RE = re.compile(
     r"(?i)(?:căn\s+cước\s+công\s+dân|cccd|chứng\s+minh\s+nhân\s+dân|chứng\s+minh\s+thư|cmnd|cmnd/cccd|số\s+định\s+danh)\s*(?:số|là)?\s*[:#(-]?\s*"
@@ -64,8 +63,10 @@ DOB_CONTEXT_PREFIX_RE = re.compile(
     r"(?i)(?:ng[àa]y\s+sinh|sinh\s+ng[àa]y|n[ăa]m\s+sinh|date\s+of\s+birth|dob)\s*[:#-]?\s*$"
 )
 
-# Credit Card Numbers (Luhn-validated)
-CREDIT_CARD_RE = re.compile(r"\b(?:\d{4}[ -]?){3}\d{4}\b")
+# Credit Card Numbers (15-digit Amex 4-6-5, 16-digit 4-4-4-4, or 13-19 bare digits, Luhn validated)
+CREDIT_CARD_RE = re.compile(
+    r"\b(?:\d{4}[ -]?\d{6}[ -]?\d{5}|(?:\d{4}[ -]?){3}\d{4}|\d{13,19})\b"
+)
 
 
 def _parse_vn_numeric_date(p1: str, p2: str, p3: str) -> bool:
@@ -134,23 +135,30 @@ def extract_vn_production_rules(text: str) -> List[Dict[str, Any]]:
             "source": "rule",
         })
 
-    # 5. CCCD / CMND
+    # 5. CCCD / CMND (deduplicate ranges so contextual 12-digit CCCD is emitted once)
+    idcard_ranges: set[tuple[int, int]] = set()
     for m in CCCD_STANDALONE_RE.finditer(text):
         if is_valid_vn_cccd(m.group(0)):
+            rng = (m.start(), m.end())
+            idcard_ranges.add(rng)
             spans.append({
-                "start": m.start(),
-                "end": m.end(),
+                "start": rng[0],
+                "end": rng[1],
                 "raw_label": "IDCARDNUM",
                 "score": 0.98,
                 "source": "rule",
             })
     for m in VN_ID_CTX_RE.finditer(text):
+        rng = (m.start(1), m.end(1))
+        if rng in idcard_ranges:
+            continue
         val = m.group(1)
         if len(val) == 12 and not is_valid_vn_cccd(val):
             continue
+        idcard_ranges.add(rng)
         spans.append({
-            "start": m.start(1),
-            "end": m.end(1),
+            "start": rng[0],
+            "end": rng[1],
             "raw_label": "IDCARDNUM",
             "score": 0.99,
             "source": "rule",
