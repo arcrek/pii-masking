@@ -150,6 +150,7 @@ def classify_page(
         bh = abs(float(bbox[3]) - float(bbox[1]))
         iw = int(img.get("width", 0))
         ih = int(img.get("height", 0))
+        # get_image_info() returns bboxes in unrotated CropBox space regardless of /Rotate.
         clipped = _clip_area(bbox, unrot_w, unrot_h)
         if (
             bw >= cfg.min_image_pts

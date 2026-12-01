@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -136,3 +138,41 @@ class TestOCR01Classifier(unittest.TestCase):
         self.assertEqual(res.metrics.vector_drawings, 1)
         self.assertIn("VECTOR_ONLY_NO_SELECTABLE_TEXT", res.warnings)
         self.assertNotIn("EMPTY_PAGE_NO_TEXT_OR_IMAGE", res.warnings)
+
+    def test_rotated_90_and_270_images_clipped_in_unrotated_cropbox_frame(self) -> None:
+        for rot in (90, 270):
+            doc = pymupdf.open()
+            mixed_page = doc.new_page(width=600, height=800)
+            mixed_page.insert_text((80, 100), "Rotated mixed text", fontsize=12)
+            # Placed in MediaBox y=580..720 -> unrotated CropBox y=520..660 (> visual_height=500).
+            mixed_page.insert_image(pymupdf.Rect(350, 580, 530, 720), stream=_make_png_bytes(200, 200))
+            mixed_page.set_cropbox(pymupdf.Rect(50, 60, 550, 740))
+            mixed_page.set_rotation(rot)
+
+            scan_page = doc.new_page(width=600, height=800)
+            scan_page.insert_image(pymupdf.Rect(0, 0, 600, 800), stream=_make_png_bytes(600, 800))
+            scan_page.set_rotation(rot)
+
+            results = classify_document(doc)
+            self.assertEqual(results[0].classification, PageClassification.MIXED)
+            self.assertEqual(results[0].metrics.qualifying_images, 1)
+            self.assertGreater(results[0].metrics.image_coverage_ratio, 0.05)
+
+            self.assertEqual(results[1].classification, PageClassification.SCANNED_FLATTENED)
+            self.assertEqual(results[1].metrics.qualifying_images, 1)
+            self.assertAlmostEqual(results[1].metrics.image_coverage_ratio, 1.0, places=4)
+
+    def test_app_ocr_package_lazy_import_keeps_pymupdf_out_of_sys_modules(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        probe = (
+            "import ast, pathlib, sys; "
+            "tree = ast.parse(pathlib.Path('app/ocr/__init__.py').read_text(encoding='utf-8')); "
+            "imports = [ast.dump(n) for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) "
+            "and ('pymupdf' in ast.dump(n) or 'fitz' in ast.dump(n))]; "
+            "assert not imports, imports; "
+            "import app.ocr; "
+            "assert 'pymupdf' not in sys.modules and 'fitz' not in sys.modules; "
+            "assert hasattr(app.ocr, 'classify_page')"
+        )
+        proc = subprocess.run([sys.executable, "-c", probe], cwd=str(repo_root), capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)

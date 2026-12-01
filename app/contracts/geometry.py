@@ -340,21 +340,38 @@ def merge_line_rects(
     """Merge token boxes sitting on the same visual line."""
     if not rects:
         return []
-    ordered = sorted(rects, key=lambda r: (round(r.y0 / max(y_tolerance, 1e-6)), r.y0, r.x0))
-    merged: List[VisualRect] = [ordered[0]]
-    for rect in ordered[1:]:
-        prev = merged[-1]
-        prev_cy = 0.5 * (prev.y0 + prev.y1)
+
+    by_y = sorted(rects, key=lambda r: (0.5 * (r.y0 + r.y1), r.x0))
+    line_clusters: List[List[VisualRect]] = []
+
+    for rect in by_y:
         curr_cy = 0.5 * (rect.y0 + rect.y1)
-        same_line = abs(prev_cy - curr_cy) <= max(y_tolerance, 0.45 * min(prev.height, rect.height))
-        close_x = rect.x0 <= prev.x1 + x_gap_tolerance and prev.x0 <= rect.x1 + x_gap_tolerance
-        if same_line and close_x:
-            merged[-1] = VisualRect(
-                x0=min(prev.x0, rect.x0),
-                y0=min(prev.y0, rect.y0),
-                x1=max(prev.x1, rect.x1),
-                y1=max(prev.y1, rect.y1),
-            )
-        else:
-            merged.append(rect)
+        placed = False
+        for cluster in line_clusters:
+            anchor_cy = sum(0.5 * (r.y0 + r.y1) for r in cluster) / len(cluster)
+            min_h = min(min(r.height for r in cluster), rect.height)
+            y_band = max(y_tolerance, 0.45 * min_h)
+            overlap_y = min(max(r.y1 for r in cluster), rect.y1) - max(min(r.y0 for r in cluster), rect.y0)
+            if abs(anchor_cy - curr_cy) <= y_band or (min_h > 0 and overlap_y >= 0.35 * min_h):
+                cluster.append(rect)
+                placed = True
+                break
+        if not placed:
+            line_clusters.append([rect])
+
+    merged: List[VisualRect] = []
+    for cluster in line_clusters:
+        cluster.sort(key=lambda r: (r.x0, r.x1))
+        merged.append(cluster[0])
+        for rect in cluster[1:]:
+            prev = merged[-1]
+            if rect.x0 <= prev.x1 + x_gap_tolerance:
+                merged[-1] = VisualRect(
+                    x0=min(prev.x0, rect.x0),
+                    y0=min(prev.y0, rect.y0),
+                    x1=max(prev.x1, rect.x1),
+                    y1=max(prev.y1, rect.y1),
+                )
+            else:
+                merged.append(rect)
     return merged

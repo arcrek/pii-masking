@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 import unittest
+
+try:
+    import cv2  # type: ignore[import-not-found]
+    import numpy as np
+except ImportError:  # pragma: no cover - optional until Phase 2 runtime deps
+    cv2 = None
+    np = None
 
 from app.contracts.pii_taxonomy import (
     TAXONOMY_VERSION,
@@ -355,10 +363,63 @@ class TestPhase01Contracts(unittest.TestCase):
             self.assertAlmostEqual(a, b, places=4)
         self.assertEqual(nz_pdf_user, (250.0, 672.0, 350.0, 712.0))
 
-    def test_core02_opencv_deskew_transpose_and_ocr_roundtrip(self) -> None:
-        import cv2
-        import numpy as np
+    def test_core02_opencv_2x3_transpose_pure_math(self) -> None:
+        cropbox = [50.0, 60.0, 562.0, 732.0]
+        unrot_w = cropbox[2] - cropbox[0]
+        unrot_h = cropbox[3] - cropbox[1]
+        dpi = 300.0
+        scale = dpi / 72.0
+        gt_vis = (120.0, 140.0, 260.0, 162.0)
 
+        for rot in (0, 90, 180, 270):
+            vis_w = unrot_h if rot in (90, 270) else unrot_w
+            vis_h = unrot_w if rot in (90, 270) else unrot_h
+            cx, cy = 0.5 * vis_w * scale, 0.5 * vis_h * scale
+
+            for angle in (-5.0, 3.5, 5.0):
+                rad = math.radians(angle)
+                alpha = math.cos(rad)
+                beta = math.sin(rad)
+                m_cv = [
+                    [alpha, beta, (1.0 - alpha) * cx - beta * cy],
+                    [-beta, alpha, beta * cx + (1.0 - alpha) * cy],
+                ]
+                vis_quad = [(gt_vis[0], gt_vis[1]), (gt_vis[2], gt_vis[1]), (gt_vis[2], gt_vis[3]), (gt_vis[0], gt_vis[3])]
+                warped_px = [
+                    (
+                        m_cv[0][0] * (vx * scale) + m_cv[0][1] * (vy * scale) + m_cv[0][2],
+                        m_cv[1][0] * (vx * scale) + m_cv[1][1] * (vy * scale) + m_cv[1][2],
+                    )
+                    for vx, vy in vis_quad
+                ]
+                transforms = build_page_transforms(
+                    unrot_width=unrot_w,
+                    unrot_height=unrot_h,
+                    rotation_deg=rot,
+                    cropbox=cropbox,
+                    dpi=dpi,
+                    deskew_cv2_matrix=m_cv,
+                )
+                recovered = ocr_quad_to_visual_rect(warped_px, transforms, clamp=True)
+                for got, exp in zip(recovered.as_tuple(), gt_vis):
+                    self.assertLessEqual(abs(got - exp), 1.5)
+
+                untransposed = AffineMatrix2D(
+                    m_cv[0][0], m_cv[0][1], m_cv[1][0], m_cv[1][1], m_cv[0][2], m_cv[1][2]
+                )
+                wrong_pts = (untransposed.inverse() @ AffineMatrix2D.scale(1.0 / scale, 1.0 / scale)).apply_quad(warped_px)
+                self.assertGreater(abs(min(p[1] for p in wrong_pts) - gt_vis[1]), 5.0)
+
+        t0 = build_page_transforms(595.0, 842.0, rotation_deg=0, dpi=300.0)
+        vis_box = ocr_bbox_to_visual_rect((300.0, 600.0, 900.0, 660.0), t0)
+        self.assertAlmostEqual(vis_box.x0, 300.0 / (300.0 / 72.0), places=4)
+        self.assertAlmostEqual(vis_box.y1, 660.0 / (300.0 / 72.0), places=4)
+
+        with self.assertRaises(ValueError):
+            AffineMatrix2D(1.0, 2.0, 2.0, 4.0, 0.0, 0.0).inverse()
+
+    @unittest.skipIf(cv2 is None or np is None, "opencv-python-headless/numpy optional until Phase 2")
+    def test_core02_opencv_deskew_transpose_and_ocr_roundtrip(self) -> None:
         cropbox = [50.0, 60.0, 562.0, 732.0]
         unrot_w = cropbox[2] - cropbox[0]
         unrot_h = cropbox[3] - cropbox[1]
@@ -398,23 +459,6 @@ class TestPhase01Contracts(unittest.TestCase):
                 self.assertLessEqual(abs(recovered_vis.x1 - gt_vis[2]), 1.5)
                 self.assertLessEqual(abs(recovered_vis.y1 - gt_vis[3]), 1.5)
 
-                untransposed = AffineMatrix2D(
-                    float(m_cv[0][0]), float(m_cv[0][1]), float(m_cv[1][0]), float(m_cv[1][1]), float(m_cv[0][2]), float(m_cv[1][2])
-                )
-                wrong_px_to_vis = untransposed.inverse() @ AffineMatrix2D.scale(1.0 / scale, 1.0 / scale)
-                wrong_pts = wrong_px_to_vis.apply_quad(warped_quad)
-                wrong_x0 = min(p[0] for p in wrong_pts)
-                wrong_y0 = min(p[1] for p in wrong_pts)
-                self.assertGreater(max(abs(wrong_x0 - gt_vis[0]), abs(wrong_y0 - gt_vis[1])), 5.0)
-
-        t0 = build_page_transforms(595.0, 842.0, rotation_deg=0, dpi=300.0)
-        vis_box = ocr_bbox_to_visual_rect((300.0, 600.0, 900.0, 660.0), t0)
-        self.assertAlmostEqual(vis_box.x0, 300.0 / (300.0 / 72.0), places=4)
-        self.assertAlmostEqual(vis_box.y1, 660.0 / (300.0 / 72.0), places=4)
-
-        with self.assertRaises(ValueError):
-            AffineMatrix2D(1.0, 2.0, 2.0, 4.0, 0.0, 0.0).inverse()
-
     def test_core02_multiline_merge_and_page_ir_mediabox(self) -> None:
         line1 = [
             VisualRect(120.0, 100.0, 142.0, 114.0),
@@ -430,6 +474,17 @@ class TestPhase01Contracts(unittest.TestCase):
         self.assertEqual(len(merged), 2)
         self.assertEqual(merged[0].as_tuple(), (120.0, 100.0, 224.0, 114.0))
         self.assertEqual(merged[1].as_tuple(), (72.0, 118.0, 192.0, 132.0))
+
+        jittered = [
+            VisualRect(10.0, 100.4, 40.0, 114.4),
+            VisualRect(45.0, 100.6, 80.0, 114.6),
+            VisualRect(85.0, 100.2, 120.0, 114.2),
+            VisualRect(300.0, 100.3, 360.0, 114.3),
+        ]
+        merged_jitter = merge_line_rects(jittered)
+        self.assertEqual(len(merged_jitter), 2)
+        self.assertEqual(merged_jitter[0].as_tuple(), (10.0, 100.2, 120.0, 114.6))
+        self.assertEqual(merged_jitter[1].as_tuple(), (300.0, 100.3, 360.0, 114.3))
 
         page = PageIR(
             page_number=1,
