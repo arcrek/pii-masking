@@ -1,0 +1,101 @@
+@import './paper-light.css';
+@import './landing.css';
+
+#lp {
+  position: relative;
+  isolation: isolate;
+  min-height: 100svh;
+}
+
+.lp-daylight {
+  position: absolute;
+  z-index: -2;
+  inset: 0 0 auto;
+  height: min(100%, 100svh);
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(#000 70%, transparent);
+}
+
+.lp-daylight::before,
+.lp-daylight::after {
+  content: "";
+  position: absolute;
+}
+
+.lp-daylight::before {
+  inset: -12%;
+  background: var(--paper-daylight);
+}
+
+.lp-daylight::after {
+  inset: 0;
+  background: url('./paper-filigree.svg') 0 0 / 280px 214px repeat;
+  opacity: .18;
+  mask-image: linear-gradient(110deg, #000, transparent 30%, transparent 72%, #000);
+}
+
+.lp-watermark { display: none; }
+.lp-foot { flex-wrap: wrap; }
+#lp-motion {
+  padding: 6px 10px;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:has(#lp[data-motion="on"]) { scroll-behavior: smooth; }
+  #lp[data-motion="on"] .lp-daylight::before {
+    animation: paper-daylight 12s ease-in-out infinite alternate;
+  }
+  #lp[data-hero-hidden] .lp-daylight::before { animation-play-state: paused; }
+}
+
+@media (any-hover: hover) and (any-pointer: fine) and (prefers-reduced-motion: no-preference) {
+  #lp[data-motion="on"] .lp-watermark.is-visible {
+    display: block;
+    position: fixed;
+    z-index: -1;
+    top: 0;
+    left: 0;
+    width: 280px;
+    height: 214px;
+    pointer-events: none;
+    overflow: hidden;
+    mask-image: radial-gradient(ellipse, #0009 5%, transparent 70%);
+  }
+  .lp-watermark i {
+    position: absolute;
+    inset: 0 -100% -100% 0;
+    background: url('./paper-filigree.svg') 0 0 / 280px 214px repeat;
+  }
+  #lp[data-motion="on"] .lp-demo { perspective: 850px; }
+  #lp[data-motion="on"] .lp-paper { transition: rotate 240ms ease-out, transform .55s cubic-bezier(.2,.8,.2,1); }
+}
+
+#lp[data-motion="off"] *,
+#lp[data-motion="off"] *::before,
+#lp[data-motion="off"] *::after { animation: none; transition: none; }
+
+@media (max-width: 760px) {
+  #lp-title em span { white-space: nowrap; }
+  .lp-demo {
+    aspect-ratio: 1.04;
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: 8px;
+    padding-block: 14px 12px;
+  }
+  .lp-paper { grid-row: 1; height: 90%; }
+  .lp-folder { top: 8%; height: 65%; }
+  .lp-switch { position: relative; bottom: auto; grid-row: 2; }
+}
+
+@media (max-width: 400px) {
+  .lp-nav { align-items: start; }
+  .lp-nav nav { flex-wrap: wrap; gap: 8px 14px; }
+  .lp-steps a { grid-template-columns: 40px minmax(0, 1fr) 16px; }
+}
