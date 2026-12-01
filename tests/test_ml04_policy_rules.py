@@ -102,3 +102,39 @@ def test_vn_tax_checksum_helper_behaves_consistently():
     # Synthetic MST used in ML-03 still matches via context, while checksum helper distinguishes valid checksums
     assert is_valid_vn_tax_checksum("0100109106") is True
     assert is_valid_vn_tax_checksum("12345") is False
+
+
+def test_email_and_phone_near_misses():
+    vn_text = "Email lỗi: user@bad..com và user@-bad.com. Phiên bản v09.12.3456. SĐT (+84) 912 345 678."
+    vn_spans = extract_vn_production_rules(vn_text)
+    emails = [vn_text[s["start"]:s["end"]] for s in vn_spans if s["raw_label"] == "EMAIL"]
+    phones = [vn_text[s["start"]:s["end"]] for s in vn_spans if s["raw_label"] == "TELEPHONENUM"]
+    assert emails == []
+    assert phones == ["(+84) 912 345 678"]
+
+    en_text = "Bad email: a@b..c. Good email: jane.doe+work@sub.company.co.uk. Bad phone: 1234-567-8901."
+    en_spans = extract_en_production_rules(en_text)
+    assert [en_text[s["start"]:s["end"]] for s in en_spans if s["raw_label"] == "EMAIL_ADDRESS"] == [
+        "jane.doe+work@sub.company.co.uk"
+    ]
+    assert [s for s in en_spans if s["raw_label"] == "PHONE_NUMBER"] == []
+
+
+def test_business_holdout_structured_rule_accuracy():
+    import json
+    from collections import Counter
+    from pathlib import Path
+
+    holdout_path = Path(__file__).resolve().parents[1] / "evaluation" / "data" / "business_holdout_60.jsonl"
+    engine = PiiInferenceEngine()
+    counts: Counter[str] = Counter()
+    with holdout_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            doc = json.loads(line)
+            for ent in engine.predict(doc["text"], lang_hint="en"):
+                counts[ent.raw_label] += 1
+
+    assert counts["DATE_TIME"] == 114
+    assert counts["EMAIL_ADDRESS"] == 62
+    assert counts["PHONE_NUMBER"] == 61
+    assert counts["US_SSN"] == 61

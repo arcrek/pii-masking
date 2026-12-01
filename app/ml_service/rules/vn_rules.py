@@ -16,17 +16,19 @@ from app.ml_service.rules.validators import (
     is_valid_vn_tax_checksum,
 )
 
-# Email
-EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+# Email (strict domain labels, no consecutive dots or leading/trailing hyphen)
+EMAIL_RE = re.compile(
+    r"\b[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,24}\b"
+)
 
 # Vietnamese Phone Numbers (mobile + landline with optional separators . - space)
-# Mobiles: 10 digits total starting with 03, 05, 07, 08, 09 or +84
+# Mobiles: 10 digits total starting with 03, 05, 07, 08, 09 or +84 / (+84)
 VN_MOBILE_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(?:\+?84|0)[-.\s]?(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9\d)(?:[-.\s]?\d){7}\b"
+    r"(?<![A-Za-z0-9.])(?:\(\+?84\)|\+?84|0)[-.\s]?(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9\d)(?:[-.\s]?\d){7}\b"
 )
 # Landlines: 11 digits total starting with 02x (e.g. 024 Hanoi, 028 HCMC, 02xx provinces)
 VN_LANDLINE_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(?:\+?84|0)[-.\s]?2\d{1,2}(?:[-.\s]?\d){7,8}\b"
+    r"(?<![A-Za-z0-9.])(?:\(\+?84\)|\+?84|0)[-.\s]?2\d{1,2}(?:[-.\s]?\d){7,8}\b"
 )
 
 # Citizen ID: CCCD (12 digits starting with 0, validated for province 001..096), CMND (9 digits with context)

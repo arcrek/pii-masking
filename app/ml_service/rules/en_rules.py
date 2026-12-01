@@ -18,11 +18,15 @@ from app.ml_service.rules.validators import (
     is_valid_us_ssn,
 )
 
-# Email
-EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+# Email (strict domain labels, no consecutive dots or leading/trailing hyphen)
+EMAIL_RE = re.compile(
+    r"\b[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,24}\b"
+)
 
-# US / International Phone Numbers
-EN_PHONE_RE = re.compile(r"(?:\+?1[-. ]?)?\(?\b[2-9]\d{2}\)?[-. ]?\d{3}[-. ]?\d{4}\b")
+# US / International Phone Numbers (matched parentheses or bare 3-3-4)
+EN_PHONE_RE = re.compile(
+    r"(?:\+?1[-. ]?)?(?:\([2-9]\d{2}\)|\b[2-9]\d{2})[-. ]?\d{3}[-. ]?\d{4}\b"
+)
 
 # US Social Security Number (SSN: 3-2-4 digits, validated against SSA rules)
 US_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
