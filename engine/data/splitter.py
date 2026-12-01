@@ -8,7 +8,7 @@ import random
 import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 def compute_document_fingerprint(text: str) -> str:
@@ -54,6 +54,10 @@ class DatasetSplitter:
         test_ratio: float = 0.15,
     ) -> Dict[str, List[Dict[str, Any]]]:
         """Split deduplicated docs into train/dev/test without cross-split or group leakage."""
+        if min(train_ratio, dev_ratio, test_ratio) < 0.0:
+            raise ValueError(
+                f"Split ratios must be non-negative, got ({train_ratio}, {dev_ratio}, {test_ratio})."
+            )
         total_ratio = train_ratio + dev_ratio + test_ratio
         if abs(total_ratio - 1.0) > 1e-6:
             raise ValueError(f"Split ratios must sum to 1.0, got {total_ratio:.6f}")
@@ -109,6 +113,51 @@ def summarize_split(docs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def verify_split_leakage(
+    split_data: Dict[str, Sequence[Dict[str, Any]]],
+    group_field: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Verify zero text-fingerprint and optional group_field overlap across any pair of splits."""
+    split_fps: Dict[str, set[str]] = {}
+    split_groups: Dict[str, set[str]] = {}
+    for split_name, docs in split_data.items():
+        split_fps[split_name] = {
+            compute_document_fingerprint(str(doc.get("text", ""))) for doc in docs
+        }
+        if group_field:
+            split_groups[split_name] = {
+                str(doc[group_field])
+                for doc in docs
+                if doc.get(group_field) is not None
+            }
+
+    overlaps: Dict[str, int] = {}
+    group_overlaps: Dict[str, int] = {}
+    names = list(split_fps.keys())
+    total_cross = 0
+    total_group_cross = 0
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            inter = len(split_fps[a] & split_fps[b])
+            if inter > 0:
+                overlaps[f"{a}<->{b}"] = inter
+                total_cross += inter
+            if group_field:
+                g_inter = len(split_groups[a] & split_groups[b])
+                if g_inter > 0:
+                    group_overlaps[f"{a}<->{b}"] = g_inter
+                    total_group_cross += g_inter
+
+    return {
+        "cross_split_duplicates": total_cross,
+        "pair_overlaps": overlaps,
+        "cross_split_group_overlaps": total_group_cross,
+        "group_pair_overlaps": group_overlaps,
+        "split_unique_counts": {k: len(v) for k, v in split_fps.items()},
+    }
+
+
 def save_manifest(
     split_data: Dict[str, List[Dict[str, Any]]],
     output_dir: str | Path,
@@ -116,24 +165,32 @@ def save_manifest(
     dedup_dropped_count: int = 0,
     group_field: Optional[str] = None,
     prefix: str = "dataset",
+    repo_root: Optional[str | Path] = None,
 ) -> Path:
-    """Persist JSONL splits and a reproducible split manifest JSON."""
-    out_path = Path(output_dir)
+    """Persist JSONL splits and a portable manifest compatible with DATA-01 LicenseRegistry."""
+    out_path = Path(output_dir).resolve()
     out_path.mkdir(parents=True, exist_ok=True)
+    base_dir = Path(repo_root).resolve() if repo_root is not None else out_path
 
-    leakage = verify_split_leakage(split_data)
-    if leakage["cross_split_duplicates"] != 0:
+    leakage = verify_split_leakage(split_data, group_field=group_field)
+    if leakage["cross_split_duplicates"] != 0 or leakage["cross_split_group_overlaps"] != 0:
         raise ValueError(f"Cross-split leakage detected: {leakage}")
 
     manifest_splits: Dict[str, Any] = {}
     for split_name, docs in split_data.items():
         split_file = out_path / f"{prefix}_{split_name}.jsonl"
-        with split_file.open("w", encoding="utf-8") as f:
+        with split_file.open("w", encoding="utf-8", newline="\n") as f:
             for doc in docs:
                 f.write(json.dumps(doc, ensure_ascii=False) + "\n")
+
+        try:
+            rel_path = split_file.relative_to(base_dir).as_posix()
+        except ValueError:
+            rel_path = split_file.name
+
         summary = summarize_split(docs)
-        summary["path"] = str(split_file)
-        summary["file_sha256"] = hashlib.sha256(split_file.read_bytes()).hexdigest()
+        summary["path"] = rel_path
+        summary["sha256"] = hashlib.sha256(split_file.read_bytes()).hexdigest()
         manifest_splits[split_name] = summary
 
     manifest = {
@@ -141,6 +198,7 @@ def save_manifest(
         "group_field": group_field,
         "dedup_dropped_count": dedup_dropped_count,
         "cross_split_duplicates": leakage["cross_split_duplicates"],
+        "cross_split_group_overlaps": leakage["cross_split_group_overlaps"],
         "evaluation_policy": {
             "test_tuning_allowed": False,
             "threshold_selection_split": "dev",
@@ -150,32 +208,6 @@ def save_manifest(
     manifest_path = out_path / f"{prefix}_split_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     return manifest_path
-
-
-def verify_split_leakage(split_data: Dict[str, Sequence[Dict[str, Any]]]) -> Dict[str, Any]:
-    """Verify zero text-fingerprint overlap across any pair of splits."""
-    split_fps: Dict[str, set[str]] = {}
-    for split_name, docs in split_data.items():
-        split_fps[split_name] = {
-            compute_document_fingerprint(str(doc.get("text", ""))) for doc in docs
-        }
-
-    overlaps: Dict[str, int] = {}
-    names = list(split_fps.keys())
-    total_cross = 0
-    for i in range(len(names)):
-        for j in range(i + 1, len(names)):
-            a, b = names[i], names[j]
-            inter = len(split_fps[a] & split_fps[b])
-            if inter > 0:
-                overlaps[f"{a}<->{b}"] = inter
-                total_cross += inter
-
-    return {
-        "cross_split_duplicates": total_cross,
-        "pair_overlaps": overlaps,
-        "split_unique_counts": {k: len(v) for k, v in split_fps.items()},
-    }
 
 
 def load_jsonl(path: Path) -> List[Dict[str, Any]]:

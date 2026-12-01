@@ -6,7 +6,6 @@ import pytest
 
 from engine.data.splitter import (
     DatasetSplitter,
-    compute_document_fingerprint,
     load_jsonl,
     save_manifest,
     verify_split_leakage,
@@ -36,7 +35,13 @@ def _sample_docs():
     return docs
 
 
-def test_dedup_and_deterministic_seeded_split(tmp_path: Path):
+def test_rejects_negative_split_ratios():
+    splitter = DatasetSplitter(_sample_docs(), seed=42)
+    with pytest.raises(ValueError, match="non-negative"):
+        splitter.split(1.2, -0.1, -0.1)
+
+
+def test_dedup_deterministic_split_and_portable_manifest(tmp_path: Path):
     docs = _sample_docs()
     s1 = DatasetSplitter(docs, seed=42)
     s2 = DatasetSplitter(docs, seed=42)
@@ -50,18 +55,26 @@ def test_dedup_and_deterministic_seeded_split(tmp_path: Path):
     assert [d["id"] for d in res1["dev"]] == [d["id"] for d in res2["dev"]]
     assert [d["id"] for d in res1["test"]] == [d["id"] for d in res2["test"]]
 
+    sub_dir = tmp_path / "splits"
     manifest_path = save_manifest(
         res1,
-        tmp_path,
+        sub_dir,
         seed=42,
         dedup_dropped_count=s1.dedup_dropped_count,
         prefix="vn",
+        repo_root=tmp_path,
     )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["cross_split_duplicates"] == 0
+    assert manifest["cross_split_group_overlaps"] == 0
     assert manifest["dedup_dropped_count"] == 1
     assert manifest["evaluation_policy"]["test_tuning_allowed"] is False
     assert manifest["evaluation_policy"]["threshold_selection_split"] == "dev"
+
+    for split_name in ("train", "dev", "test"):
+        info = manifest["splits"][split_name]
+        assert info["path"] == f"splits/vn_{split_name}.jsonl"
+        assert "sha256" in info and len(info["sha256"]) == 64
 
 
 def test_group_aware_split_prevents_template_leakage():
@@ -69,13 +82,17 @@ def test_group_aware_split_prevents_template_leakage():
     splitter = DatasetSplitter(docs, seed=42, group_field="template_id")
     splits = splitter.split(0.6, 0.2, 0.2)
 
-    train_tpls = {d["template_id"] for d in splits["train"]}
-    dev_tpls = {d["template_id"] for d in splits["dev"]}
-    test_tpls = {d["template_id"] for d in splits["test"]}
+    leakage = verify_split_leakage(splits, group_field="template_id")
+    assert leakage["cross_split_duplicates"] == 0
+    assert leakage["cross_split_group_overlaps"] == 0
 
-    assert train_tpls.isdisjoint(dev_tpls)
-    assert train_tpls.isdisjoint(test_tpls)
-    assert dev_tpls.isdisjoint(test_tpls)
+    # Verify verify_split_leakage flags a synthetic group overlap
+    bad_splits = {
+        "train": [{"text": "doc a", "template_id": "tpl_1"}],
+        "test": [{"text": "doc b", "template_id": "tpl_1"}],
+    }
+    bad_leakage = verify_split_leakage(bad_splits, group_field="template_id")
+    assert bad_leakage["cross_split_group_overlaps"] == 1
 
 
 def test_real_vn_splits_have_zero_cross_split_leakage():
