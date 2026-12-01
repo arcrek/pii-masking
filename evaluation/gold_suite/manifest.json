@@ -359,7 +359,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "3a60d94983f30a86061421a4805fea3a94cc0e4aa49404f16e617b8d44fa777c",
+      "sha256": "b997b1703153d3e4d871bac6886d961c1f3812783092bc3cd333574e0cef242a",
       "is_held_out": true,
       "provenance_source": "vn_independent_admin_kyc"
     },
@@ -663,7 +663,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "f2a42ae5909258e1bac6329da83b3cffc8ef485a5d0d15b136ea4c286ac94972",
+      "sha256": "5ed050f5557d14a57478ff59bf1e3001e55711275f1e0401593899a8ae733ba4",
       "is_held_out": true,
       "provenance_source": "vn_independent_hr_medical"
     },
@@ -934,7 +934,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "7a8ded686eb731597c789199f8129e9ab658d576c1cd52b1aa1af10d670d4dca",
+      "sha256": "44ef271fe730f7b672bd7ce9abf894333f2ff4bfd65adb645139041c755bb8a5",
       "is_held_out": true,
       "provenance_source": "vn_independent_finance_commerce"
     },
@@ -1236,7 +1236,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "c83dc98cea2964be0d6d02d9b7cebaa18092a36ed4ff799b2e525056c0a80ab7",
+      "sha256": "860a577cd85e8dc1e70927a2de71fe33d0443c4427aa52a06c4f861d3de60379",
       "is_held_out": true,
       "provenance_source": "vn_independent_admin_kyc"
     },
@@ -1526,7 +1526,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "6a6aa3564f55a5bb8c255edb083918b3c7fbe4715af8c34199e6b5d68b4d102b",
+      "sha256": "c48b81cd52c62d1079ac141623af974a571d03bcf11668bb3713174c858f62c7",
       "is_held_out": true,
       "provenance_source": "vn_independent_hr_medical"
     },
@@ -1797,7 +1797,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "111bf5c65b3909892302b1fb4c8f36a41e801b919d0151f593bbfdc45976d747",
+      "sha256": "57ae71d87602f24365fb598f1528b7cdb15ad37a9a384dfcad8e6a84aafba8ee",
       "is_held_out": true,
       "provenance_source": "vn_independent_finance_commerce"
     },
@@ -1902,7 +1902,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "d16ad52981af25d832bb1e9780714a9c4770525da490b37c61366518c4263c7f",
+      "sha256": "f3eba1ea7321ecaf4fe07b9ece7de97672781c88cece4bec6008c475e2c48b07",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -1995,7 +1995,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "c3d70581c9a04427c37a5ceadcca86a6aad06811f5678069d0d6a11569746ea0",
+      "sha256": "41972ca3d80b04a45a2ab8651b3ba22b5a0a5008285d0f687378dc25336ce302",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -2100,7 +2100,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "e298df2cc0fc5503b5c2d3d371785408f775906bab5661ba692c2b0ce2edca74",
+      "sha256": "3a1535a0750a2dc733aa52c15b6e51eafb3781c7b137b5417e1f21a9c55f8c97",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -2186,7 +2186,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "c90103f5b385caecf14ff77589baab7b77dfb17502e0ecd870ad5b8cff1ab08b",
+      "sha256": "9e936874dcec00c7b8ac2bab690811c4c93fcdfed331717fabefd4d42529cf43",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -2310,7 +2310,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "4e9ea2b12effab066a1c3e5c268eb10619c10da0482d1e8cce17b5453865e98c",
+      "sha256": "126337ef49f5cc3fad7ecc4c3695493fc5fae901619b45ee3b0a949019256528",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -2396,7 +2396,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "209cf5120ec3da31c8d6f3277721dcad52ee73ba3c425c8f1e7c07b46bc70c11",
+      "sha256": "f9f671de0c34c551092b72bec706bec70a687fb9ed64081021a2783d62f88891",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -2705,7 +2705,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "ba847f4d058741c7fccc20344134f7968a5c96d118804e45b59d94f4f22fd884",
+      "sha256": "dca0ea81d25bf3037fbec6f4db7d56d8a427bcfbfe40073ab45b7d263ddb5f77",
       "is_held_out": true,
       "provenance_source": "vn_independent_admin_kyc"
     },
@@ -3002,7 +3002,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "a3d10bbcfc5640101550748d6cede1d35a67948544b89ee266a1eac65f0a7c6d",
+      "sha256": "08ad6bd7d601609656392f9e9f95f0fe34e8bbf4ea1f187cf54ba9098fea245a",
       "is_held_out": true,
       "provenance_source": "vn_independent_hr_medical"
     },
@@ -3266,7 +3266,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "1a9357a1d22f50a3956ac8f7f4c30c3cc834232b0a6db2eadf523a5865c63df4",
+      "sha256": "5d913985051908de210e9c0ca92f1230dacbde3448516b4a307b88d4df5d6e2d",
       "is_held_out": true,
       "provenance_source": "vn_independent_finance_commerce"
     },
@@ -3561,7 +3561,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "f0b13ffaec61ba83f66d3f41b71830e393d00633025e3bffe677eaed6ee3aa96",
+      "sha256": "7c6e308b17f49172205413f1f48a5fc6be2660b405ce1652df6ac3eeaa4a488c",
       "is_held_out": true,
       "provenance_source": "vn_independent_admin_kyc"
     },
@@ -3837,7 +3837,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "77b3ee36c6e9adefb8ac852b41edbf4ded20fbc4626b2091cde87e84bd41b9db",
+      "sha256": "9596b3293d64e328cd2eeb956b600d0198eb7e3b824f7d8b0826fb31f31f4294",
       "is_held_out": true,
       "provenance_source": "vn_independent_hr_medical"
     },
@@ -4101,7 +4101,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "1fae1adf42a98e9b8d366050a38ca4c8ed5e602ce5d9eff61aca828b6092fae6",
+      "sha256": "fef14a62281c5d4ce89a92d9b00ad71957f05946c2cabe083c96cd51baa21562",
       "is_held_out": true,
       "provenance_source": "vn_independent_finance_commerce"
     },
@@ -4187,7 +4187,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "212fb41373e0d20ecc2d9a52b37af45b2ec7ba3b025f2055ca56dec684171d75",
+      "sha256": "dc75c40c5b8f3e56858895b31fffdddd92ed335f08a8ca0d610da777ee408f94",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -4273,7 +4273,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "3d06c0b5e216abb3ed3cccc02c23a57cff696bf74b8d9b8ee5f366b3495a26f7",
+      "sha256": "f1a33cfecc02b6bfcc39cf196472165ad57fa45b5fa8b654e65cfbaafe07632d",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -4359,7 +4359,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "5c3274ee73a432b6b8af6f775d2590f6f4110773c706ebdfc936c5f753b37884",
+      "sha256": "3f20e2dba7d9ec19bf0d3316a17307e7d86f82562bcf7c50bb76fe2c966755fe",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -4464,7 +4464,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "ff3185ff2ffde2080f6b525cca209486a4f5d957904ac99bd88f032ec9214b8a",
+      "sha256": "69c59299b553e795e680f0934cf7925795082e8c3e8ea243728d1dd509a221d2",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -4538,7 +4538,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "3c8ce80ae619003ca6ea878f466bbf61c5597ab4ae5b2d43858c4cafdf5518ae",
+      "sha256": "b7b2f0c09179afe3f5374d60a32006d987c24e3ede062949fa86bd248c2af95b",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -4624,7 +4624,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "34df11df4e78046d17cca51aeb0c5491ab09fec4357864ba17ba17cf8c4a58da",
+      "sha256": "01387b7beedfbef6701c747ef25c5a9736fae7bd21d5838564f815457a327776",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -4926,7 +4926,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "f691b9b5742edb2f003e13edeef152ed47847df3ee4d522d3159c9b7b3ae7e44",
+      "sha256": "e9842e6264d63e59b6ca1d61ebf5b8d399db83c419dc2e4c3516767005f77b87",
       "is_held_out": true,
       "provenance_source": "vn_independent_admin_kyc"
     },
@@ -5202,7 +5202,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "c424ec41fd13c7aab5ae10579adcf14b2cc9027d51ff40b1ca370b64dfbb75ce",
+      "sha256": "444082b29c6e233e4ee4a68b4eca4d7214e117b2476e3a923c02ae5090857c56",
       "is_held_out": true,
       "provenance_source": "vn_independent_hr_medical"
     },
@@ -5466,7 +5466,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "ae7349f5a8971250e88fb0fee1a3ab065cd7debea369e82e8dab210614b1f647",
+      "sha256": "ada724dd8e9e752d7a5a8ed4ab48bcddf92170942e53252a3a65cc8943c89809",
       "is_held_out": true,
       "provenance_source": "vn_independent_finance_commerce"
     },
@@ -5761,7 +5761,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "26511611707e46c976a60a243646721b6989c16f270b0b0bb7cee1d58dd39018",
+      "sha256": "a4a00c611290cc9125827ad02d99b1cebfb72b7aff70544457b407c3f5a9659d",
       "is_held_out": true,
       "provenance_source": "vn_independent_admin_kyc"
     },
@@ -5847,7 +5847,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "5ac9bc519d3fb6b6ad0392e199ed318119579e4e5ca532dbe181d68a9d6388aa",
+      "sha256": "b549fc9a6b6a4d1f1e2c5f87ea4334deaf7635165e4ca67bd7132a9b4499c9bb",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -5914,7 +5914,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "5e1cd977fd31c7b6f60670843a8ad3e2b406e05afaa46a58f621f32df633e24a",
+      "sha256": "3143feb8eeb4423f2ff6f8d617aa85c0a1848b4d15c0c3f8dcbc03dd45a0efab",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -6019,7 +6019,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "c8d637832bbd143d3b53ee4d03f0a4a76e79cf42a499512c6168f8e7f8f061ff",
+      "sha256": "b71c81f93c983845efb1d29edc5d3f3eb23000e38557f00ec70d72ab4ad50ef7",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -6067,7 +6067,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "8f2f440d6a0e2a9e4b639db21a1eea33b9c10a2c4d1783d07a8c2052acbfdada",
+      "sha256": "df8a4c478a3ee43cb9c9df847166b777efedc05cc4fd915a9a38ec509ae32a15",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -6191,7 +6191,7 @@
           "is_handwriting": true
         }
       ],
-      "sha256": "52466432fee9e653ad05f34021358ca5cd67448c2a4832278e9007cfdde4e319",
+      "sha256": "71ddd8a5863d91c7b5c5ba16ef66260e8773ca69dc415a8bdb276dd38b4d19c8",
       "is_held_out": true,
       "provenance_source": "simulated_handwritten_forms"
     },
@@ -6296,7 +6296,7 @@
           "is_handwriting": true
         }
       ],
-      "sha256": "5d40502a25cebf62d043119542fbb74e94782ec896c14b89d016a143e83592c1",
+      "sha256": "13994212f4fa2a3f67d90939f0434d569ffcd7968e0332f54124c9784eacc364",
       "is_held_out": true,
       "provenance_source": "simulated_handwritten_forms"
     },
@@ -6420,7 +6420,7 @@
           "is_handwriting": true
         }
       ],
-      "sha256": "8284e81b4daeea174b6ac30657d1b0001a518884eed3397f278f7c2af06899ae",
+      "sha256": "5dc18a86d691ff35a3c583e3580b907285a8536caaee009a4e90bdc5163fdbce",
       "is_held_out": true,
       "provenance_source": "simulated_handwritten_forms"
     },
@@ -6525,7 +6525,7 @@
           "is_handwriting": true
         }
       ],
-      "sha256": "54403f255aa92032e50286328d0f518941b929ab9ca770a1e660e08a788f9b30",
+      "sha256": "2142bbe646bca8393983fc61e3731eee923d73ff1294b7084e63b28d649fecb7",
       "is_held_out": true,
       "provenance_source": "simulated_handwritten_forms"
     },
@@ -6801,7 +6801,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "8034a74189595c348316a184825640fc81c4db5a0d69c6d06f9cf61769456c9f",
+      "sha256": "fe08c2755e9a49003799b888faf1b0b29d898d946106e3ec67d0b2cb84a9595d",
       "is_held_out": true,
       "provenance_source": "vn_independent_hr_medical"
     },
@@ -6906,7 +6906,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "59554b80bacf21f7f143b02eca46d5be6389c737f281644c0672deeafc2d27e1",
+      "sha256": "d1d698762a49858bd007951033fb871ca656221054b13b7e62b6a179f836d0f7",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     },
@@ -6943,10 +6943,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 262.24,
-              "y0": 110.95,
-              "x1": 290.0,
-              "y1": 122.11,
+              "x0": 719.81,
+              "y0": 262.24,
+              "x1": 730.97,
+              "y1": 290.0,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -6962,10 +6962,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 292.77,
-              "y0": 110.95,
-              "x1": 335.54,
-              "y1": 122.11,
+              "x0": 719.81,
+              "y0": 292.77,
+              "x1": 730.97,
+              "y1": 335.54,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -6981,10 +6981,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 338.31,
-              "y0": 110.95,
-              "x1": 350.53,
-              "y1": 122.11,
+              "x0": 719.81,
+              "y0": 338.31,
+              "x1": 730.97,
+              "y1": 350.53,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7000,10 +7000,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 186.5,
-              "y0": 126.95,
-              "x1": 299.99,
-              "y1": 138.11,
+              "x0": 703.81,
+              "y0": 186.5,
+              "x1": 714.97,
+              "y1": 299.99,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7019,10 +7019,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 149.54,
-              "y0": 146.95,
-              "x1": 238.5,
-              "y1": 158.11,
+              "x0": 683.81,
+              "y0": 149.54,
+              "x1": 694.97,
+              "y1": 238.5,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7038,10 +7038,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 306.81,
-              "y0": 146.95,
-              "x1": 373.53,
-              "y1": 158.11,
+              "x0": 683.81,
+              "y0": 306.81,
+              "x1": 694.97,
+              "y1": 373.53,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7057,17 +7057,17 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 221.82,
-              "y0": 146.95,
-              "x1": 232.94,
-              "y1": 158.11,
+              "x0": 683.81,
+              "y0": 221.82,
+              "x1": 694.97,
+              "y1": 232.94,
               "coord_origin": "visual_cropbox_top_left"
             },
             {
-              "x0": 183.3,
-              "y0": 182.95,
-              "x1": 194.42,
-              "y1": 194.11,
+              "x0": 647.81,
+              "y0": 183.3,
+              "x1": 658.97,
+              "y1": 194.42,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7083,10 +7083,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 197.19,
-              "y0": 182.95,
-              "x1": 261.07,
-              "y1": 194.11,
+              "x0": 647.81,
+              "y0": 197.19,
+              "x1": 658.97,
+              "y1": 261.07,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7102,10 +7102,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 266.61,
-              "y0": 182.95,
-              "x1": 363.84,
-              "y1": 194.11,
+              "x0": 647.81,
+              "y0": 266.61,
+              "x1": 658.97,
+              "y1": 363.84,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7121,10 +7121,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 101.8,
-              "y0": 198.95,
-              "x1": 129.6,
-              "y1": 210.11,
+              "x0": 631.81,
+              "y0": 101.8,
+              "x1": 642.97,
+              "y1": 129.6,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7140,10 +7140,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 197.92,
-              "y0": 198.95,
-              "x1": 244.06,
-              "y1": 210.11,
+              "x0": 631.81,
+              "y0": 197.92,
+              "x1": 642.97,
+              "y1": 244.06,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7159,10 +7159,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 324.6,
-              "y0": 198.95,
-              "x1": 384.06,
-              "y1": 210.11,
+              "x0": 631.81,
+              "y0": 324.6,
+              "x1": 642.97,
+              "y1": 384.06,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7170,7 +7170,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "841681c8537b1e79a960a4f6891771e73ed7a5f87dc22201224a0975614b30e2",
+      "sha256": "9c6287b57c04dd4652ce1d6173f5b075bb4799dce40c18ecc04d61b8e6547074",
       "is_held_out": true,
       "provenance_source": "vn_independent_finance_commerce"
     },
@@ -7207,10 +7207,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 151.77,
-              "y0": 130.95,
-              "x1": 249.53,
-              "y1": 142.11,
+              "x0": 130.95,
+              "y0": 345.79,
+              "x1": 142.11,
+              "y1": 443.55,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7226,10 +7226,10 @@
           "page_index": 0,
           "bounding_boxes": [
             {
-              "x0": 170.6,
-              "y0": 150.95,
-              "x1": 343.89,
-              "y1": 162.11,
+              "x0": 150.95,
+              "y0": 251.43,
+              "x1": 162.11,
+              "y1": 424.72,
               "coord_origin": "visual_cropbox_top_left"
             }
           ],
@@ -7237,7 +7237,7 @@
           "is_handwriting": false
         }
       ],
-      "sha256": "2ca1857bc79602cb7a748facb1f01014da3763bcea5cfbc6026e61438eb931a0",
+      "sha256": "bcd7d0f2a45aba0386a02875a57d7dd15b57b0de831e4b1941e750e27c04d5de",
       "is_held_out": true,
       "provenance_source": "independent_business_form"
     }

@@ -118,7 +118,7 @@
       "is_handwriting": true
     }
   ],
-  "sha256": "8284e81b4daeea174b6ac30657d1b0001a518884eed3397f278f7c2af06899ae",
+  "sha256": "5dc18a86d691ff35a3c583e3580b907285a8536caaee009a4e90bdc5163fdbce",
   "is_held_out": true,
   "provenance_source": "simulated_handwritten_forms"
 }

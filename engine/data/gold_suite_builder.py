@@ -337,12 +337,14 @@ class GoldSuiteBuilder:
             max_y=unrot_h - 80,
         )
 
-        # Apply page rotation after inserting upright text so search_for() yields visual coords
+        # Apply page rotation after inserting upright text; search_for() always returns
+        # unrotated CropBox coordinates, so project via page.rotation_matrix into visual space.
         if rotation in (90, 180, 270):
             page.set_rotation(rotation)
 
         visual_w = float(page.rect.width)
         visual_h = float(page.rect.height)
+        rot_matrix = page.rotation_matrix
 
         gt_entities: list[GroundTruthEntity] = []
         for idx, span in enumerate(text_source.get("spans", [])):
@@ -351,15 +353,17 @@ class GoldSuiteBuilder:
                 continue
             rects = page.search_for(val)
             if rects:
-                bboxes = [
-                    BoundingBox(
-                        x0=round(r.x0, 2),
-                        y0=round(r.y0, 2),
-                        x1=round(r.x1, 2),
-                        y1=round(r.y1, 2),
+                bboxes = []
+                for r in rects:
+                    vr = r * rot_matrix
+                    bboxes.append(
+                        BoundingBox(
+                            x0=round(vr.x0, 2),
+                            y0=round(vr.y0, 2),
+                            x1=round(vr.x1, 2),
+                            y1=round(vr.y1, 2),
+                        )
                     )
-                    for r in rects
-                ]
                 gt_entities.append(
                     GroundTruthEntity(
                         entity_id=f"{doc_id}_ent_{idx+1:03d}",

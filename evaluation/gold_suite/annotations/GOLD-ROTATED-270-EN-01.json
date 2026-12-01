@@ -31,10 +31,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 151.77,
-          "y0": 130.95,
-          "x1": 249.53,
-          "y1": 142.11,
+          "x0": 130.95,
+          "y0": 345.79,
+          "x1": 142.11,
+          "y1": 443.55,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -50,10 +50,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 170.6,
-          "y0": 150.95,
-          "x1": 343.89,
-          "y1": 162.11,
+          "x0": 150.95,
+          "y0": 251.43,
+          "x1": 162.11,
+          "y1": 424.72,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -61,7 +61,7 @@
       "is_handwriting": false
     }
   ],
-  "sha256": "2ca1857bc79602cb7a748facb1f01014da3763bcea5cfbc6026e61438eb931a0",
+  "sha256": "bcd7d0f2a45aba0386a02875a57d7dd15b57b0de831e4b1941e750e27c04d5de",
   "is_held_out": true,
   "provenance_source": "independent_business_form"
 }

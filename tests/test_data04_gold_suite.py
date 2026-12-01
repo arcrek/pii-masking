@@ -157,12 +157,19 @@ class TestData04GoldStandardPDFSuite(unittest.TestCase):
                     f"Handwritten value '{ent['text']}' leaked as native text in {d['doc_id']}",
                 )
 
-    def test_07_scanned_skew_bbox_matches_rendered_ink_pixels(self):
-        """Verify rotated ground-truth boxes on scanned PDFs actually enclose dark ink pixels."""
+    def test_07_rotated_and_scanned_bboxes_match_rendered_ink_pixels(self):
+        """Verify rotated GT boxes on scanned and rotated native PDFs enclose dark ink pixels."""
         scan_docs = [d for d in self.manifest["documents"] if d["doc_type"] == "scanned"]
         self.assertEqual(len(scan_docs), 12)
 
-        for d in (scan_docs[0], scan_docs[1]):
+        rotated_native_docs = [
+            d
+            for d in self.manifest["documents"]
+            if d["doc_id"] in ("GOLD-ROTATED-90-VN-01", "GOLD-ROTATED-270-EN-01")
+        ]
+        self.assertEqual(len(rotated_native_docs), 2)
+
+        for d in (scan_docs[0], scan_docs[1], *rotated_native_docs):
             pdf_doc = pymupdf.open(str(self.pdf_dir / d["filename"]))
             page = pdf_doc[0]
             pix = page.get_pixmap(dpi=144)
@@ -179,11 +186,11 @@ class TestData04GoldStandardPDFSuite(unittest.TestCase):
                     y1 = min(pix.height, int(bbox["y1"] * scale) + 1)
                     crop = gray[y0:y1, x0:x1]
                     self.assertGreater(crop.size, 0)
-                    # Assert dark ink pixels exist inside the rotated GT bounding box
+                    # Assert dark ink pixels exist inside the visual GT bounding box
                     self.assertLess(
                         float(crop.min()),
                         140.0,
-                        f"Scanned GT bbox misses ink pixels in {d['doc_id']} for '{ent['text']}'",
+                        f"GT bbox misses ink pixels in {d['doc_id']} for '{ent['text']}'",
                     )
 
     def test_08_held_out_separation_from_training_split(self):

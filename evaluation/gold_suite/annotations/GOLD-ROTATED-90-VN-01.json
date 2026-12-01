@@ -31,10 +31,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 262.24,
-          "y0": 110.95,
-          "x1": 290.0,
-          "y1": 122.11,
+          "x0": 719.81,
+          "y0": 262.24,
+          "x1": 730.97,
+          "y1": 290.0,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -50,10 +50,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 292.77,
-          "y0": 110.95,
-          "x1": 335.54,
-          "y1": 122.11,
+          "x0": 719.81,
+          "y0": 292.77,
+          "x1": 730.97,
+          "y1": 335.54,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -69,10 +69,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 338.31,
-          "y0": 110.95,
-          "x1": 350.53,
-          "y1": 122.11,
+          "x0": 719.81,
+          "y0": 338.31,
+          "x1": 730.97,
+          "y1": 350.53,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -88,10 +88,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 186.5,
-          "y0": 126.95,
-          "x1": 299.99,
-          "y1": 138.11,
+          "x0": 703.81,
+          "y0": 186.5,
+          "x1": 714.97,
+          "y1": 299.99,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -107,10 +107,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 149.54,
-          "y0": 146.95,
-          "x1": 238.5,
-          "y1": 158.11,
+          "x0": 683.81,
+          "y0": 149.54,
+          "x1": 694.97,
+          "y1": 238.5,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -126,10 +126,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 306.81,
-          "y0": 146.95,
-          "x1": 373.53,
-          "y1": 158.11,
+          "x0": 683.81,
+          "y0": 306.81,
+          "x1": 694.97,
+          "y1": 373.53,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -145,17 +145,17 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 221.82,
-          "y0": 146.95,
-          "x1": 232.94,
-          "y1": 158.11,
+          "x0": 683.81,
+          "y0": 221.82,
+          "x1": 694.97,
+          "y1": 232.94,
           "coord_origin": "visual_cropbox_top_left"
         },
         {
-          "x0": 183.3,
-          "y0": 182.95,
-          "x1": 194.42,
-          "y1": 194.11,
+          "x0": 647.81,
+          "y0": 183.3,
+          "x1": 658.97,
+          "y1": 194.42,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -171,10 +171,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 197.19,
-          "y0": 182.95,
-          "x1": 261.07,
-          "y1": 194.11,
+          "x0": 647.81,
+          "y0": 197.19,
+          "x1": 658.97,
+          "y1": 261.07,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -190,10 +190,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 266.61,
-          "y0": 182.95,
-          "x1": 363.84,
-          "y1": 194.11,
+          "x0": 647.81,
+          "y0": 266.61,
+          "x1": 658.97,
+          "y1": 363.84,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -209,10 +209,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 101.8,
-          "y0": 198.95,
-          "x1": 129.6,
-          "y1": 210.11,
+          "x0": 631.81,
+          "y0": 101.8,
+          "x1": 642.97,
+          "y1": 129.6,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -228,10 +228,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 197.92,
-          "y0": 198.95,
-          "x1": 244.06,
-          "y1": 210.11,
+          "x0": 631.81,
+          "y0": 197.92,
+          "x1": 642.97,
+          "y1": 244.06,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -247,10 +247,10 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 324.6,
-          "y0": 198.95,
-          "x1": 384.06,
-          "y1": 210.11,
+          "x0": 631.81,
+          "y0": 324.6,
+          "x1": 642.97,
+          "y1": 384.06,
           "coord_origin": "visual_cropbox_top_left"
         }
       ],
@@ -258,7 +258,7 @@
       "is_handwriting": false
     }
   ],
-  "sha256": "841681c8537b1e79a960a4f6891771e73ed7a5f87dc22201224a0975614b30e2",
+  "sha256": "9c6287b57c04dd4652ce1d6173f5b075bb4799dce40c18ecc04d61b8e6547074",
   "is_held_out": true,
   "provenance_source": "vn_independent_finance_commerce"
 }
