@@ -1,6 +1,7 @@
 """Tests for DATA-02: Annotation normalization, offset integrity, and CORE-01 label mapping."""
 
 from pathlib import Path
+import json
 import pytest
 
 from engine.data.normalizer import (
@@ -10,9 +11,7 @@ from engine.data.normalizer import (
 )
 
 
-def test_nfc_normalization_same_length():
-    # Precomposed vs decomposed single codepoint check where length stays equal
-    # or clean NFC round-trip
+def test_nfc_normalization_and_entities_key_removed():
     doc = {
         "text": "Nguyễn Văn An - 0912345678",
         "entities": [
@@ -21,21 +20,24 @@ def test_nfc_normalization_same_length():
         ],
     }
     normalized = normalize_document(doc)
+    assert "entities" not in normalized
     assert normalized["spans"][0]["canonical_group"] == "PERSON"
     assert normalized["spans"][1]["canonical_group"] == "PHONE"
 
 
-def test_nfc_length_drift_is_rejected():
-    # NFD 'a' + combining acute has len 2, NFC 'á' has len 1 -> offset drift guard
+def test_missing_or_none_text_and_nfc_length_drift_rejected():
+    with pytest.raises(ValueError, match="non-string 'text'"):
+        normalize_document({"text": None, "spans": []})
+
     doc = {
         "text": "a\u0301bc",
         "entities": [{"start": 0, "end": 2, "value": "a\u0301", "label": "GIVENNAME"}],
     }
-    with pytest.raises(ValueError, match="NFC changed text length"):
+    with pytest.raises(ValueError, match="NFC normalization changed text length"):
         normalize_document(doc)
 
 
-def test_offset_mismatch_and_whitespace_rejected():
+def test_offset_mismatch_whitespace_and_overlap_rejected():
     doc = {
         "text": "Nguyễn Văn An",
         "entities": [{"start": 0, "end": 5, "value": "Nguyễn", "label": "SURNAME"}],
@@ -50,8 +52,22 @@ def test_offset_mismatch_and_whitespace_rejected():
     ws_errors, _ = validate_annotation_integrity(ws_doc)
     assert any("boundary whitespace" in err for err in ws_errors)
 
+    # check_boundary_whitespace=False is also supported on normalize_document
+    ws_relaxed = normalize_document(ws_doc, check_boundary_whitespace=False)
+    assert ws_relaxed["spans"][0]["canonical_group"] == "EMAIL"
 
-def test_uncovered_label_is_reported_and_excluded_handled():
+    overlap_doc = {
+        "text": "Nguyễn Văn An",
+        "spans": [
+            {"start": 0, "end": 10, "text": "Nguyễn Văn", "label": "SURNAME"},
+            {"start": 7, "end": 13, "text": "Văn An", "label": "GIVENNAME"},
+        ],
+    }
+    ov_errors, _ = validate_annotation_integrity(overlap_doc, allow_overlaps=False)
+    assert any("overlaps" in err for err in ov_errors)
+
+
+def test_uncovered_label_is_reported_and_strict_audit_completes_full_file(tmp_path: Path):
     doc = {
         "text": "An (Age 30) custom_tag",
         "spans": [
@@ -67,8 +83,28 @@ def test_uncovered_label_is_reported_and_excluded_handled():
     filtered = normalize_document(doc, drop_excluded=True)
     assert [s["raw_label"] for s in filtered["spans"]] == ["GIVENNAME", "CUSTOM_UNKNOWN"]
 
-    with pytest.raises(ValueError, match="Unknown or unmapped"):
+    with pytest.raises(ValueError, match="unknown or unmapped"):
         normalize_document(doc, strict_labels=True)
+
+    # Strict audit on JSONL must NOT crash mid-file; it reports all offending lines
+    jsonl_file = tmp_path / "sample.jsonl"
+    jsonl_file.write_text(
+        "\n".join(
+            [
+                json.dumps(doc),
+                json.dumps({"text": "Valid An", "spans": [{"start": 6, "end": 8, "text": "An", "label": "GIVENNAME"}]}),
+                json.dumps(doc),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    strict_audit = audit_jsonl_dataset(jsonl_file, strict_labels=True)
+    assert strict_audit.total_docs == 3
+    assert strict_audit.valid_docs == 1
+    assert len(strict_audit.errors) == 2
+    assert "line 1:" in strict_audit.errors[0]
+    assert "line 3:" in strict_audit.errors[1]
 
 
 def test_real_repo_datasets_pass_annotation_integrity_and_taxonomy_coverage():

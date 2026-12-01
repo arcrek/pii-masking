@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -22,10 +22,11 @@ class NormalizedEntitySpan:
     start: int
     end: int
     raw_label: str
-    canonical_group: Optional[CanonicalGroup]
+    label: str
+    canonical_group: Optional[str]
     is_excluded: bool
-    value: str
-    is_valid_offset: bool
+    text: str
+    taxonomy_version: str = TAXONOMY_VERSION
 
 
 @dataclass
@@ -63,13 +64,18 @@ def validate_annotation_integrity(
     doc: Dict[str, Any],
     allow_overlaps: bool = False,
     check_boundary_whitespace: bool = True,
+    strict_labels: bool = False,
 ) -> Tuple[List[str], Dict[str, int]]:
     """Validate Unicode NFC consistency, bounds, substring equality, and overlap rules."""
-    raw_text = str(doc.get("text", ""))
-    nfc_text = unicodedata.normalize("NFC", raw_text)
+    raw_text = doc.get("text")
     errors: List[str] = []
     uncovered_counts: Dict[str, int] = {}
 
+    if not isinstance(raw_text, str):
+        errors.append("Missing or non-string 'text' field")
+        return errors, uncovered_counts
+
+    nfc_text = unicodedata.normalize("NFC", raw_text)
     if len(nfc_text) != len(raw_text):
         errors.append(
             f"NFC normalization changed text length ({len(raw_text)} -> {len(nfc_text)}), risking offset drift"
@@ -107,13 +113,15 @@ def validate_annotation_integrity(
                 f"Span #{idx} boundary whitespace: '{slice_text}' has leading/trailing whitespace"
             )
 
-        raw_label = str(ent.get("label", "")).strip()
+        raw_label = str(ent.get("label") or "").strip()
         if not raw_label:
             errors.append(f"Span #{idx}: missing label")
         else:
             canonical, is_excluded = map_raw_label(raw_label, strict=False)
             if canonical is None and not is_excluded:
                 uncovered_counts[raw_label] = uncovered_counts.get(raw_label, 0) + 1
+                if strict_labels:
+                    errors.append(f"Span #{idx}: unknown or unmapped PII raw label '{raw_label}'")
 
         if not allow_overlaps:
             for prev_s, prev_e, prev_lbl in occupied:
@@ -131,19 +139,19 @@ def normalize_document(
     drop_excluded: bool = False,
     strict_labels: bool = False,
     allow_overlaps: bool = False,
+    check_boundary_whitespace: bool = True,
 ) -> Dict[str, Any]:
     """Normalize text to NFC, verify offsets, and map spans to CORE-01 canonical taxonomy."""
-    raw_text = str(doc.get("text", ""))
-    nfc_text = unicodedata.normalize("NFC", raw_text)
-    if len(nfc_text) != len(raw_text):
-        raise ValueError(
-            f"Annotation integrity check failed: NFC changed text length ({len(raw_text)} -> {len(nfc_text)})"
-        )
-
-    errors, _ = validate_annotation_integrity(doc, allow_overlaps=allow_overlaps)
+    errors, _ = validate_annotation_integrity(
+        doc,
+        allow_overlaps=allow_overlaps,
+        check_boundary_whitespace=check_boundary_whitespace,
+        strict_labels=strict_labels,
+    )
     if errors:
         raise ValueError(f"Annotation integrity check failed: {errors}")
 
+    nfc_text = unicodedata.normalize("NFC", doc["text"])
     normalized_spans: List[Dict[str, Any]] = []
     for ent in _extract_raw_spans(doc):
         start = int(ent["start"])
@@ -152,20 +160,20 @@ def normalize_document(
         canonical, is_excluded = map_raw_label(raw_label, strict=strict_labels)
         if drop_excluded and is_excluded:
             continue
-        normalized_spans.append(
-            {
-                "start": start,
-                "end": end,
-                "raw_label": raw_label,
-                "label": canonical.value if canonical is not None else raw_label,
-                "canonical_group": canonical.value if canonical is not None else None,
-                "is_excluded": is_excluded,
-                "text": nfc_text[start:end],
-                "taxonomy_version": TAXONOMY_VERSION,
-            }
+        span_obj = NormalizedEntitySpan(
+            start=start,
+            end=end,
+            raw_label=raw_label,
+            label=canonical.value if canonical is not None else raw_label,
+            canonical_group=canonical.value if canonical is not None else None,
+            is_excluded=is_excluded,
+            text=nfc_text[start:end],
+            taxonomy_version=TAXONOMY_VERSION,
         )
+        normalized_spans.append(asdict(span_obj))
 
     out = dict(doc)
+    out.pop("entities", None)
     out["text"] = nfc_text
     out["spans"] = normalized_spans
     out["taxonomy_version"] = TAXONOMY_VERSION
@@ -186,15 +194,19 @@ def audit_jsonl_dataset(
                 continue
             doc = json.loads(stripped)
             audit.total_docs += 1
-            raw_text = str(doc.get("text", ""))
-            nfc_text = unicodedata.normalize("NFC", raw_text)
-            if nfc_text != raw_text:
-                audit.non_nfc_docs += 1
-            if len(nfc_text) != len(raw_text):
-                audit.nfc_length_drift_docs += 1
+
+            raw_text = doc.get("text")
+            if isinstance(raw_text, str):
+                nfc_text = unicodedata.normalize("NFC", raw_text)
+                if nfc_text != raw_text:
+                    audit.non_nfc_docs += 1
+                if len(nfc_text) != len(raw_text):
+                    audit.nfc_length_drift_docs += 1
 
             errors, uncovered = validate_annotation_integrity(
-                doc, check_boundary_whitespace=check_boundary_whitespace
+                doc,
+                check_boundary_whitespace=check_boundary_whitespace,
+                strict_labels=strict_labels,
             )
             for lbl, cnt in uncovered.items():
                 audit.uncovered_labels[lbl] = audit.uncovered_labels.get(lbl, 0) + cnt
@@ -202,8 +214,10 @@ def audit_jsonl_dataset(
             spans = _extract_raw_spans(doc)
             audit.total_spans += len(spans)
             for ent in spans:
-                raw_label = str(ent.get("label", "")).strip()
-                canonical, is_excluded = map_raw_label(raw_label, strict=strict_labels)
+                raw_label = str(ent.get("label") or "").strip()
+                if not raw_label:
+                    continue
+                canonical, is_excluded = map_raw_label(raw_label, strict=False)
                 if canonical is not None:
                     audit.mapped_spans += 1
                 elif is_excluded:
@@ -212,6 +226,9 @@ def audit_jsonl_dataset(
             if errors:
                 for err in errors:
                     audit.errors.append(f"line {line_no}: {err}")
+            elif not strict_labels and uncovered:
+                # Even when strict_labels=False, docs with uncovered labels are tracked outside valid_docs
+                pass
             else:
                 audit.valid_docs += 1
 
