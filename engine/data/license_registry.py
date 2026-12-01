@@ -35,6 +35,7 @@ class DatasetSourceRecord:
     usage_limits: str = "Evaluation, training, and benchmarking only; no redistribution of unredacted real PII."
     label_schema: List[str] = field(default_factory=list)
     manifest_path: Optional[str] = None
+    data_paths: List[str] = field(default_factory=list)
 
     def validate(self, approved_licenses: Iterable[str] = APPROVED_LICENSES) -> None:
         """Validate safety, provenance, and license constraints."""
@@ -87,7 +88,7 @@ class LicenseRegistry:
         return False, direct
 
     def verify_manifests(self, repo_root: Path) -> Dict[str, Any]:
-        """Verify registered manifests and split SHA-256 digests under repo_root."""
+        """Verify registered manifests, split file SHA-256 digests, and index hashes."""
         results: Dict[str, Any] = {"datasets": [], "all_passed": True}
 
         for rec in self._records.values():
@@ -99,6 +100,7 @@ class LicenseRegistry:
                 "has_real_pii": rec.has_real_pii,
                 "manifest_verified": False,
                 "files_verified": [],
+                "indices_verified": [],
                 "errors": [],
             }
 
@@ -106,44 +108,93 @@ class LicenseRegistry:
                 manifest_abs = repo_root / rec.manifest_path
                 if not manifest_abs.exists():
                     entry["errors"].append(f"Missing manifest: {rec.manifest_path}")
-                    results["all_passed"] = False
                 else:
-                    manifest = json.loads(manifest_abs.read_text(encoding="utf-8"))
-                    # Verify VN OpenPII style split hashes
-                    for split_name, split_info in (manifest.get("splits") or {}).items():
-                        for path_key, hash_key in (("path", "sha256"), ("opf_path", "opf_sha256")):
-                            rel = split_info.get(path_key)
-                            expected_sha = split_info.get(hash_key)
-                            if rel and expected_sha:
-                                target = repo_root / rel
-                                if not target.exists():
-                                    entry["errors"].append(f"Missing split file: {rel}")
-                                    results["all_passed"] = False
+                    try:
+                        manifest = json.loads(manifest_abs.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError) as exc:
+                        entry["errors"].append(f"Invalid manifest JSON {rec.manifest_path}: {exc}")
+                        manifest = None
+
+                    if isinstance(manifest, dict):
+                        # 1. Multi-split file manifests (e.g. vn_openpii_manifest.json, DATA-03 manifests)
+                        for _split_name, split_info in (manifest.get("splits") or {}).items():
+                            if not isinstance(split_info, dict):
+                                continue
+                            for path_key, hash_key in (("path", "sha256"), ("opf_path", "opf_sha256")):
+                                rel = split_info.get(path_key)
+                                expected_sha = split_info.get(hash_key)
+                                if rel and expected_sha:
+                                    target = repo_root / rel
+                                    if not target.exists():
+                                        entry["errors"].append(f"Missing split file: {rel}")
+                                    else:
+                                        ok, actual_sha = self._sha256_matches(target, expected_sha)
+                                        if not ok:
+                                            entry["errors"].append(
+                                                f"SHA-256 mismatch for {rel}: {actual_sha} != {expected_sha}"
+                                            )
+                                        else:
+                                            entry["files_verified"].append(rel)
+
+                        # 2. Index-based manifests (e.g. gravitee_split_manifest.json)
+                        for split_key in ("dev", "test"):
+                            idx_key = f"{split_key}_indices"
+                            sha_key = f"{split_key}_indices_sha256"
+                            if idx_key in manifest or sha_key in manifest:
+                                indices = manifest.get(idx_key)
+                                expected_sha = manifest.get(sha_key)
+                                if not isinstance(indices, list) or not expected_sha:
+                                    entry["errors"].append(
+                                        f"Incomplete index integrity fields ({idx_key}/{sha_key}) in {rec.manifest_path}"
+                                    )
                                 else:
-                                    ok, actual_sha = self._sha256_matches(target, expected_sha)
+                                    actual_sha = hashlib.sha256(json.dumps(indices).encode()).hexdigest()
+                                    if actual_sha != expected_sha:
+                                        entry["errors"].append(
+                                            f"SHA-256 mismatch for {idx_key}: {actual_sha} != {expected_sha}"
+                                        )
+                                    else:
+                                        entry["indices_verified"].append(idx_key)
+
+                        if "dev_indices" in manifest and "test_indices" in manifest:
+                            dev_set = set(manifest["dev_indices"])
+                            test_set = set(manifest["test_indices"])
+                            if dev_set & test_set:
+                                entry["errors"].append("Cross-split index overlap between dev_indices and test_indices")
+
+                        # 3. Single-file manifest with top-level sha256 and configured data_paths
+                        if "sha256" in manifest:
+                            target_rel = manifest.get("data_path") or (
+                                rec.data_paths[0] if len(rec.data_paths) == 1 else None
+                            )
+                            if not target_rel:
+                                entry["errors"].append(
+                                    f"Manifest {rec.manifest_path} specifies sha256 without target data_path"
+                                )
+                            else:
+                                target = repo_root / target_rel
+                                if not target.exists():
+                                    entry["errors"].append(f"Missing data file: {target_rel}")
+                                else:
+                                    ok, actual_sha = self._sha256_matches(target, manifest["sha256"])
                                     if not ok:
                                         entry["errors"].append(
-                                            f"SHA-256 mismatch for {rel}: {actual_sha} != {expected_sha}"
+                                            f"SHA-256 mismatch for {target_rel}: {actual_sha} != {manifest['sha256']}"
                                         )
-                                        results["all_passed"] = False
                                     else:
-                                        entry["files_verified"].append(rel)
-                    # Verify single-file holdout manifest sha256 if present
-                    if "sha256" in manifest and rec.dataset_id == "independent_business_holdout_60":
-                        holdout_file = repo_root / "evaluation/data/business_holdout_60.jsonl"
-                        if not holdout_file.exists():
-                            entry["errors"].append("Missing evaluation/data/business_holdout_60.jsonl")
-                            results["all_passed"] = False
-                        else:
-                            ok, actual_sha = self._sha256_matches(holdout_file, manifest["sha256"])
-                            if not ok:
-                                entry["errors"].append(
-                                    f"SHA-256 mismatch for business_holdout_60.jsonl: {actual_sha} != {manifest['sha256']}"
-                                )
-                                results["all_passed"] = False
-                            else:
-                                entry["files_verified"].append("evaluation/data/business_holdout_60.jsonl")
-                    entry["manifest_verified"] = len(entry["errors"]) == 0
+                                        entry["files_verified"].append(target_rel)
+
+                        # Fail closed if a manifest was configured but 0 artifacts/indices were verified
+                        if not entry["errors"] and not entry["files_verified"] and not entry["indices_verified"]:
+                            entry["errors"].append(
+                                f"Manifest {rec.manifest_path} yielded 0 verifiable file or index digests"
+                            )
+                    elif manifest is not None:
+                        entry["errors"].append(f"Manifest {rec.manifest_path} must be a JSON object")
+
+                entry["manifest_verified"] = len(entry["errors"]) == 0
+                if not entry["manifest_verified"]:
+                    results["all_passed"] = False
             else:
                 entry["manifest_verified"] = True
 
@@ -190,7 +241,12 @@ def build_default_project_registry(repo_root: Optional[Path] = None) -> LicenseR
     grav_labels: List[str] = []
     if grav_manifest_path.exists():
         grav_meta = json.loads(grav_manifest_path.read_text(encoding="utf-8"))
-        grav_labels = sorted((grav_meta.get("test_label_distribution") or {}).keys())
+        label_counts = (
+            grav_meta.get("test_label_span_counts")
+            or grav_meta.get("dev_label_span_counts")
+            or {}
+        )
+        grav_labels = sorted(label_counts.keys())
 
     registry.register_dataset(
         DatasetSourceRecord(
@@ -235,6 +291,7 @@ def build_default_project_registry(repo_root: Optional[Path] = None) -> LicenseR
             usage_limits="Held-out benchmark only; never used in training or threshold tuning.",
             label_schema=biz_labels,
             manifest_path="evaluation/data/business_holdout_manifest.json",
+            data_paths=["evaluation/data/business_holdout_60.jsonl"],
         )
     )
 
