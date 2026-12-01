@@ -117,24 +117,39 @@ class LicenseRegistry:
 
                     if isinstance(manifest, dict):
                         # 1. Multi-split file manifests (e.g. vn_openpii_manifest.json, DATA-03 manifests)
-                        for _split_name, split_info in (manifest.get("splits") or {}).items():
-                            if not isinstance(split_info, dict):
-                                continue
-                            for path_key, hash_key in (("path", "sha256"), ("opf_path", "opf_sha256")):
-                                rel = split_info.get(path_key)
-                                expected_sha = split_info.get(hash_key)
-                                if rel and expected_sha:
-                                    target = repo_root / rel
-                                    if not target.exists():
-                                        entry["errors"].append(f"Missing split file: {rel}")
-                                    else:
-                                        ok, actual_sha = self._sha256_matches(target, expected_sha)
-                                        if not ok:
-                                            entry["errors"].append(
-                                                f"SHA-256 mismatch for {rel}: {actual_sha} != {expected_sha}"
-                                            )
+                        raw_splits = manifest.get("splits")
+                        if raw_splits is not None and not isinstance(raw_splits, dict):
+                            entry["errors"].append(
+                                f"Manifest {rec.manifest_path} has invalid 'splits' field; expected a JSON object"
+                            )
+                        elif isinstance(raw_splits, dict):
+                            for split_name, split_info in raw_splits.items():
+                                if not isinstance(split_info, dict):
+                                    entry["errors"].append(
+                                        f"Split '{split_name}' in {rec.manifest_path} must be a JSON object"
+                                    )
+                                    continue
+                                for path_key, hash_key in (("path", "sha256"), ("opf_path", "opf_sha256")):
+                                    rel = split_info.get(path_key)
+                                    expected_sha = split_info.get(hash_key)
+                                    if bool(rel) != bool(expected_sha):
+                                        entry["errors"].append(
+                                            f"Incomplete split integrity fields ({path_key}/{hash_key}) "
+                                            f"for split '{split_name}' in {rec.manifest_path}"
+                                        )
+                                        continue
+                                    if rel and expected_sha:
+                                        target = repo_root / rel
+                                        if not target.exists():
+                                            entry["errors"].append(f"Missing split file: {rel}")
                                         else:
-                                            entry["files_verified"].append(rel)
+                                            ok, actual_sha = self._sha256_matches(target, expected_sha)
+                                            if not ok:
+                                                entry["errors"].append(
+                                                    f"SHA-256 mismatch for {rel}: {actual_sha} != {expected_sha}"
+                                                )
+                                            else:
+                                                entry["files_verified"].append(rel)
 
                         # 2. Index-based manifests (e.g. gravitee_split_manifest.json)
                         for split_key in ("dev", "test"):
@@ -156,11 +171,21 @@ class LicenseRegistry:
                                     else:
                                         entry["indices_verified"].append(idx_key)
 
-                        if "dev_indices" in manifest and "test_indices" in manifest:
-                            dev_set = set(manifest["dev_indices"])
-                            test_set = set(manifest["test_indices"])
-                            if dev_set & test_set:
-                                entry["errors"].append("Cross-split index overlap between dev_indices and test_indices")
+                        dev_indices = manifest.get("dev_indices")
+                        test_indices = manifest.get("test_indices")
+                        if isinstance(dev_indices, list) and isinstance(test_indices, list):
+                            try:
+                                dev_set = set(dev_indices)
+                                test_set = set(test_indices)
+                            except TypeError as exc:
+                                entry["errors"].append(
+                                    f"Unhashable index values in {rec.manifest_path}: {exc}"
+                                )
+                            else:
+                                if dev_set & test_set:
+                                    entry["errors"].append(
+                                        "Cross-split index overlap between dev_indices and test_indices"
+                                    )
 
                         # 3. Single-file manifest with top-level sha256 and configured data_paths
                         if "sha256" in manifest:

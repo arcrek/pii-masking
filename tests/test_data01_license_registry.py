@@ -1,7 +1,9 @@
 """Tests for DATA-01: Dataset license registry and manifest integrity."""
 
+import hashlib
 import json
 from pathlib import Path
+
 import pytest
 
 from engine.data.license_registry import (
@@ -144,3 +146,97 @@ def test_verify_manifests_fails_closed_on_missing_empty_or_tampered_manifests(tm
     errors = res_bad["datasets"][0]["errors"]
     assert any("bad.jsonl" in err for err in errors)
     assert any("dev_indices" in err for err in errors)
+
+
+def test_verify_manifests_handles_malformed_types_partial_splits_and_overlap(tmp_path: Path):
+    good_data = tmp_path / "good.jsonl"
+    good_data.write_text('{"text":"ok"}\n', encoding="utf-8")
+    good_sha = hashlib.sha256(good_data.read_bytes()).hexdigest()
+
+    # 1. Partial split entry (missing sha256) alongside a valid split must fail closed
+    partial_manifest = tmp_path / "partial.json"
+    partial_manifest.write_text(
+        json.dumps(
+            {
+                "splits": {
+                    "train": {"path": "good.jsonl", "sha256": good_sha},
+                    "dev": {"path": "good.jsonl"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    reg_partial = LicenseRegistry()
+    reg_partial.register_dataset(
+        DatasetSourceRecord(
+            dataset_id="partial-ds",
+            source_url="https://example.invalid/partial",
+            revision="v1",
+            license_type="MIT",
+            is_synthetic=True,
+            has_real_pii=False,
+            supported_languages=["en"],
+            provenance_notes="Synthetic",
+            manifest_path="partial.json",
+        )
+    )
+    res_partial = reg_partial.verify_manifests(tmp_path)
+    assert res_partial["all_passed"] is False
+    assert any("Incomplete split integrity fields" in err for err in res_partial["datasets"][0]["errors"])
+
+    # 2. Malformed non-list dev_indices must report an error instead of raising TypeError
+    malformed_manifest = tmp_path / "malformed.json"
+    malformed_manifest.write_text(
+        json.dumps({"dev_indices": None, "test_indices": [1, 2]}),
+        encoding="utf-8",
+    )
+    reg_malformed = LicenseRegistry()
+    reg_malformed.register_dataset(
+        DatasetSourceRecord(
+            dataset_id="malformed-ds",
+            source_url="https://example.invalid/malformed",
+            revision="v1",
+            license_type="MIT",
+            is_synthetic=True,
+            has_real_pii=False,
+            supported_languages=["en"],
+            provenance_notes="Synthetic",
+            manifest_path="malformed.json",
+        )
+    )
+    res_malformed = reg_malformed.verify_manifests(tmp_path)
+    assert res_malformed["all_passed"] is False
+    assert any("Incomplete index integrity fields" in err for err in res_malformed["datasets"][0]["errors"])
+
+    # 3. Overlapping dev_indices and test_indices must fail closed even when hashes match
+    dev_idx = [1, 2]
+    test_idx = [2, 3]
+    overlap_manifest = tmp_path / "overlap.json"
+    overlap_manifest.write_text(
+        json.dumps(
+            {
+                "dev_indices": dev_idx,
+                "dev_indices_sha256": hashlib.sha256(json.dumps(dev_idx).encode()).hexdigest(),
+                "test_indices": test_idx,
+                "test_indices_sha256": hashlib.sha256(json.dumps(test_idx).encode()).hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    reg_overlap = LicenseRegistry()
+    reg_overlap.register_dataset(
+        DatasetSourceRecord(
+            dataset_id="overlap-ds",
+            source_url="https://example.invalid/overlap",
+            revision="v1",
+            license_type="MIT",
+            is_synthetic=True,
+            has_real_pii=False,
+            supported_languages=["en"],
+            provenance_notes="Synthetic",
+            manifest_path="overlap.json",
+        )
+    )
+    res_overlap = reg_overlap.verify_manifests(tmp_path)
+    assert res_overlap["all_passed"] is False
+    assert any("Cross-split index overlap" in err for err in res_overlap["datasets"][0]["errors"])

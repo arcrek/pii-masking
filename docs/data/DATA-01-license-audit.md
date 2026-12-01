@@ -25,4 +25,4 @@ Toàn bộ nhãn từ hai nguồn `ai4privacy` (19 nhãn VI) và `gravitee-io` (
 ## 4. Kiểm chứng Tự động
 Module `engine/data/license_registry.py` (`LicenseRegistry`, `build_default_project_registry`) và bộ test `tests/test_data01_license_registry.py` tự động:
 1. Chặn mọi bản ghi có `has_real_pii=True` hoặc license ngoài danh sách cho phép (`CC-BY-4.0`, `MIT`, `Apache-2.0`, `BSD-3-Clause`, `CC0-1.0`).
-2. Đối chiếu SHA-256 của toàn bộ file split trong `evaluation/data/` khớp với `vn_openpii_manifest.json` và `business_holdout_manifest.json`.
+2. Đối chiếu SHA-256 của toàn bộ file split và index split trong `evaluation/data/` khớp với `vn_openpii_manifest.json`, `gravitee_split_manifest.json` và `business_holdout_manifest.json`.
