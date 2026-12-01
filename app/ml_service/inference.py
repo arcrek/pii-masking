@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional
 
 from app.contracts.pii_taxonomy import map_raw_label
+from app.ml_service.hybrid import HybridArbiter, HybridThresholds
 from app.ml_service.rules.vn_rules import extract_vn_production_rules
 from app.ml_service.rules.en_rules import extract_en_production_rules
 
@@ -42,6 +43,7 @@ class DetectedEntitySpan:
     score: float
     source: str
     model_version: str
+    attribution: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -56,6 +58,7 @@ class PiiInferenceEngine:
         repo_root: Optional[Path | str] = None,
         max_chunk_chars: int = 1500,
         chunk_overlap: int = 200,
+        thresholds: Optional[HybridThresholds] = None,
     ) -> None:
         if chunk_overlap <= 0 or chunk_overlap >= max_chunk_chars:
             raise ValueError(
@@ -70,6 +73,7 @@ class PiiInferenceEngine:
         self.model_version = model_version
         self.max_chunk_chars = max_chunk_chars
         self.chunk_overlap = chunk_overlap
+        self.arbiter = HybridArbiter(thresholds=thresholds)
         self._spacy_nlp = None
         self._try_load_spacy_model()
 
@@ -114,16 +118,29 @@ class PiiInferenceEngine:
         elif lang == "vi":
             try:
                 results.extend(extract_vn_production_rules(text))
-                # Vietnamese documents frequently contain foreign IBANs, US SSNs, and cards
-                results.extend(extract_en_production_rules(text))
+                # Vietnamese documents frequently contain foreign IBANs, US SSNs, and cards,
+                # but bare 10-digit numbers must not be misclassified as US phone numbers.
+                for span in extract_en_production_rules(text):
+                    if span["raw_label"] == "PHONE_NUMBER":
+                        matched = text[span["start"]:span["end"]]
+                        if not re.search(r"[+()\-. ]", matched):
+                            continue
+                        # In pure Vietnamese docs, skip US 3-3-4 phone rules that clash with local IDs
+                        continue
+                    results.append(span)
             except Exception as e:
                 logger.error("Error executing Vietnamese/dual production rules: %s", e)
                 raise
         else:
-            # Dual pass for mixed text
+            # Dual pass for mixed text: require explicit US formatting for EN phone numbers
             try:
                 results.extend(extract_vn_production_rules(text))
-                results.extend(extract_en_production_rules(text))
+                for span in extract_en_production_rules(text):
+                    if span["raw_label"] == "PHONE_NUMBER":
+                        matched = text[span["start"]:span["end"]]
+                        if not any(ch in matched for ch in ("+", "(", ")", "-", ".")):
+                            continue
+                    results.append(span)
             except Exception as e:
                 logger.error("Error executing dual-pass rules: %s", e)
                 raise
@@ -200,7 +217,7 @@ class PiiInferenceEngine:
         return sorted(deduped, key=lambda x: x["start"])
 
     def predict_chunk(self, chunk_text: str, offset: int = 0, lang_hint: str = "auto") -> List[DetectedEntitySpan]:
-        """Run prediction on a single chunk of text."""
+        """Run prediction on a single chunk of text via HybridArbiter."""
         if not chunk_text or not chunk_text.strip():
             return []
 
@@ -209,25 +226,14 @@ class PiiInferenceEngine:
         # 1. Extract rules and model outputs
         rule_spans = self._extract_rules(chunk_text, lang)
         model_spans = self._extract_model(chunk_text, lang)
-        combined_raw = rule_spans + model_spans
 
-        # 2. Critical Fix: Filter EXCLUDED_LABELS BEFORE deduplication
-        # This prevents an excluded label (e.g. TITLE, URL) from shadowing valid PII (e.g. PERSON, EMAIL)
-        valid_pii_candidates: List[Dict[str, Any]] = []
-        for s in combined_raw:
-            raw_lbl = s["raw_label"]
-            group, is_excluded = map_raw_label(raw_lbl)
-            if is_excluded or group is None:
-                continue
-            s_copy = dict(s)
-            s_copy["canonical_group"] = group.value
-            valid_pii_candidates.append(s_copy)
-
-        # 3. Deduplicate valid PII candidates
-        deduped = self._deduplicate_spans(valid_pii_candidates)
+        # 2. Filter excluded labels + thresholds and resolve overlaps via HybridArbiter
+        resolved = self.arbiter.resolve(
+            rule_spans + model_spans, apply_thresholds=True, source_text=chunk_text
+        )
 
         entities: List[DetectedEntitySpan] = []
-        for s in deduped:
+        for s in resolved:
             abs_start = s["start"] + offset
             abs_end = s["end"] + offset
             span_text = chunk_text[s["start"]:s["end"]]
@@ -243,6 +249,7 @@ class PiiInferenceEngine:
                     score=float(s.get("score", 1.0)),
                     source=s.get("source", "rule"),
                     model_version=self.model_version,
+                    attribution=s.get("attribution"),
                 )
             )
 
@@ -265,20 +272,34 @@ class PiiInferenceEngine:
             chunk_entities = self.predict_chunk(chunk, offset=i, lang_hint=lang_hint)
             all_entities.extend(chunk_entities)
 
-        # Deduplicate across sliding window boundaries, preserving longer matches
-        formatted_for_dedup = [
+        # Deduplicate across sliding window boundaries, preserving longer matches and attribution
+        formatted_for_arbiter = [
             {
                 "start": e.start,
                 "end": e.end,
                 "score": e.score,
                 "raw_label": e.raw_label,
+                "source": e.source,
+                "attribution": e.attribution,
                 "orig": e,
             }
             for e in all_entities
         ]
-        deduped = self._deduplicate_spans(formatted_for_dedup)
+        resolved = self.arbiter.resolve(formatted_for_arbiter, apply_thresholds=False)
 
-        return [d["orig"] for d in deduped]
+        entities: List[DetectedEntitySpan] = []
+        for item in resolved:
+            orig: DetectedEntitySpan = item["orig"]
+            orig.start = item["start"]
+            orig.end = item["end"]
+            orig.text = text[item["start"]:item["end"]]
+            orig.raw_label = item["raw_label"]
+            orig.canonical_group = item["canonical_group"]
+            orig.score = float(item["score"])
+            orig.source = item["source"]
+            orig.attribution = item["attribution"]
+            entities.append(orig)
+        return entities
 
     def predict_batch(self, texts: List[str], lang_hint: str = "auto") -> List[List[DetectedEntitySpan]]:
         """Run batch detection on a list of texts."""
