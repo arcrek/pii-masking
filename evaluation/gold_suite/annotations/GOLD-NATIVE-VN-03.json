@@ -9,8 +9,12 @@
   "pages": [
     {
       "page_index": 0,
-      "width_pts": 595.32,
-      "height_pts": 841.92,
+      "width_pts": 595.3200073242188,
+      "height_pts": 841.9199829101562,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.3200073242188,
+      "visual_height": 841.9199829101562,
       "rotation": 0,
       "dpi": 72,
       "has_image_overlay": false
@@ -31,7 +35,7 @@
           "y0": 110.95,
           "x1": 281.13,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -50,7 +54,7 @@
           "y0": 110.95,
           "x1": 328.35,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -69,14 +73,14 @@
           "y0": 110.95,
           "x1": 365.58,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
           "x0": 202.75,
           "y0": 182.95,
           "x1": 237.21,
           "y1": 194.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -95,7 +99,7 @@
           "y0": 126.95,
           "x1": 305.01,
           "y1": 138.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -114,7 +118,7 @@
           "y0": 146.95,
           "x1": 238.5,
           "y1": 158.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -133,7 +137,7 @@
           "y0": 146.95,
           "x1": 373.53,
           "y1": 158.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -152,7 +156,7 @@
           "y0": 182.95,
           "x1": 199.98,
           "y1": 194.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -171,7 +175,7 @@
           "y0": 182.95,
           "x1": 301.07,
           "y1": 194.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -190,14 +194,14 @@
           "y0": 182.95,
           "x1": 388.27,
           "y1": 194.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
           "x0": 54.0,
           "y0": 198.95,
           "x1": 75.67,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -216,7 +220,7 @@
           "y0": 198.95,
           "x1": 173.47,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -235,7 +239,7 @@
           "y0": 198.95,
           "x1": 287.93,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -254,14 +258,14 @@
           "y0": 214.95,
           "x1": 113.46,
           "y1": 226.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
       "is_handwriting": false
     }
   ],
-  "sha256": "7d4e627fac49507ca544c0a327f469a12f423e913c8afeed50ee8299538eb9a9",
+  "sha256": "7a8ded686eb731597c789199f8129e9ab658d576c1cd52b1aa1af10d670d4dca",
   "is_held_out": true,
   "provenance_source": "vn_independent_finance_commerce"
 }

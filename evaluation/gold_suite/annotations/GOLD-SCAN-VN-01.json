@@ -11,6 +11,10 @@
       "page_index": 0,
       "width_pts": 595.32,
       "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
       "rotation": 0,
       "dpi": 150,
       "has_image_overlay": true
@@ -27,11 +31,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 276.48,
-          "y0": 110.63,
-          "x1": 294.41,
-          "y1": 122.03,
-          "coord_origin": "pdf_top_left"
+          "x0": 267.97,
+          "y0": 111.09,
+          "x1": 285.91,
+          "y1": 122.49,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -46,11 +50,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 297.02,
-          "y0": 110.91,
-          "x1": 350.51,
-          "y1": 122.82,
-          "coord_origin": "pdf_top_left"
+          "x0": 288.52,
+          "y0": 110.3,
+          "x1": 342.01,
+          "y1": 122.21,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -65,11 +69,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 353.13,
-          "y0": 111.7,
-          "x1": 364.4,
-          "y1": 123.01,
-          "coord_origin": "pdf_top_left"
+          "x0": 344.63,
+          "y0": 110.11,
+          "x1": 355.9,
+          "y1": 121.42,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -84,25 +88,25 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 329.25,
-          "y0": 111.36,
-          "x1": 350.51,
-          "y1": 122.82,
-          "coord_origin": "pdf_top_left"
+          "x0": 320.75,
+          "y0": 110.3,
+          "x1": 342.01,
+          "y1": 121.76,
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
-          "x0": 124.5,
-          "y0": 124.51,
-          "x1": 145.76,
-          "y1": 135.96,
-          "coord_origin": "pdf_top_left"
+          "x0": 116.44,
+          "y0": 129.16,
+          "x1": 137.71,
+          "y1": 140.61,
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
-          "x0": 290.83,
-          "y0": 218.84,
-          "x1": 310.43,
-          "y1": 230.27,
-          "coord_origin": "pdf_top_left"
+          "x0": 285.34,
+          "y0": 218.83,
+          "x1": 304.94,
+          "y1": 230.26,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -117,11 +121,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 232.66,
-          "y0": 126.02,
-          "x1": 254.48,
-          "y1": 137.48,
-          "coord_origin": "pdf_top_left"
+          "x0": 224.6,
+          "y0": 127.64,
+          "x1": 246.43,
+          "y1": 139.1,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -136,11 +140,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 259.86,
-          "y0": 126.4,
-          "x1": 271.14,
-          "y1": 137.71,
-          "coord_origin": "pdf_top_left"
+          "x0": 251.81,
+          "y0": 127.41,
+          "x1": 263.08,
+          "y1": 138.72,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -155,11 +159,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 139.63,
-          "y0": 160.72,
-          "x1": 200.9,
-          "y1": 172.73,
-          "coord_origin": "pdf_top_left"
+          "x0": 132.58,
+          "y0": 164.38,
+          "x1": 193.85,
+          "y1": 176.39,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -174,11 +178,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 267.19,
-          "y0": 162.5,
-          "x1": 313.48,
-          "y1": 174.3,
-          "coord_origin": "pdf_top_left"
+          "x0": 260.14,
+          "y0": 162.8,
+          "x1": 306.43,
+          "y1": 174.61,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -193,11 +197,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 57.25,
-          "y0": 175.57,
-          "x1": 116.86,
-          "y1": 187.56,
-          "coord_origin": "pdf_top_left"
+          "x0": 50.64,
+          "y0": 181.55,
+          "x1": 110.25,
+          "y1": 193.53,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -212,11 +216,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 136.85,
-          "y0": 196.69,
-          "x1": 153.68,
-          "y1": 208.08,
-          "coord_origin": "pdf_top_left"
+          "x0": 130.81,
+          "y0": 201.03,
+          "x1": 147.64,
+          "y1": 212.42,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -231,11 +235,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 156.3,
-          "y0": 196.96,
-          "x1": 197.55,
-          "y1": 208.69,
-          "coord_origin": "pdf_top_left"
+          "x0": 150.25,
+          "y0": 200.41,
+          "x1": 191.51,
+          "y1": 212.15,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -250,11 +254,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 202.93,
-          "y0": 197.61,
-          "x1": 293.09,
-          "y1": 210.02,
-          "coord_origin": "pdf_top_left"
+          "x0": 196.89,
+          "y0": 199.08,
+          "x1": 287.05,
+          "y1": 211.49,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -269,11 +273,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 362.93,
-          "y0": 199.84,
-          "x1": 390.88,
-          "y1": 211.39,
-          "coord_origin": "pdf_top_left"
+          "x0": 356.88,
+          "y0": 197.71,
+          "x1": 384.84,
+          "y1": 209.26,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -288,18 +292,18 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 260.26,
-          "y0": 218.41,
-          "x1": 387.8,
-          "y1": 231.35,
-          "coord_origin": "pdf_top_left"
+          "x0": 254.77,
+          "y0": 217.75,
+          "x1": 382.32,
+          "y1": 230.69,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
       "is_handwriting": false
     }
   ],
-  "sha256": "a3294734ed57e207f8ea02240b022abc465b50d893095037c11301f43368a447",
+  "sha256": "ba847f4d058741c7fccc20344134f7968a5c96d118804e45b59d94f4f22fd884",
   "is_held_out": true,
   "provenance_source": "vn_independent_admin_kyc"
 }

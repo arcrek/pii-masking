@@ -11,9 +11,13 @@
       "page_index": 0,
       "width_pts": 595.32,
       "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
       "rotation": 0,
-      "dpi": 72,
-      "has_image_overlay": false
+      "dpi": 200,
+      "has_image_overlay": true
     }
   ],
   "total_entities": 4,
@@ -28,10 +32,10 @@
       "bounding_boxes": [
         {
           "x0": 200.0,
-          "y0": 117.49,
-          "x1": 350.12,
-          "y1": 135.69,
-          "coord_origin": "pdf_top_left"
+          "y0": 119.04,
+          "x1": 327.8,
+          "y1": 132.0,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "handwriting",
@@ -47,10 +51,10 @@
       "bounding_boxes": [
         {
           "x0": 200.0,
-          "y0": 153.49,
-          "x1": 290.3,
-          "y1": 171.69,
-          "coord_origin": "pdf_top_left"
+          "y0": 157.04,
+          "x1": 270.92,
+          "y1": 170.0,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "handwriting",
@@ -66,10 +70,10 @@
       "bounding_boxes": [
         {
           "x0": 200.0,
-          "y0": 189.49,
-          "x1": 281.9,
-          "y1": 207.69,
-          "coord_origin": "pdf_top_left"
+          "y0": 195.04,
+          "x1": 264.44,
+          "y1": 208.0,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "handwriting",
@@ -85,17 +89,17 @@
       "bounding_boxes": [
         {
           "x0": 200.0,
-          "y0": 225.49,
-          "x1": 304.7,
-          "y1": 243.69,
-          "coord_origin": "pdf_top_left"
+          "y0": 230.88,
+          "x1": 284.6,
+          "y1": 246.0,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "handwriting",
       "is_handwriting": true
     }
   ],
-  "sha256": "a8ee5f861f567fe7ed973486e3fc0efb710c81141e6c4f2e94466a967dd9eb21",
+  "sha256": "54403f255aa92032e50286328d0f518941b929ab9ca770a1e660e08a788f9b30",
   "is_held_out": true,
   "provenance_source": "simulated_handwritten_forms"
 }

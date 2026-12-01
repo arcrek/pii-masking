@@ -1,1 +1,1 @@
-"""Data pipeline and benchmark suite generation package."""
+"""Data curation, license audit, annotation normalization, splitting, and gold suite builders."""

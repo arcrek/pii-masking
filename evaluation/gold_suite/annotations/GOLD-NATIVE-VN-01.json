@@ -9,8 +9,12 @@
   "pages": [
     {
       "page_index": 0,
-      "width_pts": 595.32,
-      "height_pts": 841.92,
+      "width_pts": 595.3200073242188,
+      "height_pts": 841.9199829101562,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.3200073242188,
+      "visual_height": 841.9199829101562,
       "rotation": 0,
       "dpi": 72,
       "has_image_overlay": false
@@ -31,7 +35,7 @@
           "y0": 110.95,
           "x1": 291.19,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -50,7 +54,7 @@
           "y0": 110.95,
           "x1": 338.41,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -69,14 +73,14 @@
           "y0": 110.95,
           "x1": 375.64,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
           "x0": 153.34,
           "y0": 198.95,
           "x1": 187.8,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -95,7 +99,7 @@
           "y0": 126.95,
           "x1": 141.64,
           "y1": 138.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -114,7 +118,7 @@
           "y0": 126.95,
           "x1": 250.37,
           "y1": 138.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -133,28 +137,28 @@
           "y0": 126.95,
           "x1": 267.03,
           "y1": 138.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
           "x0": 178.95,
           "y0": 162.95,
           "x1": 190.07,
           "y1": 174.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
           "x0": 293.2,
           "y0": 162.95,
           "x1": 304.32,
           "y1": 174.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
           "x0": 152.04,
           "y0": 234.95,
           "x1": 163.16,
           "y1": 246.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -173,7 +177,7 @@
           "y0": 162.95,
           "x1": 197.29,
           "y1": 174.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -192,7 +196,7 @@
           "y0": 162.95,
           "x1": 309.88,
           "y1": 174.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -211,7 +215,7 @@
           "y0": 178.95,
           "x1": 113.46,
           "y1": 190.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -230,7 +234,7 @@
           "y0": 198.95,
           "x1": 150.57,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -249,7 +253,7 @@
           "y0": 198.95,
           "x1": 251.66,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -268,7 +272,7 @@
           "y0": 198.95,
           "x1": 363.3,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -287,7 +291,7 @@
           "y0": 214.95,
           "x1": 109.02,
           "y1": 226.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -306,14 +310,14 @@
           "y0": 234.95,
           "x1": 376.1,
           "y1": 246.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
       "is_handwriting": false
     }
   ],
-  "sha256": "54238568db1ca8ad5ee276b13b4fb97c8dab564e3b9f5e1fcd392c2886e19cc6",
+  "sha256": "3a60d94983f30a86061421a4805fea3a94cc0e4aa49404f16e617b8d44fa777c",
   "is_held_out": true,
   "provenance_source": "vn_independent_admin_kyc"
 }

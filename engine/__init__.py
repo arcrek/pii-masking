@@ -1,2 +1,1 @@
-"""PII Detection & Secure PDF Redaction Engine package."""
-__version__ = "1.0.0"
+"""Engine package for data curation, rules, hybrid arbitration, redaction, and benchmarks."""

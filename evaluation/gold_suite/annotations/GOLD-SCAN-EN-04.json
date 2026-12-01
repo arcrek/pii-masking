@@ -11,6 +11,10 @@
       "page_index": 0,
       "width_pts": 595.32,
       "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
       "rotation": 0,
       "dpi": 300,
       "has_image_overlay": true
@@ -27,11 +31,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 166.02,
-          "y0": 128.37,
-          "x1": 250.65,
-          "y1": 141.15,
-          "coord_origin": "pdf_top_left"
+          "x0": 155.1,
+          "y0": 132.01,
+          "x1": 239.73,
+          "y1": 144.79,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -46,11 +50,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 130.64,
-          "y0": 147.7,
-          "x1": 305.8,
-          "y1": 162.21,
-          "coord_origin": "pdf_top_left"
+          "x0": 120.49,
+          "y0": 150.94,
+          "x1": 295.65,
+          "y1": 165.46,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -65,11 +69,11 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 153.59,
-          "y0": 168.14,
-          "x1": 334.86,
-          "y1": 182.78,
-          "coord_origin": "pdf_top_left"
+          "x0": 144.21,
+          "y0": 170.37,
+          "x1": 325.48,
+          "y1": 185.01,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
@@ -84,18 +88,18 @@
       "page_index": 0,
       "bounding_boxes": [
         {
-          "x0": 165.43,
-          "y0": 188.37,
-          "x1": 238.41,
-          "y1": 200.93,
-          "coord_origin": "pdf_top_left"
+          "x0": 156.81,
+          "y0": 192.21,
+          "x1": 229.79,
+          "y1": 204.77,
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "scanned_image",
       "is_handwriting": false
     }
   ],
-  "sha256": "ee27bb8cc01474e3b6f016f2646e18e9ffcee7f5eade1741d6a47949f893fb38",
+  "sha256": "ff3185ff2ffde2080f6b525cca209486a4f5d957904ac99bd88f032ec9214b8a",
   "is_held_out": true,
   "provenance_source": "independent_business_form"
 }

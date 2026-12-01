@@ -9,8 +9,12 @@
   "pages": [
     {
       "page_index": 0,
-      "width_pts": 595.32,
-      "height_pts": 841.92,
+      "width_pts": 595.3200073242188,
+      "height_pts": 841.9199829101562,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.3200073242188,
+      "visual_height": 841.9199829101562,
       "rotation": 0,
       "dpi": 72,
       "has_image_overlay": false
@@ -31,7 +35,7 @@
           "y0": 110.95,
           "x1": 281.77,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -50,7 +54,7 @@
           "y0": 110.95,
           "x1": 335.0,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -69,7 +73,7 @@
           "y0": 110.95,
           "x1": 358.32,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -88,14 +92,14 @@
           "y0": 126.95,
           "x1": 142.91,
           "y1": 138.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
           "x0": 182.61,
           "y0": 218.95,
           "x1": 193.73,
           "y1": 230.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -114,7 +118,7 @@
           "y0": 126.95,
           "x1": 272.78,
           "y1": 138.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -133,7 +137,7 @@
           "y0": 146.95,
           "x1": 200.69,
           "y1": 158.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -152,7 +156,7 @@
           "y0": 146.95,
           "x1": 330.52,
           "y1": 158.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -171,7 +175,7 @@
           "y0": 162.95,
           "x1": 182.3,
           "y1": 174.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -190,14 +194,14 @@
           "y0": 146.95,
           "x1": 297.16,
           "y1": 158.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
           "x0": 128.3,
           "y0": 182.95,
           "x1": 139.42,
           "y1": 194.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -216,7 +220,7 @@
           "y0": 182.95,
           "x1": 211.52,
           "y1": 194.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -235,7 +239,7 @@
           "y0": 182.95,
           "x1": 298.17,
           "y1": 194.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -254,7 +258,7 @@
           "y0": 198.95,
           "x1": 81.8,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -273,14 +277,14 @@
           "y0": 218.95,
           "x1": 391.1,
           "y1": 230.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
       "is_handwriting": false
     }
   ],
-  "sha256": "c22d900b8bcdf4a6b20d071595c69e8ae6239e80b9dad55dc6f741bd6f7bbc02",
+  "sha256": "6a6aa3564f55a5bb8c255edb083918b3c7fbe4715af8c34199e6b5d68b4d102b",
   "is_held_out": true,
   "provenance_source": "vn_independent_hr_medical"
 }

@@ -11,6 +11,10 @@
       "page_index": 0,
       "width_pts": 595.32,
       "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
       "rotation": 0,
       "dpi": 72,
       "has_image_overlay": true
@@ -31,7 +35,7 @@
           "y0": 110.95,
           "x1": 302.28,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -50,7 +54,7 @@
           "y0": 110.95,
           "x1": 352.27,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -69,7 +73,7 @@
           "y0": 110.95,
           "x1": 384.5,
           "y1": 122.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -88,7 +92,7 @@
           "y0": 126.95,
           "x1": 169.98,
           "y1": 138.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -107,7 +111,7 @@
           "y0": 126.95,
           "x1": 278.71,
           "y1": 138.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -126,7 +130,7 @@
           "y0": 126.95,
           "x1": 295.37,
           "y1": 138.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -145,7 +149,7 @@
           "y0": 162.95,
           "x1": 197.29,
           "y1": 174.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -164,7 +168,7 @@
           "y0": 162.95,
           "x1": 309.88,
           "y1": 174.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -183,7 +187,7 @@
           "y0": 178.95,
           "x1": 113.46,
           "y1": 190.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -202,14 +206,14 @@
           "y0": 178.95,
           "x1": 106.8,
           "y1": 190.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         },
         {
           "x0": 133.89,
           "y0": 198.95,
           "x1": 150.57,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -228,7 +232,7 @@
           "y0": 198.95,
           "x1": 195.0,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -247,7 +251,7 @@
           "y0": 198.95,
           "x1": 290.42,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -266,7 +270,7 @@
           "y0": 198.95,
           "x1": 388.22,
           "y1": 210.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -285,14 +289,14 @@
           "y0": 218.95,
           "x1": 378.86,
           "y1": 230.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
       "is_handwriting": false
     }
   ],
-  "sha256": "e73ced7abe8c5a53960c567460a98e5442a03cd6bc4f9f2fc3f43e48cb867a0a",
+  "sha256": "f691b9b5742edb2f003e13edeef152ed47847df3ee4d522d3159c9b7b3ae7e44",
   "is_held_out": true,
   "provenance_source": "vn_independent_admin_kyc"
 }

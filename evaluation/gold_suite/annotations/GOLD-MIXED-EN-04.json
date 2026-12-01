@@ -11,6 +11,10 @@
       "page_index": 0,
       "width_pts": 595.32,
       "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
       "rotation": 0,
       "dpi": 72,
       "has_image_overlay": true
@@ -31,14 +35,14 @@
           "y0": 170.95,
           "x1": 343.96,
           "y1": 182.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
       "is_handwriting": false
     }
   ],
-  "sha256": "15e6dc3fefc9e5018e59ddc5d2187227f1afb8f3320927dad0112dcab503ec2a",
+  "sha256": "8f2f440d6a0e2a9e4b639db21a1eea33b9c10a2c4d1783d07a8c2052acbfdada",
   "is_held_out": true,
   "provenance_source": "independent_business_form"
 }

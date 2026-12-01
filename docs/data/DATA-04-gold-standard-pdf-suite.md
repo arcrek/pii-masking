@@ -33,7 +33,7 @@ Bộ dữ liệu được tạo bởi `engine/data/gold_suite_builder.py` và l�
 | :--- | :---: | :--- |
 | **Tổng số file PDF** | **40 tài liệu** | 20 tài liệu Tiếng Việt (`vi`) + 20 tài liệu Tiếng Anh (`en`) |
 | **Tổng số trang** | **40 trang** | Khổ chuẩn A4 Portrait (595.32 x 841.92 pt) & A4 Landscape (841.92 x 595.32 pt) |
-| **Tổng số thực thể PII (Ground Truth)** | **305 thực thể** | Trung bình ~7.6 thực thể / tài liệu |
+| **Tổng số thực thể PII (Ground Truth)** | **308 thực thể** | Trung bình ~7.7 thực thể / tài liệu |
 | **Độ bao phủ nhãn** | **Đầy đủ 19 nhãn OpenPII** | Bao quát 6 nhóm PII: Tên, SĐT, Email, Địa chỉ, Ngày sinh, Mã định danh |
 
 ### 2.1. Phân bố theo Định dạng Tài liệu (Document Type Distribution)

@@ -9,8 +9,12 @@
   "pages": [
     {
       "page_index": 0,
-      "width_pts": 595.32,
-      "height_pts": 841.92,
+      "width_pts": 595.3200073242188,
+      "height_pts": 841.9199829101562,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.3200073242188,
+      "visual_height": 841.9199829101562,
       "rotation": 0,
       "dpi": 72,
       "has_image_overlay": false
@@ -31,7 +35,7 @@
           "y0": 130.95,
           "x1": 245.63,
           "y1": 142.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -50,7 +54,7 @@
           "y0": 146.95,
           "x1": 104.02,
           "y1": 158.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -69,7 +73,7 @@
           "y0": 166.95,
           "x1": 220.09,
           "y1": 178.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -88,7 +92,7 @@
           "y0": 166.95,
           "x1": 391.72,
           "y1": 178.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
@@ -107,14 +111,14 @@
           "y0": 186.95,
           "x1": 363.37,
           "y1": 198.11,
-          "coord_origin": "pdf_top_left"
+          "coord_origin": "visual_cropbox_top_left"
         }
       ],
       "source_type": "native_text",
       "is_handwriting": false
     }
   ],
-  "sha256": "48d5f0554cdad4d28f3ebff8f4ab8bf3598e61320b29a0b8170767cd9749975c",
+  "sha256": "4e9ea2b12effab066a1c3e5c268eb10619c10da0482d1e8cce17b5453865e98c",
   "is_held_out": true,
   "provenance_source": "independent_business_form"
 }
