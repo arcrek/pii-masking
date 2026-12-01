@@ -1,0 +1,86 @@
+{
+  "doc_id": "GOLD-SCAN-EN-03",
+  "title": "Archived Scanned Invoice & Notice 03",
+  "doc_type": "scanned",
+  "language": "en",
+  "category": "scanned_record",
+  "filename": "GOLD-SCAN-EN-03.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_index": 0,
+      "width_pts": 595.32,
+      "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
+      "rotation": 0,
+      "dpi": 150,
+      "has_image_overlay": true
+    }
+  ],
+  "total_entities": 3,
+  "entities": [
+    {
+      "entity_id": "GOLD-SCAN-EN-03_ent_001",
+      "label": "PERSON",
+      "text": "Miriam Goldstein",
+      "char_start": 65,
+      "char_end": 81,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 125.04,
+          "y0": 128.21,
+          "x1": 200.19,
+          "y1": 140.54,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-EN-03_ent_002",
+      "label": "LOCATION",
+      "text": "350 Fifth Avenue, Floor 28, New York, NY 10118",
+      "char_start": 131,
+      "char_end": 177,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 158.28,
+          "y0": 168.73,
+          "x1": 375.02,
+          "y1": 183.29,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-EN-03_ent_003",
+      "label": "DATE_TIME",
+      "text": "December 31, 2025",
+      "char_start": 275,
+      "char_end": 292,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 162.34,
+          "y0": 228.8,
+          "x1": 250.29,
+          "y1": 241.34,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    }
+  ],
+  "sha256": "3f20e2dba7d9ec19bf0d3316a17307e7d86f82562bcf7c50bb76fe2c966755fe",
+  "is_held_out": true,
+  "provenance_source": "independent_business_form"
+}

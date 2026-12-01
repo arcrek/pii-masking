@@ -1,0 +1,264 @@
+{
+  "doc_id": "GOLD-SCAN-VN-03",
+  "title": "Hồ sơ Lưu trữ Scan Số 03",
+  "doc_type": "scanned",
+  "language": "vi",
+  "category": "scanned_archive",
+  "filename": "GOLD-SCAN-VN-03.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_index": 0,
+      "width_pts": 595.32,
+      "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
+      "rotation": 0,
+      "dpi": 150,
+      "has_image_overlay": true
+    }
+  ],
+  "total_entities": 12,
+  "entities": [
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_001",
+      "label": "TITLE",
+      "text": "Anh",
+      "char_start": 43,
+      "char_end": 46,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 151.92,
+          "y0": 112.72,
+          "x1": 168.75,
+          "y1": 124.11,
+          "coord_origin": "visual_cropbox_top_left"
+        },
+        {
+          "x0": 257.91,
+          "y0": 111.23,
+          "x1": 275.85,
+          "y1": 122.63,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_002",
+      "label": "GIVENNAME",
+      "text": "Hoàng Nam",
+      "char_start": 47,
+      "char_end": 56,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 278.46,
+          "y0": 110.44,
+          "x1": 331.95,
+          "y1": 122.35,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_003",
+      "label": "SURNAME",
+      "text": "Lê",
+      "char_start": 57,
+      "char_end": 59,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 334.57,
+          "y0": 110.25,
+          "x1": 345.84,
+          "y1": 121.56,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_004",
+      "label": "EMAIL",
+      "text": "hoang.nam.12@congtyvn.vn",
+      "char_start": 98,
+      "char_end": 122,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 182.41,
+          "y0": 126.75,
+          "x1": 309.95,
+          "y1": 139.69,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_005",
+      "label": "CREDITCARDNUMBER",
+      "text": "4532143488673074",
+      "char_start": 145,
+      "char_end": 161,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 145.73,
+          "y0": 147.8,
+          "x1": 234.84,
+          "y1": 160.2,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_006",
+      "label": "TAXNUM",
+      "text": "131045890946",
+      "char_start": 176,
+      "char_end": 188,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 302.98,
+          "y0": 145.92,
+          "x1": 369.85,
+          "y1": 158.01,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_007",
+      "label": "BUILDINGNUM",
+      "text": "219",
+      "char_start": 240,
+      "char_end": 243,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 179.99,
+          "y0": 184.34,
+          "x1": 196.82,
+          "y1": 195.73,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_008",
+      "label": "STREET",
+      "text": "Trần Phú",
+      "char_start": 244,
+      "char_end": 252,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 199.44,
+          "y0": 183.72,
+          "x1": 240.69,
+          "y1": 195.46,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_009",
+      "label": "CITY",
+      "text": "Thành phố Đà Nẵng",
+      "char_start": 254,
+      "char_end": 271,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 246.07,
+          "y0": 182.39,
+          "x1": 336.23,
+          "y1": 194.81,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_010",
+      "label": "ZIPCODE",
+      "text": "55000",
+      "char_start": 286,
+      "char_end": 291,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 78.14,
+          "y0": 201.61,
+          "x1": 106.09,
+          "y1": 213.15,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_011",
+      "label": "PASSPORTNUM",
+      "text": "C8102583",
+      "char_start": 306,
+      "char_end": 314,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 174.25,
+          "y0": 200.01,
+          "x1": 220.54,
+          "y1": 211.81,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-03_ent_012",
+      "label": "DRIVERLICENSENUM",
+      "text": "DL56X8256B",
+      "char_start": 333,
+      "char_end": 343,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 300.92,
+          "y0": 198.05,
+          "x1": 360.53,
+          "y1": 210.04,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    }
+  ],
+  "sha256": "5d913985051908de210e9c0ca92f1230dacbde3448516b4a307b88d4df5d6e2d",
+  "is_held_out": true,
+  "provenance_source": "vn_independent_finance_commerce"
+}

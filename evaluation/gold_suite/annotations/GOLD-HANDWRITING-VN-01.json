@@ -1,0 +1,124 @@
+{
+  "doc_id": "GOLD-HANDWRITING-VN-01",
+  "title": "Tờ Khai Thông Tin Cư Trú Cá Nhân",
+  "doc_type": "handwriting",
+  "language": "vi",
+  "category": "registration_form",
+  "filename": "GOLD-HANDWRITING-VN-01.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_index": 0,
+      "width_pts": 595.32,
+      "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
+      "rotation": 0,
+      "dpi": 200,
+      "has_image_overlay": true
+    }
+  ],
+  "total_entities": 5,
+  "entities": [
+    {
+      "entity_id": "GOLD-HANDWRITING-VN-01_hw_001",
+      "label": "GIVENNAME",
+      "text": "Trần Thị Mai Anh",
+      "char_start": 0,
+      "char_end": 16,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 200.0,
+          "y0": 115.08,
+          "x1": 293.96,
+          "y1": 132.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "handwriting",
+      "is_handwriting": true
+    },
+    {
+      "entity_id": "GOLD-HANDWRITING-VN-01_hw_002",
+      "label": "IDCARDNUM",
+      "text": "001198012345",
+      "char_start": 0,
+      "char_end": 12,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 200.0,
+          "y0": 157.04,
+          "x1": 282.44,
+          "y1": 170.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "handwriting",
+      "is_handwriting": true
+    },
+    {
+      "entity_id": "GOLD-HANDWRITING-VN-01_hw_003",
+      "label": "DATE",
+      "text": "24/08/1998",
+      "char_start": 0,
+      "char_end": 10,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 200.0,
+          "y0": 195.04,
+          "x1": 263.0,
+          "y1": 208.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "handwriting",
+      "is_handwriting": true
+    },
+    {
+      "entity_id": "GOLD-HANDWRITING-VN-01_hw_004",
+      "label": "TELEPHONENUM",
+      "text": "0987654321",
+      "char_start": 0,
+      "char_end": 10,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 200.0,
+          "y0": 233.04,
+          "x1": 269.12,
+          "y1": 246.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "handwriting",
+      "is_handwriting": true
+    },
+    {
+      "entity_id": "GOLD-HANDWRITING-VN-01_hw_005",
+      "label": "STREET",
+      "text": "Số 15 Phố Huế, Hoàn Kiếm, Hà Nội",
+      "char_start": 0,
+      "char_end": 32,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 200.0,
+          "y0": 267.08,
+          "x1": 391.52,
+          "y1": 284.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "handwriting",
+      "is_handwriting": true
+    }
+  ],
+  "sha256": "71ddd8a5863d91c7b5c5ba16ef66260e8773ca69dc415a8bdb276dd38b4d19c8",
+  "is_held_out": true,
+  "provenance_source": "simulated_handwritten_forms"
+}

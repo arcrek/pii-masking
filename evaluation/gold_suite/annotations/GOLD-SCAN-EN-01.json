@@ -1,0 +1,86 @@
+{
+  "doc_id": "GOLD-SCAN-EN-01",
+  "title": "Archived Scanned Invoice & Notice 01",
+  "doc_type": "scanned",
+  "language": "en",
+  "category": "scanned_record",
+  "filename": "GOLD-SCAN-EN-01.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_index": 0,
+      "width_pts": 595.32,
+      "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
+      "rotation": 0,
+      "dpi": 150,
+      "has_image_overlay": true
+    }
+  ],
+  "total_entities": 3,
+  "entities": [
+    {
+      "entity_id": "GOLD-SCAN-EN-01_ent_001",
+      "label": "DATE_TIME",
+      "text": "February 2, 1990",
+      "char_start": 129,
+      "char_end": 145,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 118.83,
+          "y0": 168.11,
+          "x1": 195.11,
+          "y1": 180.47,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-EN-01_ent_002",
+      "label": "LOCATION",
+      "text": "500 Yale Avenue North, Seattle, WA 98109",
+      "char_start": 173,
+      "char_end": 213,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 169.09,
+          "y0": 188.9,
+          "x1": 361.42,
+          "y1": 203.08,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-EN-01_ent_003",
+      "label": "DATE_TIME",
+      "text": "January 15, 2026",
+      "char_start": 328,
+      "char_end": 344,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 181.48,
+          "y0": 249.11,
+          "x1": 258.89,
+          "y1": 261.48,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    }
+  ],
+  "sha256": "dc75c40c5b8f3e56858895b31fffdddd92ed335f08a8ca0d610da777ee408f94",
+  "is_held_out": true,
+  "provenance_source": "independent_business_form"
+}

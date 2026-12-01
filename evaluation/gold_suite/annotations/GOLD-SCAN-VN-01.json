@@ -1,0 +1,309 @@
+{
+  "doc_id": "GOLD-SCAN-VN-01",
+  "title": "Hồ sơ Lưu trữ Scan Số 01",
+  "doc_type": "scanned",
+  "language": "vi",
+  "category": "scanned_archive",
+  "filename": "GOLD-SCAN-VN-01.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_index": 0,
+      "width_pts": 595.32,
+      "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
+      "rotation": 0,
+      "dpi": 150,
+      "has_image_overlay": true
+    }
+  ],
+  "total_entities": 14,
+  "entities": [
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_001",
+      "label": "TITLE",
+      "text": "Anh",
+      "char_start": 47,
+      "char_end": 50,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 267.97,
+          "y0": 111.09,
+          "x1": 285.91,
+          "y1": 122.49,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_002",
+      "label": "GIVENNAME",
+      "text": "Hoàng Nam",
+      "char_start": 51,
+      "char_end": 60,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 288.52,
+          "y0": 110.3,
+          "x1": 342.01,
+          "y1": 122.21,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_003",
+      "label": "SURNAME",
+      "text": "Lê",
+      "char_start": 61,
+      "char_end": 63,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 344.63,
+          "y0": 110.11,
+          "x1": 355.9,
+          "y1": 121.42,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_004",
+      "label": "GENDER",
+      "text": "Nam",
+      "char_start": 86,
+      "char_end": 89,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 320.75,
+          "y0": 110.3,
+          "x1": 342.01,
+          "y1": 121.76,
+          "coord_origin": "visual_cropbox_top_left"
+        },
+        {
+          "x0": 116.44,
+          "y0": 129.16,
+          "x1": 137.71,
+          "y1": 140.61,
+          "coord_origin": "visual_cropbox_top_left"
+        },
+        {
+          "x0": 285.34,
+          "y0": 218.83,
+          "x1": 304.94,
+          "y1": 230.26,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_005",
+      "label": "SEX",
+      "text": "Male",
+      "char_start": 111,
+      "char_end": 115,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 224.6,
+          "y0": 127.64,
+          "x1": 246.43,
+          "y1": 139.1,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_006",
+      "label": "AGE",
+      "text": "41",
+      "char_start": 117,
+      "char_end": 119,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 251.81,
+          "y0": 127.41,
+          "x1": 263.08,
+          "y1": 138.72,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_007",
+      "label": "IDCARDNUM",
+      "text": "VN82K1308C",
+      "char_start": 189,
+      "char_end": 199,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 132.58,
+          "y0": 164.38,
+          "x1": 193.85,
+          "y1": 176.39,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_008",
+      "label": "PASSPORTNUM",
+      "text": "C8102583",
+      "char_start": 215,
+      "char_end": 223,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 260.14,
+          "y0": 162.8,
+          "x1": 306.43,
+          "y1": 174.61,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_009",
+      "label": "DRIVERLICENSENUM",
+      "text": "DL56X8256B",
+      "char_start": 247,
+      "char_end": 257,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 50.64,
+          "y0": 181.55,
+          "x1": 110.25,
+          "y1": 193.53,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_010",
+      "label": "BUILDINGNUM",
+      "text": "219",
+      "char_start": 276,
+      "char_end": 279,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 130.81,
+          "y0": 201.03,
+          "x1": 147.64,
+          "y1": 212.42,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_011",
+      "label": "STREET",
+      "text": "Trần Phú",
+      "char_start": 280,
+      "char_end": 288,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 150.25,
+          "y0": 200.41,
+          "x1": 191.51,
+          "y1": 212.15,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_012",
+      "label": "CITY",
+      "text": "Thành phố Đà Nẵng",
+      "char_start": 290,
+      "char_end": 307,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 196.89,
+          "y0": 199.08,
+          "x1": 287.05,
+          "y1": 211.49,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_013",
+      "label": "ZIPCODE",
+      "text": "55000",
+      "char_start": 322,
+      "char_end": 327,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 356.88,
+          "y0": 197.71,
+          "x1": 384.84,
+          "y1": 209.26,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-VN-01_ent_014",
+      "label": "EMAIL",
+      "text": "hoang.nam.12@congtyvn.vn",
+      "char_start": 375,
+      "char_end": 399,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 254.77,
+          "y0": 217.75,
+          "x1": 382.32,
+          "y1": 230.69,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    }
+  ],
+  "sha256": "dca0ea81d25bf3037fbec6f4db7d56d8a427bcfbfe40073ab45b7d263ddb5f77",
+  "is_held_out": true,
+  "provenance_source": "vn_independent_admin_kyc"
+}

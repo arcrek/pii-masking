@@ -1,0 +1,86 @@
+{
+  "doc_id": "GOLD-SCAN-EN-02",
+  "title": "Archived Scanned Invoice & Notice 02",
+  "doc_type": "scanned",
+  "language": "en",
+  "category": "scanned_record",
+  "filename": "GOLD-SCAN-EN-02.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_index": 0,
+      "width_pts": 595.32,
+      "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
+      "rotation": 0,
+      "dpi": 300,
+      "has_image_overlay": true
+    }
+  ],
+  "total_entities": 3,
+  "entities": [
+    {
+      "entity_id": "GOLD-SCAN-EN-02_ent_001",
+      "label": "PERSON",
+      "text": "Kenneth R. Kowalski",
+      "char_start": 54,
+      "char_end": 73,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 122.88,
+          "y0": 132.48,
+          "x1": 215.28,
+          "y1": 145.41,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-EN-02_ent_002",
+      "label": "LOCATION",
+      "text": "2100 West Loop South, Houston, TX 77027",
+      "char_start": 165,
+      "char_end": 204,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 125.3,
+          "y0": 170.5,
+          "x1": 318.78,
+          "y1": 185.37,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-EN-02_ent_003",
+      "label": "PERSON",
+      "text": "Derrick Boone",
+      "char_start": 225,
+      "char_end": 238,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 140.14,
+          "y0": 192.72,
+          "x1": 203.68,
+          "y1": 205.09,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    }
+  ],
+  "sha256": "f1a33cfecc02b6bfcc39cf196472165ad57fa45b5fa8b654e65cfbaafe07632d",
+  "is_held_out": true,
+  "provenance_source": "independent_business_form"
+}

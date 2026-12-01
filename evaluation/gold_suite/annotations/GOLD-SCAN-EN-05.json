@@ -1,0 +1,74 @@
+{
+  "doc_id": "GOLD-SCAN-EN-05",
+  "title": "Archived Scanned Invoice & Notice 05",
+  "doc_type": "scanned",
+  "language": "en",
+  "category": "scanned_record",
+  "filename": "GOLD-SCAN-EN-05.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_index": 0,
+      "width_pts": 595.32,
+      "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
+      "rotation": 0,
+      "dpi": 150,
+      "has_image_overlay": true
+    }
+  ],
+  "total_entities": 2,
+  "entities": [
+    {
+      "entity_id": "GOLD-SCAN-EN-05_ent_001",
+      "label": "LOCATION",
+      "text": "450 Newport Center Drive, Newport Beach, CA 92660",
+      "char_start": 157,
+      "char_end": 206,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 180.19,
+          "y0": 189.08,
+          "x1": 389.17,
+          "y1": 203.52,
+          "coord_origin": "visual_cropbox_top_left"
+        },
+        {
+          "x0": 57.22,
+          "y0": 203.15,
+          "x1": 85.19,
+          "y1": 214.74,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-EN-05_ent_002",
+      "label": "DATE_TIME",
+      "text": "April 10, 2025",
+      "char_start": 311,
+      "char_end": 325,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 117.92,
+          "y0": 264.11,
+          "x1": 179.74,
+          "y1": 276.24,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    }
+  ],
+  "sha256": "b7b2f0c09179afe3f5374d60a32006d987c24e3ede062949fa86bd248c2af95b",
+  "is_held_out": true,
+  "provenance_source": "independent_business_form"
+}

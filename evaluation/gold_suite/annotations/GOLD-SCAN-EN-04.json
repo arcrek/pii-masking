@@ -1,0 +1,105 @@
+{
+  "doc_id": "GOLD-SCAN-EN-04",
+  "title": "Archived Scanned Invoice & Notice 04",
+  "doc_type": "scanned",
+  "language": "en",
+  "category": "scanned_record",
+  "filename": "GOLD-SCAN-EN-04.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_index": 0,
+      "width_pts": 595.32,
+      "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
+      "rotation": 0,
+      "dpi": 300,
+      "has_image_overlay": true
+    }
+  ],
+  "total_entities": 4,
+  "entities": [
+    {
+      "entity_id": "GOLD-SCAN-EN-04_ent_001",
+      "label": "PERSON",
+      "text": "Aiden C. Gallagher",
+      "char_start": 61,
+      "char_end": 79,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 155.1,
+          "y0": 132.01,
+          "x1": 239.73,
+          "y1": 144.79,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-EN-04_ent_002",
+      "label": "LOCATION",
+      "text": "1120 Lincoln Street, Denver, CO 80203",
+      "char_start": 115,
+      "char_end": 152,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 120.49,
+          "y0": 150.94,
+          "x1": 295.65,
+          "y1": 165.46,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-EN-04_ent_003",
+      "label": "LOCATION",
+      "text": "601 Congress Avenue, Austin, TX 78701",
+      "char_start": 174,
+      "char_end": 211,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 144.21,
+          "y0": 170.37,
+          "x1": 325.48,
+          "y1": 185.01,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-SCAN-EN-04_ent_004",
+      "label": "DATE_TIME",
+      "text": "August 29, 2025",
+      "char_start": 234,
+      "char_end": 249,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 156.81,
+          "y0": 192.21,
+          "x1": 229.79,
+          "y1": 204.77,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "scanned_image",
+      "is_handwriting": false
+    }
+  ],
+  "sha256": "69c59299b553e795e680f0934cf7925795082e8c3e8ea243728d1dd509a221d2",
+  "is_held_out": true,
+  "provenance_source": "independent_business_form"
+}

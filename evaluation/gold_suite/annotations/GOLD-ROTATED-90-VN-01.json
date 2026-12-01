@@ -1,0 +1,264 @@
+{
+  "doc_id": "GOLD-ROTATED-90-VN-01",
+  "title": "Văn bản Xoay 90 Độ (Định hướng Trang)",
+  "doc_type": "native",
+  "language": "vi",
+  "category": "rotated_page",
+  "filename": "GOLD-ROTATED-90-VN-01.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_index": 0,
+      "width_pts": 841.9199829101562,
+      "height_pts": 595.3200073242188,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 841.9199829101562,
+      "visual_height": 595.3200073242188,
+      "rotation": 90,
+      "dpi": 72,
+      "has_image_overlay": false
+    }
+  ],
+  "total_entities": 12,
+  "entities": [
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_001",
+      "label": "TITLE",
+      "text": "Bác sĩ",
+      "char_start": 43,
+      "char_end": 49,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 719.81,
+          "y0": 262.24,
+          "x1": 730.97,
+          "y1": 290.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_002",
+      "label": "GIVENNAME",
+      "text": "Thu Thảo",
+      "char_start": 50,
+      "char_end": 58,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 719.81,
+          "y0": 292.77,
+          "x1": 730.97,
+          "y1": 335.54,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_003",
+      "label": "SURNAME",
+      "text": "Vũ",
+      "char_start": 59,
+      "char_end": 61,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 719.81,
+          "y0": 338.31,
+          "x1": 730.97,
+          "y1": 350.53,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_005",
+      "label": "EMAIL",
+      "text": "thu.thao.15@congtyvn.vn",
+      "char_start": 100,
+      "char_end": 123,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 703.81,
+          "y0": 186.5,
+          "x1": 714.97,
+          "y1": 299.99,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_006",
+      "label": "CREDITCARDNUMBER",
+      "text": "4532148589363167",
+      "char_start": 146,
+      "char_end": 162,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 683.81,
+          "y0": 149.54,
+          "x1": 694.97,
+          "y1": 238.5,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_007",
+      "label": "TAXNUM",
+      "text": "131045892185",
+      "char_start": 177,
+      "char_end": 189,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 683.81,
+          "y0": 306.81,
+          "x1": 694.97,
+          "y1": 373.53,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_009",
+      "label": "BUILDINGNUM",
+      "text": "16",
+      "char_start": 241,
+      "char_end": 243,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 683.81,
+          "y0": 221.82,
+          "x1": 694.97,
+          "y1": 232.94,
+          "coord_origin": "visual_cropbox_top_left"
+        },
+        {
+          "x0": 647.81,
+          "y0": 183.3,
+          "x1": 658.97,
+          "y1": 194.42,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_010",
+      "label": "STREET",
+      "text": "Điện Biên Phủ",
+      "char_start": 244,
+      "char_end": 257,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 647.81,
+          "y0": 197.19,
+          "x1": 658.97,
+          "y1": 261.07,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_011",
+      "label": "CITY",
+      "text": "Thành phố Hải Phòng",
+      "char_start": 259,
+      "char_end": 278,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 647.81,
+          "y0": 266.61,
+          "x1": 658.97,
+          "y1": 363.84,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_012",
+      "label": "ZIPCODE",
+      "text": "18000",
+      "char_start": 293,
+      "char_end": 298,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 631.81,
+          "y0": 101.8,
+          "x1": 642.97,
+          "y1": 129.6,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_013",
+      "label": "PASSPORTNUM",
+      "text": "C8102940",
+      "char_start": 313,
+      "char_end": 321,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 631.81,
+          "y0": 197.92,
+          "x1": 642.97,
+          "y1": 244.06,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    },
+    {
+      "entity_id": "GOLD-ROTATED-90-VN-01_ent_014",
+      "label": "DRIVERLICENSENUM",
+      "text": "DL59X8325B",
+      "char_start": 340,
+      "char_end": 350,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 631.81,
+          "y0": 324.6,
+          "x1": 642.97,
+          "y1": 384.06,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "native_text",
+      "is_handwriting": false
+    }
+  ],
+  "sha256": "9c6287b57c04dd4652ce1d6173f5b075bb4799dce40c18ecc04d61b8e6547074",
+  "is_held_out": true,
+  "provenance_source": "vn_independent_finance_commerce"
+}

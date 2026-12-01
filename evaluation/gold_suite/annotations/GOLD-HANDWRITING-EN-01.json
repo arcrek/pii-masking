@@ -1,0 +1,124 @@
+{
+  "doc_id": "GOLD-HANDWRITING-EN-01",
+  "title": "Patient Registration & Medical History",
+  "doc_type": "handwriting",
+  "language": "en",
+  "category": "medical_form",
+  "filename": "GOLD-HANDWRITING-EN-01.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_index": 0,
+      "width_pts": 595.32,
+      "height_pts": 841.92,
+      "unrot_width": 595.32,
+      "unrot_height": 841.92,
+      "visual_width": 595.32,
+      "visual_height": 841.92,
+      "rotation": 0,
+      "dpi": 200,
+      "has_image_overlay": true
+    }
+  ],
+  "total_entities": 5,
+  "entities": [
+    {
+      "entity_id": "GOLD-HANDWRITING-EN-01_hw_001",
+      "label": "PERSON",
+      "text": "Alexander James Miller",
+      "char_start": 0,
+      "char_end": 22,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 200.0,
+          "y0": 119.04,
+          "x1": 327.8,
+          "y1": 132.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "handwriting",
+      "is_handwriting": true
+    },
+    {
+      "entity_id": "GOLD-HANDWRITING-EN-01_hw_002",
+      "label": "US_SSN",
+      "text": "123-45-6789",
+      "char_start": 0,
+      "char_end": 11,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 200.0,
+          "y0": 157.04,
+          "x1": 270.92,
+          "y1": 170.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "handwriting",
+      "is_handwriting": true
+    },
+    {
+      "entity_id": "GOLD-HANDWRITING-EN-01_hw_003",
+      "label": "DATE_TIME",
+      "text": "1985-11-12",
+      "char_start": 0,
+      "char_end": 10,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 200.0,
+          "y0": 195.04,
+          "x1": 264.44,
+          "y1": 208.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "handwriting",
+      "is_handwriting": true
+    },
+    {
+      "entity_id": "GOLD-HANDWRITING-EN-01_hw_004",
+      "label": "PHONE_NUMBER",
+      "text": "(555) 234-5678",
+      "char_start": 0,
+      "char_end": 14,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 200.0,
+          "y0": 230.88,
+          "x1": 284.6,
+          "y1": 246.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "handwriting",
+      "is_handwriting": true
+    },
+    {
+      "entity_id": "GOLD-HANDWRITING-EN-01_hw_005",
+      "label": "EMAIL_ADDRESS",
+      "text": "alex.miller@example.org",
+      "char_start": 0,
+      "char_end": 23,
+      "page_index": 0,
+      "bounding_boxes": [
+        {
+          "x0": 200.0,
+          "y0": 268.16,
+          "x1": 333.92,
+          "y1": 284.0,
+          "coord_origin": "visual_cropbox_top_left"
+        }
+      ],
+      "source_type": "handwriting",
+      "is_handwriting": true
+    }
+  ],
+  "sha256": "5dc18a86d691ff35a3c583e3580b907285a8536caaee009a4e90bdc5163fdbce",
+  "is_held_out": true,
+  "provenance_source": "simulated_handwritten_forms"
+}
