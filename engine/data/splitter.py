@@ -1,47 +1,188 @@
+"""DATA-03: Deduplicating, source/template-aware dataset splitter and manifest verifier."""
+
+from __future__ import annotations
+
 import hashlib
 import json
 import random
-from typing import List, Dict, Any
+import unicodedata
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
 
 def compute_document_fingerprint(text: str) -> str:
-    # Chuẩn hóa khoảng trắng và lowercase để băm chống trùng ngữ nghĩa
-    normalized = " ".join(text.strip().lower().split())
+    """Compute a normalized SHA-256 fingerprint for deduplication across splits."""
+    nfc = unicodedata.normalize("NFC", text)
+    normalized = " ".join(nfc.strip().lower().split())
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
+
+def _extract_spans(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    if "spans" in doc and doc["spans"] is not None:
+        return list(doc["spans"])
+    if "entities" in doc and doc["entities"] is not None:
+        return list(doc["entities"])
+    return []
+
+
 class DatasetSplitter:
-    def __init__(self, data: List[Dict[str, Any]]):
-        self.data = data
-        self.fingerprints = {}
+    """Deterministic, deduplicating, group/template-aware train/dev/test splitter."""
+
+    def __init__(
+        self,
+        data: Sequence[Dict[str, Any]],
+        seed: int = 42,
+        group_field: Optional[str] = None,
+    ) -> None:
+        self.seed = seed
+        self.group_field = group_field
+        self.dedup_dropped_count = 0
+        self.fingerprints: Dict[str, Dict[str, Any]] = {}
+
         for doc in data:
-            fp = compute_document_fingerprint(doc["text"])
+            fp = compute_document_fingerprint(str(doc.get("text", "")))
+            if fp in self.fingerprints:
+                self.dedup_dropped_count += 1
+                continue
             self.fingerprints[fp] = doc
 
-    def split(self, train_size: float, dev_size: float, test_size: float):
-        """
-        Splits data into train, dev, test sets using fingerprints to ensure no overlaps.
-        """
-        fingerprints = list(self.fingerprints.keys())
-        random.shuffle(fingerprints)
-        
-        n = len(fingerprints)
-        train_end = int(n * train_size)
-        dev_end = train_end + int(n * dev_size)
-        
-        train_fps = fingerprints[:train_end]
-        dev_fps = fingerprints[train_end:dev_end]
-        test_fps = fingerprints[dev_end:]
-        
-        return {
-            "train": [self.fingerprints[fp] for fp in train_fps],
-            "dev": [self.fingerprints[fp] for fp in dev_fps],
-            "test": [self.fingerprints[fp] for fp in test_fps]
-        }
+    def split(
+        self,
+        train_ratio: float = 0.75,
+        dev_ratio: float = 0.10,
+        test_ratio: float = 0.15,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Split deduplicated docs into train/dev/test without cross-split or group leakage."""
+        total_ratio = train_ratio + dev_ratio + test_ratio
+        if abs(total_ratio - 1.0) > 1e-6:
+            raise ValueError(f"Split ratios must sum to 1.0, got {total_ratio:.6f}")
 
-def save_manifest(split_data: Dict[str, List[Dict[str, Any]]], output_dir: str):
-    """
-    Saves the split data into jsonl files in the specified output directory.
-    """
+        rng = random.Random(self.seed)
+
+        # Group by template/source key when requested (fallback to unique fingerprint)
+        groups: Dict[str, List[Tuple[str, Dict[str, Any]]]] = defaultdict(list)
+        for fp, doc in self.fingerprints.items():
+            key = (
+                str(doc[self.group_field])
+                if self.group_field and doc.get(self.group_field) is not None
+                else fp
+            )
+            groups[key].append((fp, doc))
+
+        group_keys = sorted(groups.keys())
+        rng.shuffle(group_keys)
+
+        total_docs = len(self.fingerprints)
+        target_train = int(round(total_docs * train_ratio))
+        target_dev = int(round(total_docs * dev_ratio))
+
+        splits: Dict[str, List[Dict[str, Any]]] = {"train": [], "dev": [], "test": []}
+        for gk in group_keys:
+            bucket = [doc for _, doc in groups[gk]]
+            if len(splits["train"]) < target_train:
+                splits["train"].extend(bucket)
+            elif len(splits["dev"]) < target_dev:
+                splits["dev"].extend(bucket)
+            else:
+                splits["test"].extend(bucket)
+
+        return splits
+
+
+def summarize_split(docs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute document count, entity count, label distribution, and fingerprint digest."""
+    label_counts: Counter[str] = Counter()
+    fps: List[str] = []
+    for doc in docs:
+        fps.append(compute_document_fingerprint(str(doc.get("text", ""))))
+        for span in _extract_spans(doc):
+            lbl = str(span.get("label", "UNKNOWN")).strip()
+            label_counts[lbl] += 1
+
+    canonical_bytes = "\n".join(sorted(fps)).encode("utf-8")
+    return {
+        "num_docs": len(docs),
+        "total_spans": sum(label_counts.values()),
+        "label_counts": dict(sorted(label_counts.items())),
+        "content_sha256": hashlib.sha256(canonical_bytes).hexdigest(),
+    }
+
+
+def save_manifest(
+    split_data: Dict[str, List[Dict[str, Any]]],
+    output_dir: str | Path,
+    seed: int = 42,
+    dedup_dropped_count: int = 0,
+    group_field: Optional[str] = None,
+    prefix: str = "dataset",
+) -> Path:
+    """Persist JSONL splits and a reproducible split manifest JSON."""
+    out_path = Path(output_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    leakage = verify_split_leakage(split_data)
+    if leakage["cross_split_duplicates"] != 0:
+        raise ValueError(f"Cross-split leakage detected: {leakage}")
+
+    manifest_splits: Dict[str, Any] = {}
     for split_name, docs in split_data.items():
-        with open(f"{output_dir}/vn_{split_name}.jsonl", "w", encoding="utf-8") as f:
+        split_file = out_path / f"{prefix}_{split_name}.jsonl"
+        with split_file.open("w", encoding="utf-8") as f:
             for doc in docs:
                 f.write(json.dumps(doc, ensure_ascii=False) + "\n")
+        summary = summarize_split(docs)
+        summary["path"] = str(split_file)
+        summary["file_sha256"] = hashlib.sha256(split_file.read_bytes()).hexdigest()
+        manifest_splits[split_name] = summary
+
+    manifest = {
+        "seed": seed,
+        "group_field": group_field,
+        "dedup_dropped_count": dedup_dropped_count,
+        "cross_split_duplicates": leakage["cross_split_duplicates"],
+        "evaluation_policy": {
+            "test_tuning_allowed": False,
+            "threshold_selection_split": "dev",
+        },
+        "splits": manifest_splits,
+    }
+    manifest_path = out_path / f"{prefix}_split_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    return manifest_path
+
+
+def verify_split_leakage(split_data: Dict[str, Sequence[Dict[str, Any]]]) -> Dict[str, Any]:
+    """Verify zero text-fingerprint overlap across any pair of splits."""
+    split_fps: Dict[str, set[str]] = {}
+    for split_name, docs in split_data.items():
+        split_fps[split_name] = {
+            compute_document_fingerprint(str(doc.get("text", ""))) for doc in docs
+        }
+
+    overlaps: Dict[str, int] = {}
+    names = list(split_fps.keys())
+    total_cross = 0
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            inter = len(split_fps[a] & split_fps[b])
+            if inter > 0:
+                overlaps[f"{a}<->{b}"] = inter
+                total_cross += inter
+
+    return {
+        "cross_split_duplicates": total_cross,
+        "pair_overlaps": overlaps,
+        "split_unique_counts": {k: len(v) for k, v in split_fps.items()},
+    }
+
+
+def load_jsonl(path: Path) -> List[Dict[str, Any]]:
+    docs: List[Dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            stripped = line.strip()
+            if stripped:
+                docs.append(json.loads(stripped))
+    return docs
