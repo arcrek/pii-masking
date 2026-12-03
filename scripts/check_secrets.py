@@ -44,6 +44,8 @@ SECRET_REGEXES = [
     ("AWS Access Key", re.compile(r"\b(AKIA[0-9A-Z]{16})\b")),
     # GitHub Personal Access Token
     ("GitHub Token", re.compile(r"\b(gh[pousr]_[A-Za-z0-9_]{36,})\b")),
+    # Hugging Face Access Token
+    ("Hugging Face Token", re.compile(r"\b(hf_[A-Za-z0-9]{20,})\b")),
     # Slack Token
     ("Slack Token", re.compile(r"\b(xox[baprs]-[0-9A-Za-z]{10,})\b")),
     # Generic API Key / Secret assignments with high entropy string
@@ -110,11 +112,28 @@ def scan_file(file_path: Path, repo_root: Path) -> List[Tuple[int, str, str]]:
                     if match:
                         matched_text = match.group(0)
                         if not is_false_positive(matched_text):
-                            findings.append((line_no, rule_name, matched_text[:20] + "..."))
+                            findings.append((line_no, rule_name, "[REDACTED]"))
     except Exception:
         pass
 
     return findings
+
+
+def _get_gitignored_untracked_files(repo_root: Path) -> set[str]:
+    """Return untracked files explicitly ignored by .gitignore when inside a git repo."""
+    if not (repo_root / ".git").exists():
+        return set()
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return {entry for entry in result.stdout.split("\0") if entry}
+    except Exception:
+        return set()
 
 
 def scan_directory(scan_path: Path) -> int:
@@ -122,6 +141,7 @@ def scan_directory(scan_path: Path) -> int:
     repo_root = scan_path.resolve()
     violations: List[str] = []
     scanned_count = 0
+    gitignored_untracked = _get_gitignored_untracked_files(repo_root)
 
     print(f"Scanning for credentials and secrets in: {repo_root}")
 
@@ -135,7 +155,7 @@ def scan_directory(scan_path: Path) -> int:
             except ValueError:
                 rel_path = file_path.as_posix()
 
-            if rel_path in ALLOWED_TEMPLATE_FILES:
+            if rel_path in ALLOWED_TEMPLATE_FILES or rel_path in gitignored_untracked:
                 continue
 
             # 1. Check for forbidden file names

@@ -91,6 +91,10 @@ Dành cho ML1 (Nguyễn Đăng Đạt) khi huấn luyện và fine-tune mô hìn
 - Khi đồng bộ kết quả từ Colab về repo:
   - Chỉ commit các artifact metadata và báo cáo: `checkpoints/<model_name>/meta.json`, `config.cfg`, `finetune_summary.json`.
   - File weights lớn như `model.safetensors` (>100MB) đã được cấu hình trong `.gitignore` để tránh phình to git tree.
+  - Lưu trữ và phân phối trọng số (`opf_vn_19`, `spacy_vn_19_ner`) qua Hugging Face Hub (`arcrek/pii-masking-vn-19`):
+    - Kiểm tra trạng thái checkpoint cục bộ & xác thực HF: `make models-status`
+    - Tải toàn bộ checkpoint đã pin từ Hugging Face Hub (public repo, không bắt buộc token): `make models-download`
+    - Tải checkpoint mới huấn luyện lên Hugging Face Hub và tự động pin commit SHA vào `configs/models.json` (cần `HF_TOKEN` write token trong `.env` cục bộ hoặc biến môi trường): `make models-upload`
   - Cập nhật model version vào `configs/models.json` sau khi hoàn tất fine-tune.
 
 ### 3.3. Môi trường Container (Docker & Docker Compose)

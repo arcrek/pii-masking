@@ -65,9 +65,11 @@ class SystemConfig:
     worker_concurrency: int = 2
     safe_logging: bool = True
 
-    # Default Models
+    # Default Models & Hugging Face Hub
     default_ner_model: str = "spacy_vn_19_ner"
     default_ner_version: str = "1.0.0"
+    hf_repo_id: str = "arcrek/pii-masking-vn-19"
+    hf_revision: str = "main"
 
     @classmethod
     def from_env(cls, env_dict: dict[str, str] | None = None) -> SystemConfig:
@@ -114,8 +116,10 @@ class SystemConfig:
             job_timeout_seconds=int(raw_timeout),
             worker_concurrency=int(raw_concurrency),
             safe_logging=raw_safe_logging,
-            default_ner_model=source.get("DEFAULT_NER_MODEL", "spacy_vn_19_ner"),
-            default_ner_version=source.get("DEFAULT_NER_VERSION", "1.0.0"),
+            default_ner_model=source.get("DEFAULT_NER_MODEL") or "spacy_vn_19_ner",
+            default_ner_version=source.get("DEFAULT_NER_VERSION") or "1.0.0",
+            hf_repo_id=source.get("HF_REPO_ID") or "arcrek/pii-masking-vn-19",
+            hf_revision=source.get("HF_REVISION") or "main",
         )
 
     def validate_security(self) -> List[str]:

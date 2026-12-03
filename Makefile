@@ -1,4 +1,4 @@
-.PHONY: help setup test test-all lint check-secrets hook docker-build docker-up docker-down clean
+.PHONY: help setup test test-all lint check-secrets hook models-status models-download models-upload docker-build docker-up docker-down clean
 
 VENV ?= .venv
 PYTHON ?= $(shell if [ -f $(VENV)/bin/python ]; then echo $(VENV)/bin/python; else echo python3; fi)
@@ -13,6 +13,9 @@ help:
 	@echo "  make lint           Check code quality with ruff"
 	@echo "  make check-secrets  Scan repository for uncommitted or leaked secrets"
 	@echo "  make hook           Install git pre-commit hook for automatic secret scanning"
+	@echo "  make models-status  Check local checkpoints and Hugging Face Hub sync status"
+	@echo "  make models-download Download registered checkpoints from Hugging Face Hub"
+	@echo "  make models-upload  Upload local checkpoints to Hugging Face Hub (requires HF_TOKEN)"
 	@echo "  make docker-build   Build Docker container image"
 	@echo "  make docker-up      Start API and worker services with Docker Compose"
 	@echo "  make docker-down    Stop Docker Compose services"
@@ -36,6 +39,15 @@ check-secrets:
 
 hook:
 	$(PYTHON) scripts/check_secrets.py --install-hook
+
+models-status:
+	$(PYTHON) scripts/hf_models.py status
+
+models-download:
+	$(PYTHON) scripts/hf_models.py download --model all
+
+models-upload:
+	$(PYTHON) scripts/hf_models.py upload --model all --pin
 
 docker-build:
 	docker compose build
