@@ -1,8 +1,13 @@
 {
   "registry_version": "1.0.0",
-  "updated_at": "2026-11-28",
+  "updated_at": "2026-12-03",
   "default_model": "spacy_vn_19_ner",
   "taxonomy_version": "1.0.0",
+  "huggingface": {
+    "default_repo_id": "arcrek/pii-masking-vn-19",
+    "default_revision": "a067039ad77529fab4d2151354e99570a380ea26",
+    "private": false
+  },
   "models": [
     {
       "id": "spacy_vn_19_ner",
@@ -13,6 +18,14 @@
       "path": "checkpoints/spacy_vn_19_ner",
       "label_space": "checkpoints/opf_vn_19_label_space.json",
       "label_count": 19,
+      "hf_repo_id": "arcrek/pii-masking-vn-19",
+      "hf_subfolder": "spacy_vn_19_ner",
+      "hf_revision": "a067039ad77529fab4d2151354e99570a380ea26",
+      "required_files": [
+        "config.cfg",
+        "meta.json",
+        "ner/model"
+      ],
       "description": "Fine-tuned spaCy token classification NER on Vietnamese OpenPII 19 labels"
     },
     {
@@ -24,6 +37,13 @@
       "path": "checkpoints/opf_vn_19",
       "label_space": "checkpoints/opf_vn_19_label_space.json",
       "label_count": 19,
+      "hf_repo_id": "arcrek/pii-masking-vn-19",
+      "hf_subfolder": "opf_vn_19",
+      "hf_revision": "a067039ad77529fab4d2151354e99570a380ea26",
+      "required_files": [
+        "config.json",
+        "model.safetensors"
+      ],
       "description": "Fine-tuned OpenPII-Filter model on Vietnamese OpenPII 19 labels"
     },
     {

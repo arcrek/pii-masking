@@ -6,9 +6,9 @@ and label spaces according to OPS-01 acceptance criteria.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 
 @dataclass
@@ -24,10 +24,19 @@ class ModelMetadata:
     label_space: str
     label_count: int
     description: str
+    hf_repo_id: Optional[str] = None
+    hf_subfolder: Optional[str] = None
+    hf_revision: Optional[str] = None
+    required_files: List[str] = field(default_factory=list)
 
     def get_full_id(self) -> str:
         """Return canonical identifier with version."""
         return f"{self.id}:{self.version}"
+
+    @property
+    def has_hf_source(self) -> bool:
+        """Return True when this model is backed by a Hugging Face Hub repository."""
+        return bool(self.hf_repo_id)
 
 
 class ModelRegistry:
@@ -46,6 +55,9 @@ class ModelRegistry:
 
         self.registry_version: str = "1.0.0"
         self.default_model: str = "spacy_vn_19_ner"
+        self.hf_default_repo_id: Optional[str] = None
+        self.hf_default_revision: str = "main"
+        self.hf_private: bool = False
         self._models: Dict[str, Dict[str, ModelMetadata]] = {}
         self._load()
 
@@ -60,6 +72,10 @@ class ModelRegistry:
         self.registry_version = data.get("registry_version", "1.0.0")
         self.taxonomy_version = data.get("taxonomy_version", "1.0.0")
         self.default_model = data.get("default_model", "spacy_vn_19_ner")
+        hf_cfg = data.get("huggingface", {})
+        self.hf_default_repo_id = hf_cfg.get("default_repo_id")
+        self.hf_default_revision = hf_cfg.get("default_revision", "main")
+        self.hf_private = bool(hf_cfg.get("private", False))
 
         for item in data.get("models", []):
             model = ModelMetadata(
@@ -72,6 +88,10 @@ class ModelRegistry:
                 label_space=item["label_space"],
                 label_count=item["label_count"],
                 description=item.get("description", ""),
+                hf_repo_id=item.get("hf_repo_id"),
+                hf_subfolder=item.get("hf_subfolder"),
+                hf_revision=item.get("hf_revision") or (self.hf_default_revision if item.get("hf_repo_id") else None),
+                required_files=list(item.get("required_files", [])),
             )
             if model.id not in self._models:
                 self._models[model.id] = {}
@@ -83,6 +103,10 @@ class ModelRegistry:
         for v_map in self._models.values():
             result.extend(v_map.values())
         return result
+
+    def list_hf_models(self) -> List[ModelMetadata]:
+        """Return all registered models configured with a Hugging Face Hub repository."""
+        return [m for m in self.list_models() if m.has_hf_source]
 
     def get_model(self, model_id: str, version: Optional[str] = None) -> ModelMetadata:
         """Retrieve model metadata by ID and optional version (defaults to latest/1.0.0)."""
@@ -99,14 +123,31 @@ class ModelRegistry:
 
         return versions[version]
 
+    def get_missing_files(self, model_id: str, version: Optional[str] = None) -> List[str]:
+        """Return list of missing checkpoint or label-space paths relative to repo_root."""
+        model = self.get_model(model_id, version)
+        missing: List[str] = []
+        model_path = self.repo_root / model.path
+        label_space_path = self.repo_root / model.label_space
+
+        if not label_space_path.is_file():
+            missing.append(model.label_space)
+
+        if not model_path.exists():
+            missing.append(model.path)
+            return missing
+
+        for rel_file in model.required_files:
+            if not (model_path / rel_file).is_file():
+                missing.append(f"{model.path}/{rel_file}")
+
+        return missing
+
     def verify_checkpoints(self) -> Dict[str, bool]:
-        """Verify that checkpoint paths and label spaces exist on disk."""
+        """Verify that checkpoint paths, required weight files, and label spaces exist on disk."""
         status = {}
         for model in self.list_models():
-            model_path = self.repo_root / model.path
-            label_space_path = self.repo_root / model.label_space
-            exists = model_path.exists() and label_space_path.is_file()
-            status[model.get_full_id()] = exists
+            status[model.get_full_id()] = len(self.get_missing_files(model.id, model.version)) == 0
         return status
 
     def load_label_space(self, model_id: str, version: Optional[str] = None) -> List[str]:

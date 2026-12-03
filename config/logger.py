@@ -15,6 +15,8 @@ SECRET_PATTERNS = [
     # Bearer tokens and Authorization headers
     (re.compile(r"(Bearer\s+)[A-Za-z0-9_\-\.]{10,}", re.IGNORECASE), r"\1[REDACTED_TOKEN]"),
     (re.compile(r"(Authorization:\s*)[^\s]+", re.IGNORECASE), r"\1[REDACTED_AUTH]"),
+    # Hugging Face tokens
+    (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "[REDACTED_HF_TOKEN]"),
     # API keys and Passwords
     (
         re.compile(r"((?:password|secret|api_key|access_token|private_key)\s*[:=]\s*['\"])[^'\"]+(['\"])", re.IGNORECASE),
