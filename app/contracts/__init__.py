@@ -43,6 +43,38 @@ from app.contracts.api import (
     JobStatusResponse,
 )
 
+_ML_SERVICE_EXPORTS: list[str] = []
+try:
+    from app.contracts.ml_service import (
+        MAX_DETECT_BLOCKS,
+        MAX_CHARS_PER_BLOCK,
+        MAX_TOTAL_CHARS,
+        LangHint,
+        DetectBlockInput,
+        DetectRequest,
+        DetectedSpanDTO,
+        DetectBlockResult,
+        DetectResponse,
+        HealthResponse,
+        ReadyResponse,
+    )
+
+    _ML_SERVICE_EXPORTS = [
+        "MAX_DETECT_BLOCKS",
+        "MAX_CHARS_PER_BLOCK",
+        "MAX_TOTAL_CHARS",
+        "LangHint",
+        "DetectBlockInput",
+        "DetectRequest",
+        "DetectedSpanDTO",
+        "DetectBlockResult",
+        "DetectResponse",
+        "HealthResponse",
+        "ReadyResponse",
+    ]
+except ImportError:
+    pass
+
 __all__ = [
     # Taxonomy
     "TAXONOMY_VERSION",
@@ -82,4 +114,6 @@ __all__ = [
     "ExportRequest",
     "ExportResponse",
     "JobStatusResponse",
+    # ML Service (when pydantic is installed)
+    *_ML_SERVICE_EXPORTS,
 ]

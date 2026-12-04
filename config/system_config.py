@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
 SYSTEM_VERSION = "0.1.0"
 API_VERSION = "v1"
@@ -71,6 +71,13 @@ class SystemConfig:
     hf_repo_id: str = "arcrek/pii-masking-vn-19"
     hf_revision: str = "main"
 
+    # Internal ML Serving Layer
+    ml_service_url: str = "http://ml-service:8001"
+    ml_service_port: int = 8001
+    ml_service_token: str = ""
+    ml_max_concurrency: int = 2
+    allow_rule_only_fallback: bool = False
+
     @classmethod
     def from_env(cls, env_dict: dict[str, str] | None = None) -> SystemConfig:
         """Instantiate configuration from environment variables, .env file, or custom dict."""
@@ -95,6 +102,13 @@ class SystemConfig:
         raw_timeout = source.get("JOB_TIMEOUT_SECONDS", "300")
         raw_concurrency = source.get("WORKER_CONCURRENCY", "2")
         raw_safe_logging = source.get("SAFE_LOGGING", "true").lower() in ("true", "1", "yes")
+        raw_ml_port = source.get("ML_SERVICE_PORT") or "8001"
+        raw_ml_max_concurrency = source.get("ML_MAX_CONCURRENCY") or "2"
+        raw_allow_rule_only_fallback = source.get("ALLOW_RULE_ONLY_FALLBACK", "false").lower() in (
+            "true",
+            "1",
+            "yes",
+        )
 
         return cls(
             app_env=source.get("APP_ENV", "development"),
@@ -120,6 +134,11 @@ class SystemConfig:
             default_ner_version=source.get("DEFAULT_NER_VERSION") or "1.0.0",
             hf_repo_id=source.get("HF_REPO_ID") or "arcrek/pii-masking-vn-19",
             hf_revision=source.get("HF_REVISION") or "main",
+            ml_service_url=source.get("ML_SERVICE_URL") or "http://ml-service:8001",
+            ml_service_port=int(raw_ml_port),
+            ml_service_token=source.get("ML_SERVICE_TOKEN", ""),
+            ml_max_concurrency=int(raw_ml_max_concurrency),
+            allow_rule_only_fallback=raw_allow_rule_only_fallback,
         )
 
     def validate_security(self) -> List[str]:
@@ -134,7 +153,23 @@ class SystemConfig:
             violations.append("MAX_FILE_SIZE_MB must be between 1 and 100 MB.")
         if self.max_pdf_pages <= 0 or self.max_pdf_pages > 500:
             violations.append("MAX_PDF_PAGES must be between 1 and 500 pages.")
+        if self.ml_max_concurrency < 1:
+            violations.append("ML_MAX_CONCURRENCY must be at least 1.")
         return violations
+
+    def validate_ml_service_token(self) -> Optional[str]:
+        """Validate internal ML service bearer token strength and presence."""
+        token = self.ml_service_token.strip()
+        if not token:
+            return "ML_SERVICE_TOKEN must be configured and non-empty."
+        if self.app_env in ("production", "staging"):
+            lowered = token.lower()
+            if len(token) < 32 or "change-this" in lowered or "placeholder" in lowered:
+                return (
+                    f"{self.app_env.capitalize()} requires a robust, non-default "
+                    "ML_SERVICE_TOKEN of at least 32 characters."
+                )
+        return None
 
     def ensure_directories(self) -> None:
         """Create necessary storage directories if they do not exist."""
