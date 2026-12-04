@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List
 
 import httpx
@@ -26,6 +27,7 @@ from fastapi.testclient import TestClient
 from app.contracts.ml_service import (
     MAX_CHARS_PER_BLOCK,
     MAX_DETECT_BLOCKS,
+    MAX_TOTAL_CHARS,
     DetectBlockInput,
     DetectResponse,
     HealthResponse,
@@ -34,6 +36,7 @@ from app.contracts.ml_service import (
 from app.ml_service.client import (
     MlServiceAuthError,
     MlServiceClient,
+    MlServiceError,
     MlServiceUnavailableError,
     MlServiceValidationError,
 )
@@ -72,12 +75,23 @@ class TestMlServingLayer(unittest.TestCase):
     def _auth_headers(self, token: str = VALID_TEST_TOKEN) -> Dict[str, str]:
         return {"Authorization": f"Bearer {token}"}
 
-    def _ready_app(self) -> Any:
-        cfg = SystemConfig(
-            app_env="development",
-            ml_service_token=VALID_TEST_TOKEN,
-            allow_rule_only_fallback=False,
+    def _make_config(
+        self,
+        *,
+        app_env: str = "development",
+        ml_service_token: str = VALID_TEST_TOKEN,
+        ml_max_concurrency: int = 2,
+        allow_rule_only_fallback: bool = False,
+    ) -> SystemConfig:
+        return SystemConfig(
+            app_env=app_env,
+            ml_service_token=ml_service_token,
+            ml_max_concurrency=ml_max_concurrency,
+            allow_rule_only_fallback=allow_rule_only_fallback,
         )
+
+    def _ready_app(self) -> Any:
+        cfg = self._make_config()
         return create_app(
             config=cfg,
             engine_factory=lambda _cfg: self._shared_real_engine,
@@ -663,6 +677,203 @@ class TestMlServingLayer(unittest.TestCase):
                     with self.assertRaises(MlServiceUnavailableError) as ready_ctx:
                         unready_sdk.ready()
                     self.assertEqual(ready_ctx.exception.status_code, 503)
+
+    def test_11_concurrent_vietnamese_detection_is_thread_safe(self) -> None:
+        """Concurrent Vietnamese /v1/detect calls under ml_max_concurrency=2 must not race in spaCy/pyvi."""
+        cfg = self._make_config(ml_max_concurrency=2)
+        app = create_app(config=cfg)
+        vn_text = "Khách hàng Nguyễn Văn An, CCCD 079095001234, email an.nguyen@example.vn, ĐT 0912 345 678."
+
+        with TestClient(app) as client:
+            def call_once(idx: int) -> Dict[str, Any]:
+                resp = client.post(
+                    "/v1/detect",
+                    headers=self._auth_headers(),
+                    json={
+                        "request_id": f"req-concurrent-{idx}",
+                        "blocks": [{"block_id": f"b-{idx}", "text": vn_text, "lang_hint": "auto"}],
+                    },
+                )
+                self.assertEqual(resp.status_code, 200)
+                return resp.json()
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                responses = list(pool.map(call_once, range(6)))
+
+        self.assertEqual(len(responses), 6)
+        for idx, body in enumerate(responses):
+            self.assertEqual(body["request_id"], f"req-concurrent-{idx}")
+            spans = body["results"][0]["spans"]
+            slices = {vn_text[s["start"] : s["end"]] for s in spans}
+            self.assertIn("079095001234", slices)
+            self.assertIn("an.nguyen@example.vn", slices)
+            self.assertTrue(all("text" not in s for s in spans))
+
+    def test_12_whitespace_padded_token_consistency_and_internal_whitespace_rejected(self) -> None:
+        """Leading/trailing token whitespace is stripped consistently; internal whitespace fails closed."""
+        padded_token = f"  {VALID_TEST_TOKEN}\n"
+        cfg = self._make_config(ml_service_token=padded_token)
+        app = create_app(config=cfg)
+
+        with TestClient(app) as test_client:
+            self.assertEqual(test_client.get("/ready").status_code, 200)
+            with MlServiceClient(
+                base_url="http://testserver",
+                token=padded_token,
+                http_client=test_client,
+            ) as sdk:
+                res = sdk.detect_text("Email: padded@example.vn", block_id="pad-1")
+                self.assertEqual(res.block_id, "pad-1")
+                self.assertTrue(
+                    any("Email: padded@example.vn"[s.start : s.end] == "padded@example.vn" for s in res.spans)
+                )
+
+        bad_cfg = self._make_config(ml_service_token="test-token with-internal-space-1234567890")
+        bad_app = create_app(config=bad_cfg)
+        with TestClient(bad_app) as bad_client:
+            self.assertEqual(bad_client.get("/ready").status_code, 503)
+
+    def test_13_detect_text_validation_error_is_typed_and_pii_free(self) -> None:
+        """MlServiceClient.detect_text() wraps Pydantic validation errors as PII-free MlServiceValidationError."""
+        sentinel_pii = "079095001234 secret.pii@example.vn"
+        with MlServiceClient(
+            base_url="http://testserver",
+            token=VALID_TEST_TOKEN,
+            transport=httpx.MockTransport(lambda req: httpx.Response(200)),
+        ) as sdk:
+            with self.assertRaises(MlServiceValidationError) as ctx_empty_id:
+                sdk.detect_text(sentinel_pii, block_id="")
+            self.assertNotIn("079095001234", str(ctx_empty_id.exception))
+            self.assertNotIn("secret.pii@example.vn", str(ctx_empty_id.exception))
+            self.assertNotIn("079095001234", ctx_empty_id.exception.detail or "")
+
+            oversized = sentinel_pii + ("x" * MAX_CHARS_PER_BLOCK)
+            with self.assertRaises(MlServiceValidationError) as ctx_over:
+                sdk.detect_text(oversized, block_id="too-big")
+            self.assertNotIn("079095001234", str(ctx_over.exception))
+            self.assertNotIn("secret.pii@example.vn", ctx_over.exception.detail or "")
+
+    def test_14_client_preserves_base_url_path_prefix_and_no_retry_on_500(self) -> None:
+        """MlServiceClient preserves path prefixes on base_url and never retries HTTP 500."""
+        seen_urls: List[str] = []
+        attempts_500 = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts_500
+            seen_urls.append(str(request.url))
+            if request.url.path.endswith("/health"):
+                return httpx.Response(200, json={"status": "ok", "service": "ml-service", "version": "0.1.0"})
+            attempts_500 += 1
+            return httpx.Response(500, json={"detail": "Internal server error."})
+
+        with MlServiceClient(
+            base_url="http://proxy.internal/ml-api",
+            token=VALID_TEST_TOKEN,
+            max_retries=2,
+            retry_backoff_seconds=0.0,
+            transport=httpx.MockTransport(handler),
+        ) as sdk:
+            health = sdk.health()
+            self.assertEqual(health.status, "ok")
+            self.assertEqual(seen_urls[0], "http://proxy.internal/ml-api/health")
+
+            with self.assertRaises(MlServiceError) as ctx:
+                sdk.detect_text("Hello world", block_id="b0")
+            self.assertEqual(ctx.exception.status_code, 500)
+            self.assertEqual(attempts_500, 1)
+            self.assertEqual(seen_urls[1], "http://proxy.internal/ml-api/v1/detect")
+
+    def test_15_auth_before_body_parsing_bounds_and_sanitized_500(self) -> None:
+        """Malformed JSON without auth returns 401; log-injection request_id, MAX_TOTAL_CHARS, empty text, and 500 behave safely."""
+        cfg = self._make_config()
+        app = create_app(config=cfg)
+
+        with TestClient(app) as client:
+            # Unauthenticated malformed JSON must get 401 (middleware runs before body parsing)
+            resp_malformed_unauth = client.post(
+                "/v1/detect",
+                content="{bad json",
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(resp_malformed_unauth.status_code, 401)
+
+            # Log-injection request_id rejected with 422
+            resp_bad_req_id = client.post(
+                "/v1/detect",
+                headers=self._auth_headers(),
+                json={
+                    "request_id": "req-1\nfake_log=true",
+                    "blocks": [{"block_id": "b1", "text": "hello"}],
+                },
+            )
+            self.assertEqual(resp_bad_req_id.status_code, 422)
+
+            # Extra forbidden key containing PII must be scrubbed in 422 loc
+            resp_pii_key = client.post(
+                "/v1/detect",
+                headers=self._auth_headers(),
+                json={
+                    "blocks": [{"block_id": "b1", "text": "hello"}],
+                    "secret.pii@example.vn": 1,
+                },
+            )
+            self.assertEqual(resp_pii_key.status_code, 422)
+            self.assertNotIn("secret.pii@example.vn", resp_pii_key.text)
+
+            # Empty blocks list rejected with 422
+            resp_empty_blocks = client.post(
+                "/v1/detect",
+                headers=self._auth_headers(),
+                json={"blocks": []},
+            )
+            self.assertEqual(resp_empty_blocks.status_code, 422)
+
+            # MAX_TOTAL_CHARS exceeded across multiple valid-length blocks rejected with 422
+            chunk_len = MAX_CHARS_PER_BLOCK - 10
+            num_blocks = (MAX_TOTAL_CHARS // chunk_len) + 1
+            resp_over_total = client.post(
+                "/v1/detect",
+                headers=self._auth_headers(),
+                json={
+                    "blocks": [
+                        {"block_id": f"big-{i}", "text": "a" * chunk_len}
+                        for i in range(num_blocks)
+                    ]
+                },
+            )
+            self.assertEqual(resp_over_total.status_code, 422)
+
+            # Empty text string inside valid block returns 200 with empty spans
+            resp_empty_text = client.post(
+                "/v1/detect",
+                headers=self._auth_headers(),
+                json={"blocks": [{"block_id": "empty-1", "text": ""}]},
+            )
+            self.assertEqual(resp_empty_text.status_code, 200)
+            self.assertEqual(resp_empty_text.json()["results"][0]["spans"], [])
+
+        # Unhandled inference failure returns clean JSON 500 without leaking PII or re-raising
+        class _ExplodingEngine(PiiInferenceEngine):
+            def predict(self, text: str, lang_hint: str = "auto"):  # type: ignore[override]
+                raise RuntimeError(f"boom on {text}")
+
+        exploding_app = create_app(
+            config=self._make_config(allow_rule_only_fallback=True),
+            engine_factory=lambda c: _ExplodingEngine(model_version=c.default_ner_version),
+        )
+        with TestClient(exploding_app, raise_server_exceptions=True) as exploding_client:
+            resp_500 = exploding_client.post(
+                "/v1/detect",
+                headers=self._auth_headers(),
+                json={
+                    "request_id": "req-boom-1",
+                    "blocks": [{"block_id": "b1", "text": "CCCD 079095001234"}],
+                },
+            )
+            self.assertEqual(resp_500.status_code, 500)
+            self.assertEqual(resp_500.json()["detail"], "Internal server error.")
+            self.assertEqual(resp_500.json()["request_id"], "req-boom-1")
+            self.assertNotIn("079095001234", resp_500.text)
 
 
 if __name__ == "__main__":

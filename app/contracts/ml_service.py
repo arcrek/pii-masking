@@ -28,7 +28,12 @@ class DetectRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    request_id: Optional[str] = Field(default=None, max_length=128)
+    request_id: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:/-]+$",
+    )
     blocks: List[DetectBlockInput] = Field(..., min_length=1, max_length=MAX_DETECT_BLOCKS)
 
     @model_validator(mode="after")

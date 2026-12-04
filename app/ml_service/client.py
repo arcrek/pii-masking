@@ -113,7 +113,7 @@ class MlServiceClient:
         )
 
         self.base_url = resolved_base_url.rstrip("/")
-        self._token = resolved_token
+        self._token = resolved_token.strip()
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
         self._logger = get_logger("app.ml_service.client", scrub_pii=True)
@@ -129,7 +129,7 @@ class MlServiceClient:
                 pool=connect_timeout,
             )
             self._client = httpx.Client(
-                base_url=self.base_url,
+                base_url=f"{self.base_url}/",
                 timeout=timeout,
                 transport=transport,
             )
@@ -153,9 +153,11 @@ class MlServiceClient:
             self._client.close()
 
     def _build_url(self, path: str) -> str:
-        if str(self._client.base_url):
-            return path
-        return f"{self.base_url}{path}"
+        clean_path = path.lstrip("/")
+        client_base = str(self._client.base_url).rstrip("/")
+        if client_base:
+            return f"{client_base}/{clean_path}"
+        return f"{self.base_url}/{clean_path}"
 
     def _build_headers(self, include_auth: bool) -> Dict[str, str]:
         headers: Dict[str, str] = {"Accept": "application/json"}
@@ -335,14 +337,27 @@ class MlServiceClient:
         request_id: Optional[str] = None,
     ) -> DetectBlockResult:
         """Convenience wrapper around detect_blocks for a single text block."""
+        try:
+            block = DetectBlockInput(
+                block_id=block_id,
+                text=text,
+                lang_hint=lang_hint,
+            )
+        except ValidationError as exc:
+            parts: List[str] = []
+            for err in exc.errors():
+                loc = ".".join(str(part) for part in err.get("loc", []))
+                msg = str(err.get("msg", "Invalid input"))
+                parts.append(f"{loc}: {msg}" if loc else msg)
+            detail = "; ".join(parts) or "Invalid detect_text parameters."
+            raise MlServiceValidationError(
+                "Invalid detect_text request parameters.",
+                status_code=None,
+                detail=detail,
+            ) from None
+
         response = self.detect_blocks(
-            blocks=[
-                DetectBlockInput(
-                    block_id=block_id,
-                    text=text,
-                    lang_hint=lang_hint,
-                )
-            ],
+            blocks=[block],
             request_id=request_id,
         )
         if not response.results:

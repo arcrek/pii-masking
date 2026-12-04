@@ -191,7 +191,7 @@ def create_app(
             not_ready_reason = _sanitize_reason(token_err)
         else:
             token_valid = True
-            expected_token = cfg.ml_service_token
+            expected_token = cfg.ml_service_token.strip()
             if engine.is_spacy_loaded:
                 is_ready = True
                 is_degraded = False
@@ -260,6 +260,20 @@ def create_app(
     application.state.token_valid = False
     application.state.expected_token = ""
 
+    @application.middleware("http")
+    async def v1_auth_and_ready_middleware(request: Request, call_next: Callable[..., Any]):
+        """Run fail-closed auth and readiness checks on /v1/ routes before JSON body parsing."""
+        if request.url.path.startswith("/v1/"):
+            try:
+                _require_auth_and_ready(request)
+            except HTTPException as exc:
+                return JSONResponse(
+                    status_code=exc.status_code,
+                    content={"detail": exc.detail},
+                    headers=exc.headers or None,
+                )
+        return await call_next(request)
+
     @application.exception_handler(RequestValidationError)
     async def validation_exception_handler(
         request: Request,
@@ -271,9 +285,13 @@ def create_app(
 
         sanitized_errors: List[Dict[str, Any]] = []
         for err in exc.errors():
+            sanitized_loc = [
+                part if isinstance(part, int) else _scrub_text(str(part))
+                for part in err.get("loc", [])
+            ]
             sanitized_errors.append(
                 {
-                    "loc": list(err.get("loc", [])),
+                    "loc": sanitized_loc,
                     "msg": _scrub_text(str(err.get("msg", "Invalid input"))),
                     "type": str(err.get("type", "value_error")),
                 }
@@ -368,8 +386,23 @@ def create_app(
         request.state.request_id = req_id
         start_ts = time.perf_counter()
 
-        async with semaphore:
-            results = await asyncio.to_thread(_run_batch_inference, engine, payload)
+        try:
+            async with semaphore:
+                results = await asyncio.to_thread(_run_batch_inference, engine, payload)
+        except Exception as exc:
+            logger = get_logger("app.ml_service.main", scrub_pii=cfg.safe_logging)
+            logger.error(
+                "detect_failed request_id=%s error_type=%s",
+                req_id,
+                type(exc).__name__,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                content={
+                    "detail": "Internal server error.",
+                    "request_id": req_id,
+                },
+            )
 
         duration_ms = (time.perf_counter() - start_ts) * 1000.0
         span_count = sum(len(item.spans) for item in results)

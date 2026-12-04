@@ -162,6 +162,8 @@ class SystemConfig:
         token = self.ml_service_token.strip()
         if not token:
             return "ML_SERVICE_TOKEN must be configured and non-empty."
+        if any(ch.isspace() for ch in token):
+            return "ML_SERVICE_TOKEN must not contain whitespace or control characters."
         if self.app_env in ("production", "staging"):
             lowered = token.lower()
             if len(token) < 32 or "change-this" in lowered or "placeholder" in lowered:

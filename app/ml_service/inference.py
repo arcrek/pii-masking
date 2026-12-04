@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -22,6 +23,10 @@ from app.ml_service.rules.en_rules import extract_en_production_rules
 from app.ml_service.rules.vn_rules import extract_vn_production_rules
 
 logger = logging.getLogger(__name__)
+
+# Serialize spaCy + pyvi (sklearn_crfsuite.Tagger) inference calls across threads
+# because pyvi reuses a single process-global mutable CRF tagger instance.
+_SPACY_INFERENCE_LOCK = threading.Lock()
 
 # Detect Vietnamese diacritics
 VI_DIACRITICS_REGEX = re.compile(
@@ -83,6 +88,7 @@ class PiiInferenceEngine:
         self.chunk_overlap = chunk_overlap
         self.arbiter = HybridArbiter(thresholds=thresholds)
         self._spacy_nlp = None
+        self._spacy_lock = _SPACY_INFERENCE_LOCK
         self._model_load_error: Optional[str] = None
         self._try_load_spacy_model()
 
@@ -185,20 +191,21 @@ class PiiInferenceEngine:
             return []
 
         try:
-            doc = self._spacy_nlp(text)
-            results: List[Dict[str, Any]] = []
-            for ent in doc.ents:
-                # Note: spaCy Span objects do not provide calibrated probabilities or
-                # confidence scores without a separate span scorer or threshold component.
-                # We use 1.0 as a non-probabilistic detection sentinel indicator.
-                score = getattr(ent, "confidence", 1.0)
-                results.append({
-                    "start": ent.start_char,
-                    "end": ent.end_char,
-                    "raw_label": ent.label_,
-                    "score": float(score),
-                    "source": "model",
-                })
+            with self._spacy_lock:
+                doc = self._spacy_nlp(text)
+                results: List[Dict[str, Any]] = []
+                for ent in doc.ents:
+                    # Note: spaCy Span objects do not provide calibrated probabilities or
+                    # confidence scores without a separate span scorer or threshold component.
+                    # We use 1.0 as a non-probabilistic detection sentinel indicator.
+                    score = getattr(ent, "confidence", 1.0)
+                    results.append({
+                        "start": ent.start_char,
+                        "end": ent.end_char,
+                        "raw_label": ent.label_,
+                        "score": float(score),
+                        "source": "model",
+                    })
             return results
         except Exception as e:
             logger.error("Error during spaCy model inference: %s", e)
