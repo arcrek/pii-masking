@@ -24,11 +24,11 @@ import httpx
 from fastapi.testclient import TestClient
 
 from app.contracts.ml_service import (
+    MAX_CHARS_PER_BLOCK,
+    MAX_DETECT_BLOCKS,
     DetectBlockInput,
     DetectResponse,
     HealthResponse,
-    MAX_CHARS_PER_BLOCK,
-    MAX_DETECT_BLOCKS,
     ReadyResponse,
 )
 from app.ml_service.client import (

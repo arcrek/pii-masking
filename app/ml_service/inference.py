@@ -10,16 +10,16 @@ Production hardening:
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
-import logging
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import Any, Dict, List, Optional
 
 from app.ml_service.hybrid import HybridArbiter, HybridThresholds
-from app.ml_service.rules.vn_rules import extract_vn_production_rules
 from app.ml_service.rules.en_rules import extract_en_production_rules
+from app.ml_service.rules.vn_rules import extract_vn_production_rules
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,7 @@ class PiiInferenceEngine:
         max_chunk_chars: int = 1500,
         chunk_overlap: int = 200,
         thresholds: Optional[HybridThresholds] = None,
+        checkpoints_dir: Optional[Path | str] = None,
     ) -> None:
         if chunk_overlap <= 0 or chunk_overlap >= max_chunk_chars:
             raise ValueError(
@@ -69,6 +70,14 @@ class PiiInferenceEngine:
         else:
             self.repo_root = Path(repo_root)
 
+        if checkpoints_dir is None:
+            self.checkpoints_dir = self.repo_root / "checkpoints"
+        else:
+            ckpt_root = Path(checkpoints_dir)
+            self.checkpoints_dir = (
+                ckpt_root if ckpt_root.is_absolute() else (self.repo_root / ckpt_root)
+            )
+
         self.model_version = model_version
         self.max_chunk_chars = max_chunk_chars
         self.chunk_overlap = chunk_overlap
@@ -79,7 +88,7 @@ class PiiInferenceEngine:
 
     def _try_load_spacy_model(self) -> None:
         """Attempt to load the Vietnamese spaCy model from checkpoints."""
-        ckpt_path = self.repo_root / "checkpoints" / "spacy_vn_19_ner"
+        ckpt_path = self.checkpoints_dir / "spacy_vn_19_ner"
         if not ckpt_path.is_dir():
             self._model_load_error = "Checkpoint directory 'spacy_vn_19_ner' not found."
             logger.warning(
@@ -90,13 +99,18 @@ class PiiInferenceEngine:
 
         try:
             import spacy
-
-            self._spacy_nlp = spacy.load(str(ckpt_path))
-            self._model_load_error = None
-            logger.info("Successfully loaded spacy_vn_19_ner model from %s", ckpt_path)
         except ImportError:
             self._model_load_error = "spaCy package is not installed."
             logger.info("spaCy package not installed; running in rule-based mode.")
+            return
+
+        try:
+            self._spacy_nlp = spacy.load(str(ckpt_path))
+            self._model_load_error = None
+            logger.info("Successfully loaded spacy_vn_19_ner model from %s", ckpt_path)
+        except ImportError as e:
+            self._model_load_error = f"Missing dependency for spacy_vn_19_ner: {type(e).__name__}"
+            logger.warning("Could not load spacy_vn_19_ner from %s: %s", ckpt_path, e)
         except Exception as e:
             self._model_load_error = f"Failed to load spacy_vn_19_ner: {type(e).__name__}"
             logger.warning("Could not load spacy_vn_19_ner from %s: %s", ckpt_path, e)

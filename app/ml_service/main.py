@@ -12,13 +12,12 @@ Provides an isolated internal HTTP serving layer with:
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 import hmac
-from pathlib import Path
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional
 import uuid
+from contextlib import asynccontextmanager
+from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -26,9 +25,9 @@ from fastapi.responses import JSONResponse
 
 from app.contracts.ml_service import (
     DetectBlockResult,
+    DetectedSpanDTO,
     DetectRequest,
     DetectResponse,
-    DetectedSpanDTO,
     HealthResponse,
     ReadyResponse,
 )
@@ -61,14 +60,9 @@ def _sanitize_reason(reason: Optional[str]) -> Optional[str]:
 
 def _default_engine_factory(cfg: SystemConfig) -> PiiInferenceEngine:
     """Instantiate PiiInferenceEngine using SystemConfig checkpoint settings."""
-    repo_root: Optional[Path] = None
-    if cfg.checkpoints_dir is not None:
-        ckpt_path = Path(cfg.checkpoints_dir)
-        if ckpt_path.is_absolute() and ckpt_path.name == "checkpoints":
-            repo_root = ckpt_path.parent
     return PiiInferenceEngine(
         model_version=cfg.default_ner_version,
-        repo_root=repo_root,
+        checkpoints_dir=cfg.checkpoints_dir,
     )
 
 

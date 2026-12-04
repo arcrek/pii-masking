@@ -6,11 +6,19 @@ __all__ = ["PiiInferenceEngine", "DetectedEntitySpan"]
 
 try:
     from app.ml_service.client import (
-        MlServiceAuthError,
-        MlServiceClient,
-        MlServiceError,
-        MlServiceUnavailableError,
-        MlServiceValidationError,
+        MlServiceAuthError as MlServiceAuthError,
+    )
+    from app.ml_service.client import (
+        MlServiceClient as MlServiceClient,
+    )
+    from app.ml_service.client import (
+        MlServiceError as MlServiceError,
+    )
+    from app.ml_service.client import (
+        MlServiceUnavailableError as MlServiceUnavailableError,
+    )
+    from app.ml_service.client import (
+        MlServiceValidationError as MlServiceValidationError,
     )
 
     __all__.extend(
