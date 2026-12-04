@@ -1,9 +1,14 @@
-version: '3.8'
-
 # ==============================================================================
 # Docker Compose for PII Detection & Secure PDF Redaction MVP
-# Services: API Server, Background Worker, Private Storage Isolation
+# Services: API Server, Background Worker, Isolated Internal ML Service
 # ==============================================================================
+
+networks:
+  frontend_net:
+    driver: bridge
+  backend_internal:
+    driver: bridge
+    internal: true
 
 services:
   api:
@@ -12,6 +17,9 @@ services:
       dockerfile: docker/Dockerfile
     container_name: pii-masking-api
     restart: unless-stopped
+    networks:
+      - frontend_net
+      - backend_internal
     ports:
       - "8000:8000"
     environment:
@@ -21,6 +29,8 @@ services:
       - STORAGE_ROOT=/app/storage/private
       - TEMP_STORAGE_DIR=/app/storage/temp
       - SAFE_LOGGING=true
+      - ML_SERVICE_URL=http://ml-service:8001
+      - ML_SERVICE_TOKEN=${ML_SERVICE_TOKEN:-}
     volumes:
       - ./checkpoints:/app/checkpoints:ro
       - ./storage:/app/storage
@@ -41,12 +51,16 @@ services:
       dockerfile: docker/Dockerfile
     container_name: pii-masking-worker
     restart: unless-stopped
+    networks:
+      - backend_internal
     environment:
       - APP_ENV=development
       - WORKER_CONCURRENCY=2
       - STORAGE_ROOT=/app/storage/private
       - TEMP_STORAGE_DIR=/app/storage/temp
       - SAFE_LOGGING=true
+      - ML_SERVICE_URL=http://ml-service:8001
+      - ML_SERVICE_TOKEN=${ML_SERVICE_TOKEN:-}
     volumes:
       - ./checkpoints:/app/checkpoints:ro
       - ./storage:/app/storage
@@ -56,3 +70,41 @@ services:
         limits:
           cpus: '2.0'
           memory: 4096M
+
+  ml-service:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: pii-masking-ml-service
+    restart: unless-stopped
+    networks:
+      - backend_internal
+    command: ["uvicorn", "app.ml_service.main:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
+    environment:
+      - APP_ENV=${APP_ENV:-development}
+      - ML_SERVICE_PORT=8001
+      - ML_SERVICE_TOKEN=${ML_SERVICE_TOKEN:-}
+      - ML_MAX_CONCURRENCY=2
+      - ALLOW_RULE_ONLY_FALLBACK=${ALLOW_RULE_ONLY_FALLBACK:-false}
+      - CHECKPOINTS_DIR=/app/checkpoints
+      - SAFE_LOGGING=true
+    volumes:
+      - ./checkpoints:/app/checkpoints:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/ready"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2048M
