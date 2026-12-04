@@ -74,20 +74,49 @@ class PiiInferenceEngine:
         self.chunk_overlap = chunk_overlap
         self.arbiter = HybridArbiter(thresholds=thresholds)
         self._spacy_nlp = None
+        self._model_load_error: Optional[str] = None
         self._try_load_spacy_model()
 
     def _try_load_spacy_model(self) -> None:
         """Attempt to load the Vietnamese spaCy model from checkpoints."""
         ckpt_path = self.repo_root / "checkpoints" / "spacy_vn_19_ner"
-        if ckpt_path.is_dir():
-            try:
-                import spacy
-                self._spacy_nlp = spacy.load(str(ckpt_path))
-                logger.info("Successfully loaded spacy_vn_19_ner model from %s", ckpt_path)
-            except ImportError:
-                logger.info("spaCy package not installed; running in rule-based mode.")
-            except Exception as e:
-                logger.warning("Could not load spacy_vn_19_ner from %s: %s", ckpt_path, e)
+        if not ckpt_path.is_dir():
+            self._model_load_error = "Checkpoint directory 'spacy_vn_19_ner' not found."
+            logger.warning(
+                "Checkpoint directory 'spacy_vn_19_ner' not found at %s; running in rule-based mode.",
+                ckpt_path,
+            )
+            return
+
+        try:
+            import spacy
+
+            self._spacy_nlp = spacy.load(str(ckpt_path))
+            self._model_load_error = None
+            logger.info("Successfully loaded spacy_vn_19_ner model from %s", ckpt_path)
+        except ImportError:
+            self._model_load_error = "spaCy package is not installed."
+            logger.info("spaCy package not installed; running in rule-based mode.")
+        except Exception as e:
+            self._model_load_error = f"Failed to load spacy_vn_19_ner: {type(e).__name__}"
+            logger.warning("Could not load spacy_vn_19_ner from %s: %s", ckpt_path, e)
+
+    @property
+    def is_spacy_loaded(self) -> bool:
+        """Return True if the Vietnamese spaCy NER checkpoint is loaded."""
+        return self._spacy_nlp is not None
+
+    @property
+    def loaded_models(self) -> List[str]:
+        """Return identifiers for currently loaded detection models and rule packs."""
+        if self.is_spacy_loaded:
+            return ["spacy_vn_19_ner", "vn_rules_19", "en_rules_25"]
+        return ["vn_rules_19", "en_rules_25"]
+
+    @property
+    def model_load_error(self) -> Optional[str]:
+        """Return the sanitized model load failure reason, or None if loaded."""
+        return self._model_load_error
 
     def detect_language(self, text: str) -> str:
         """Heuristic language detection: 'vi', 'en', or 'mixed'.
