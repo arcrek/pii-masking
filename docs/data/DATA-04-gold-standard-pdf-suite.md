@@ -11,7 +11,7 @@
 
 ## 1. Mục Tiêu và Tiêu Chuẩn Nghiệm Thu (Acceptance Criteria)
 
-Theo đặc tả hệ thống tại `plans/261101-1815-mvp-function-breakdown/function-breakdown.md` và `tuan3.md`:
+Theo đặc tả hệ thống tại `plans/261101-1815-mvp-function-breakdown/function-breakdown.md` và `docs/schedule/tuan3.md`:
 1. **Dữ liệu Held-out Độc lập**: Tuyệt đối không sử dụng văn bản từ tập huấn luyện (`vn_train.jsonl`); 100% tài liệu được trích xuất từ các nguồn held-out độc lập (`vn_independent_holdout.jsonl` và `business_holdout_60.jsonl`).
 2. **Bao phủ Đa dạng 4 Loại Tài liệu**:
    - **Native PDF**: Vector text sắc nét, font TrueType chuẩn, định dạng văn bản hành chính, hợp đồng và bảng biểu.

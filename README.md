@@ -36,17 +36,17 @@ Mọi người theo dõi chi tiết công việc, acceptance criteria và depend
 
 ## Lộ trình thực hiện 11 tuần (Weekly Schedules)
 
-Chi tiết phân chia công việc từng tuần cho 7 thành viên theo [`tuan1.md`](./tuan1.md) đến [`tuan11.md`](./tuan11.md):
+Chi tiết phân chia công việc từng tuần cho 7 thành viên theo [`tuan1.md`](./docs/schedule/tuan1.md) đến [`tuan11.md`](./docs/schedule/tuan11.md):
 
-* **[Tuần 1: Khởi động Dự án, Thiết lập Môi trường & Thống nhất Hợp đồng Nền tảng](./tuan1.md)**
-* **[Tuần 2: Hoàn thiện Hợp đồng Hệ thống, Ma trận Nghiệm thu & Chuẩn hóa Dữ liệu](./tuan2.md)**
-* **[Tuần 3: Quản lý Phiên & Phân quyền, Bóc tách Text Native, PDF Viewer & Dữ liệu Chuẩn](./tuan3.md)**
-* **[Tuần 4: Tiếp nhận PDF An toàn, OCR Chữ in, Luật Bổ trợ & Bộ Ca Đối kháng](./tuan4.md)**
-* **[Tuần 5: Huấn luyện NER trên Colab Pro, Hình học Tọa độ PDF & Storage An toàn](./tuan5.md)**
-* **[Tuần 6: Tích hợp Model Serving, Hợp nhất Pipeline OCR/Native & Redaction Engine](./tuan6.md)**
-* **[Tuần 7: Điều phối Pipeline, Tác vụ Bất đồng bộ & Tương tác Duyệt Vùng PII](./tuan7.md)**
-* **[Tuần 8: Làm sạch Dữ liệu Ẩn, Khóa Snapshot Duyệt & Triển khai Demo Server](./tuan8.md)**
-* **[Tuần 9: Verification Engine Độc Lập, Điều Phối Xuất An Toàn & E2E Flow](./tuan9.md)**
-* **[Tuần 10: Hardening Hệ Thống, Kiểm Thử An Toàn Độc Lập & Đánh Giá Toàn Diện](./tuan10.md)**
-* **[Tuần 11: Nghiệm Thu Phát Hành Toàn Diện, Runbook Vận Hành & Bàn Giao](./tuan11.md)**
+* **[Tuần 1: Khởi động Dự án, Thiết lập Môi trường & Thống nhất Hợp đồng Nền tảng](./docs/schedule/tuan1.md)**
+* **[Tuần 2: Hoàn thiện Hợp đồng Hệ thống, Ma trận Nghiệm thu & Chuẩn hóa Dữ liệu](./docs/schedule/tuan2.md)**
+* **[Tuần 3: Quản lý Phiên & Phân quyền, Bóc tách Text Native, PDF Viewer & Dữ liệu Chuẩn](./docs/schedule/tuan3.md)**
+* **[Tuần 4: Tiếp nhận PDF An toàn, OCR Chữ in, Luật Bổ trợ & Bộ Ca Đối kháng](./docs/schedule/tuan4.md)**
+* **[Tuần 5: Huấn luyện NER trên Colab Pro, Hình học Tọa độ PDF & Storage An toàn](./docs/schedule/tuan5.md)**
+* **[Tuần 6: Tích hợp Model Serving, Hợp nhất Pipeline OCR/Native & Redaction Engine](./docs/schedule/tuan6.md)**
+* **[Tuần 7: Điều phối Pipeline, Tác vụ Bất đồng bộ & Tương tác Duyệt Vùng PII](./docs/schedule/tuan7.md)**
+* **[Tuần 8: Làm sạch Dữ liệu Ẩn, Khóa Snapshot Duyệt & Triển khai Demo Server](./docs/schedule/tuan8.md)**
+* **[Tuần 9: Verification Engine Độc Lập, Điều Phối Xuất An Toàn & E2E Flow](./docs/schedule/tuan9.md)**
+* **[Tuần 10: Hardening Hệ Thống, Kiểm Thử An Toàn Độc Lập & Đánh Giá Toàn Diện](./docs/schedule/tuan10.md)**
+* **[Tuần 11: Nghiệm Thu Phát Hành Toàn Diện, Runbook Vận Hành & Bàn Giao](./docs/schedule/tuan11.md)**
 
