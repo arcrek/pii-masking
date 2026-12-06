@@ -32,6 +32,9 @@ dependencies = [
     "argon2-cffi>=23.1.0,<25.0.0",
     "bcrypt>=4.0.0,<6.0.0",
     "PyJWT>=2.9.0,<3.0.0",
+    "sqlalchemy>=2.0.0,<3.0.0",
+    "psycopg[binary]>=3.2.0,<4.0.0",
+    "alembic>=1.13.0,<2.0.0",
     "pyvi>=0.1.1,<1.0.0",
     "huggingface-hub>=0.25.0,<3.0.0",
 ]
@@ -71,3 +74,6 @@ extend-exclude = ["evaluation"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]
 ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-third-party = ["alembic"]

@@ -53,6 +53,9 @@ class SystemConfig:
     access_token_expire_minutes: int = 60
     allow_insecure_dev_jwt: bool = False
 
+    # Database (PostgreSQL 16)
+    database_url: str = ""
+
     # Storage Paths & Resource Isolation
     storage_root: Path = field(default_factory=lambda: Path("./storage/private"))
     temp_storage_dir: Path = field(default_factory=lambda: Path("./storage/temp"))
@@ -130,6 +133,7 @@ class SystemConfig:
             jwt_algorithm=source.get("JWT_ALGORITHM", "HS256"),
             access_token_expire_minutes=int(raw_token_expire),
             allow_insecure_dev_jwt=raw_allow_insecure_dev_jwt,
+            database_url=source.get("DATABASE_URL", ""),
             storage_root=Path(storage_root_str),
             temp_storage_dir=Path(temp_storage_str),
             checkpoints_dir=Path(checkpoints_str),
