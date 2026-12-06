@@ -31,15 +31,13 @@ import json
 import os
 import platform
 import time
-from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 import psutil
 import spacy
-import torch
 
-from evaluation.metrics import f1_score, safe_div, score_predictions, span_iou
+from evaluation.metrics import safe_div, score_predictions, span_iou
 from evaluation.prepare_vn_data import OPENPII_19_LABELS
 from evaluation.vn_rules import (
     OPF_8_COMPATIBLE_FAMILIES,
@@ -412,6 +410,7 @@ def measure_local_cpu_latency(
     opf_ckpt = repo_root / "checkpoints" / "opf_vn_19"
     if opf_ckpt.exists() and (opf_ckpt / "model.safetensors").exists():
         from opf import OPF
+
         from evaluation.run_benchmark import apply_grouped_moe_cpu_optimization
 
         process = psutil.Process(os.getpid())

@@ -21,7 +21,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-
 REQUIRED_LABELS = {
     "PERSON",
     "EMAIL_ADDRESS",
@@ -46,7 +45,6 @@ def build_tagged_document(
         template: String containing `{KEY}` placeholders in sequential order.
         fields: List of `(placeholder_key, value_text, label)` tuples.
     """
-    text = template
     spans: list[dict[str, Any]] = []
 
     # Replace placeholders sequentially and track exact character offsets

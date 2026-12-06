@@ -97,7 +97,7 @@ def main() -> None:
                 [
                     "import json",
                     "from pathlib import Path",
-                    "from evaluation.generate_business_holdout import generate_documents",
+                    "",
                     "from evaluation.run_benchmark import main as run_full_benchmark",
                     "",
                     "print('Ready to run benchmark.')",

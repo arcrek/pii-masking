@@ -5,8 +5,8 @@ deterministic rules (`evaluation/vn_rules.py`), data manifest integrity, and Pre
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 from evaluation.prepare_vn_data import OPENPII_19_LABELS
 from evaluation.vn_rules import (

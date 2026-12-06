@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-
 CANDIDATE_NAMES = {
     "opf_baseline": "OpenAI Privacy Filter (Unchanged)",
     "presidio_spacy_baseline": "Presidio + spaCy en_core_web_lg (Unchanged)",
@@ -38,7 +37,6 @@ def build_markdown_report(data: dict[str, Any]) -> str:
     grav_dev_eval = data["evaluation"]["gravitee_dev_120"]
     manifest = data["gravitee_manifest"]
     slices_bus = data["slices"]["business_holdout_by_doc_type"]
-    slices_grav = data["slices"]["gravitee_test_by_source"]
 
     lines: list[str] = [
         "# ML-07: PII Detection Model Evaluation & Fine-Tuning Decision Report",
@@ -111,15 +109,15 @@ def build_markdown_report(data: dict[str, Any]) -> str:
         ch = m["character_metrics"]
         ex_pass = sum(
             1
-            for l in REQUIRED_6
-            if m["exact"]["per_label"][l]["precision"] >= 0.90
-            and m["exact"]["per_label"][l]["recall"] >= 0.95
+            for lbl in REQUIRED_6
+            if m["exact"]["per_label"][lbl]["precision"] >= 0.90
+            and m["exact"]["per_label"][lbl]["recall"] >= 0.95
         )
         ov_pass = sum(
             1
-            for l in REQUIRED_6
-            if m["overlap"]["per_label"][l]["precision"] >= 0.90
-            and m["overlap"]["per_label"][l]["recall"] >= 0.95
+            for lbl in REQUIRED_6
+            if m["overlap"]["per_label"][lbl]["precision"] >= 0.90
+            and m["overlap"]["per_label"][lbl]["recall"] >= 0.95
         )
         lines.append(
             f"| **{label}** | {pct(ex['precision'])} | {pct(ex['recall'])} | **{pct(ex['f1'])}** | {pct(nm['f1'])} | "
@@ -333,15 +331,15 @@ def build_html_report(data: dict[str, Any]) -> str:
         ch = m["character_metrics"]
         ex_pass = sum(
             1
-            for l in REQUIRED_6
-            if m["exact"]["per_label"][l]["precision"] >= 0.90
-            and m["exact"]["per_label"][l]["recall"] >= 0.95
+            for lbl in REQUIRED_6
+            if m["exact"]["per_label"][lbl]["precision"] >= 0.90
+            and m["exact"]["per_label"][lbl]["recall"] >= 0.95
         )
         ov_pass = sum(
             1
-            for l in REQUIRED_6
-            if m["overlap"]["per_label"][l]["precision"] >= 0.90
-            and m["overlap"]["per_label"][l]["recall"] >= 0.95
+            for lbl in REQUIRED_6
+            if m["overlap"]["per_label"][lbl]["precision"] >= 0.90
+            and m["overlap"]["per_label"][lbl]["recall"] >= 0.95
         )
         highlight = ' class="row-best"' if cand == "opf_targeted_rules" else ""
         bus_rows_html.append(
