@@ -1,7 +1,7 @@
 ---
 phase: 3
 title: "Phase 3: Page-Level 3-Way Extraction, Bilingual OCR & Singleton ML-Service"
-status: todo
+status: in-progress
 priority: P1
 effort: "2w"
 dependencies: [1, 2]
