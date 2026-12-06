@@ -1,7 +1,7 @@
 ---
 phase: 2
 title: "Phase 2: Infrastructure, Auth/RBAC & PostgreSQL Job Queue"
-status: todo
+status: in-progress
 priority: P1
 effort: "1.5w"
 dependencies: [1]

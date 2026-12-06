@@ -1,7 +1,7 @@
 ---
 phase: 4
 title: "Phase 4: Reviewer Web UI & Immutable Revision Locking"
-status: todo
+status: in-progress
 priority: P1
 effort: "2w"
 dependencies: [2, 3]
