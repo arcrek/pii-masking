@@ -23,12 +23,33 @@ MANAGED_GLOBAL_LOGGERS: tuple[str, ...] = (
 )
 
 # Regex patterns for sensitive credentials and tokens
+_SECRET_KEY_NAMES = (
+    r"password|passwd|pwd|secret_key|secret|api_key|apikey|access_token|"
+    r"refresh_token|auth_token|private_key|jwt_secret_key|ml_service_token|token"
+)
+
 SECRET_PATTERNS = [
-    # Bearer tokens and Authorization headers
+    # Bearer tokens and full Authorization headers (HTTP line and JSON/dict forms)
     (re.compile(r"(Bearer\s+)[A-Za-z0-9_\-\.]{10,}", re.IGNORECASE), r"\1[REDACTED_TOKEN]"),
-    (re.compile(r"(Authorization:\s*)[^\s]+", re.IGNORECASE), r"\1[REDACTED_AUTH]"),
-    # Cookie and Set-Cookie headers
+    (re.compile(r"(Authorization:\s*)[^\r\n]+", re.IGNORECASE), r"\1[REDACTED_AUTH]"),
+    (
+        re.compile(r"(['\"]authorization['\"]\s*:\s*\")[^\"]+(\")", re.IGNORECASE),
+        r"\1[REDACTED_AUTH]\2",
+    ),
+    (
+        re.compile(r"(['\"]authorization['\"]\s*:\s*')[^']+(')", re.IGNORECASE),
+        r"\1[REDACTED_AUTH]\2",
+    ),
+    # Cookie and Set-Cookie headers (HTTP line and JSON/dict forms)
     (re.compile(r"((?:Set-)?Cookie:\s*)[^\r\n]+", re.IGNORECASE), r"\1[REDACTED_COOKIE]"),
+    (
+        re.compile(r"(['\"](?:set-)?cookie['\"]\s*:\s*\")[^\"]+(\")", re.IGNORECASE),
+        r"\1[REDACTED_COOKIE]\2",
+    ),
+    (
+        re.compile(r"(['\"](?:set-)?cookie['\"]\s*:\s*')[^']+(')", re.IGNORECASE),
+        r"\1[REDACTED_COOKIE]\2",
+    ),
     # Database connection URLs with credentials (including empty-username Redis URLs)
     (
         re.compile(
@@ -48,13 +69,21 @@ SECRET_PATTERNS = [
     # Hugging Face tokens
     (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "[REDACTED_HF_TOKEN]"),
     # JWT tokens
-    (re.compile(r"eyJ[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+\.?[A-Za-z0-9-_.+/=]*"), "[REDACTED_JWT]"),
+    (re.compile(r"eyJ[A-Za-z0-9_\-=]+\.[A-Za-z0-9_\-=]+\.?[A-Za-z0-9_\-.+/=]*"), "[REDACTED_JWT]"),
     # Private Key markers
     (re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[^-]+-----END [A-Z ]+ PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
-    # Quoted API keys, secrets, tokens, and passwords (kept before unquoted pattern)
+    # Double-quoted API keys, secrets, tokens, and passwords (preserves embedded single quotes)
     (
         re.compile(
-            r"((?:password|passwd|pwd|secret|api_key|apikey|access_token|refresh_token|private_key|jwt_secret_key|ml_service_token|token)['\"]?\s*[:=]\s*['\"])[^'\"]+(['\"])",
+            rf"((?:{_SECRET_KEY_NAMES})['\"]?\s*[:=]\s*\")[^\"]+(\")",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_SECRET]\2",
+    ),
+    # Single-quoted API keys, secrets, tokens, and passwords (preserves embedded double quotes)
+    (
+        re.compile(
+            rf"((?:{_SECRET_KEY_NAMES})['\"]?\s*[:=]\s*')[^']+(')",
             re.IGNORECASE,
         ),
         r"\1[REDACTED_SECRET]\2",
@@ -62,7 +91,7 @@ SECRET_PATTERNS = [
     # Unquoted API keys, secrets, tokens, and passwords
     (
         re.compile(
-            r"((?:password|passwd|pwd|secret|api_key|apikey|access_token|refresh_token|private_key|jwt_secret_key|ml_service_token|token)\s*[:=]\s*)(?!\[REDACTED_[A-Z_]+\])[^\s,;'\"&]+",
+            rf"((?:{_SECRET_KEY_NAMES})\s*[:=]\s*)(?!\[REDACTED_[A-Z_]+\])[^\s,;'\"&]+",
             re.IGNORECASE,
         ),
         r"\1[REDACTED_SECRET]",

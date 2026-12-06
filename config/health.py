@@ -59,5 +59,5 @@ def run_health_server(host: str = "0.0.0.0", port: int = 8000) -> None:
 
 
 if __name__ == "__main__":
-    port_str = os.environ.get("APP_PORT", "8000")
-    run_health_server(port=int(port_str))
+    cfg = get_config()
+    run_health_server(host=cfg.app_host, port=cfg.app_port)

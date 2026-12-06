@@ -23,6 +23,7 @@ from config.logger import (
     MANAGED_GLOBAL_LOGGERS,
     SafeFormatter,
     configure_global_logging,
+    scrub_log_text,
 )
 from config.model_registry import get_model_registry
 from config.system_config import SystemConfig, _parse_dotenv
@@ -161,6 +162,31 @@ class TestSystemConfig(unittest.TestCase):
             ml_prod_cfg.validate_startup_security(require_jwt=False, require_ml_token=True)
         self.assertIn("ML_SERVICE_TOKEN", str(ctx.exception))
         self.assertNotIn("short-tok", str(ctx.exception))
+
+        # Case-insensitive APP_ENV check (e.g., PRODUCTION / STAGING) must still reject short token
+        for env_name in ("PRODUCTION", " Staging "):
+            upper_cfg = SystemConfig.from_env({"APP_ENV": env_name, "ML_SERVICE_TOKEN": "short"})
+            self.assertIsNotNone(upper_cfg.validate_ml_service_token())
+            with self.assertRaises(RuntimeError):
+                upper_cfg.validate_startup_security(require_jwt=False, require_ml_token=True)
+
+    def test_empty_jwt_secret_rejected_and_compose_dev_fallback(self) -> None:
+        # Empty JWT_SECRET_KEY in env falls back to default dev placeholder (not empty string)
+        compose_dev = SystemConfig.from_env(
+            {"APP_ENV": "development", "JWT_SECRET_KEY": "", "ALLOW_INSECURE_DEV_JWT": "true"}
+        )
+        self.assertTrue(len(compose_dev.jwt_secret_key) >= 32)
+        compose_dev.validate_startup_security(require_jwt=True)
+
+        # Explicitly empty/whitespace jwt_secret_key must ALWAYS fail closed, even with dev opt-in
+        for bad_secret in ("", "   "):
+            bad_cfg = SystemConfig(
+                app_env="development",
+                jwt_secret_key=bad_secret,
+                allow_insecure_dev_jwt=True,
+            )
+            with self.assertRaises(RuntimeError):
+                bad_cfg.validate_startup_security(require_jwt=True)
 
     def test_run_health_server_fails_closed_before_binding_socket(self) -> None:
         insecure_dev_cfg = SystemConfig(app_env="development", allow_insecure_dev_jwt=False)
@@ -418,6 +444,38 @@ class TestGlobalSafeLogging(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("password=[REDACTED_SECRET]", lines[0])
         self.assertNotIn("dup_check_pw", lines[0])
+
+    def test_authorization_dict_cookies_secret_key_and_embedded_quotes_scrubbed(self) -> None:
+        # Full Authorization header values across Basic / short Bearer / ApiKey
+        for hdr, leaked in (
+            ("Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA=="),
+            ("Authorization: Bearer short123", "short123"),
+            ("Authorization: ApiKey dummy_key_val_999", "dummy_key_val_999"),
+        ):
+            sanitized = scrub_log_text(hdr, scrub_pii=True)
+            self.assertIn("[REDACTED_AUTH]", sanitized)
+            self.assertNotIn(leaked, sanitized)
+
+        # Dict / JSON Cookie, Set-Cookie, and Authorization headers (httpx/uvicorn style)
+        for payload, leaked, marker in (
+            ('headers={"Cookie": "sid=cookie_val_123"}', "cookie_val_123", "[REDACTED_COOKIE]"),
+            ('headers={"Set-Cookie": "sid=set_val_456; HttpOnly"}', "set_val_456", "[REDACTED_COOKIE]"),
+            ("headers={'Authorization': 'Basic dXNlcjpwdw=='}", "dXNlcjpwdw==", "[REDACTED_AUTH]"),
+        ):
+            sanitized = scrub_log_text(payload, scrub_pii=True)
+            self.assertIn(marker, sanitized)
+            self.assertNotIn(leaked, sanitized)
+
+        # SECRET_KEY (quoted and unquoted) and embedded opposite quotes in password
+        for payload, leaked in (
+            ("SECRET_KEY=unquoted_dummy_val_123", "unquoted_dummy_val_123"),
+            ('secret_key="quoted_dummy_val_456"', "quoted_dummy_val_456"),
+            ("password=\"my'quote_dummy_val\"", "quote_dummy_val"),
+            ("password='my\"quote_dummy_val'", "quote_dummy_val"),
+        ):
+            sanitized = scrub_log_text(payload, scrub_pii=True)
+            self.assertIn("[REDACTED_SECRET]", sanitized)
+            self.assertNotIn(leaked, sanitized)
 
 
 class TestSecretScanner(unittest.TestCase):

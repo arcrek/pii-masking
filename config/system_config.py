@@ -123,8 +123,9 @@ class SystemConfig:
             system_version=source.get("SYSTEM_VERSION", SYSTEM_VERSION),
             api_version=source.get("API_VERSION", API_VERSION),
             pipeline_version=source.get("PIPELINE_VERSION", PIPELINE_VERSION),
-            jwt_secret_key=source.get(
-                "JWT_SECRET_KEY", "change-this-insecure-secret-key-for-local-dev-only-32bytes"
+            jwt_secret_key=(
+                source.get("JWT_SECRET_KEY")
+                or "change-this-insecure-secret-key-for-local-dev-only-32bytes"
             ),
             jwt_algorithm=source.get("JWT_ALGORITHM", "HS256"),
             access_token_expire_minutes=int(raw_token_expire),
@@ -153,11 +154,12 @@ class SystemConfig:
         env_normalized = self.app_env.strip().lower()
         is_prod_like = env_normalized in ("production", "staging")
         secret = self.jwt_secret_key
+        if not secret or not secret.strip():
+            return "JWT_SECRET_KEY must be configured and non-empty."
         lowered = secret.lower()
         has_whitespace = any(ch.isspace() for ch in secret)
         is_weak = (
-            not secret
-            or len(secret) < 32
+            len(secret) < 32
             or has_whitespace
             or "change-this" in lowered
             or "placeholder" in lowered
@@ -222,11 +224,12 @@ class SystemConfig:
             return "ML_SERVICE_TOKEN must be configured and non-empty."
         if any(ch.isspace() for ch in token):
             return "ML_SERVICE_TOKEN must not contain whitespace or control characters."
-        if self.app_env in ("production", "staging"):
+        env_normalized = self.app_env.strip().lower()
+        if env_normalized in ("production", "staging"):
             lowered = token.lower()
             if len(token) < 32 or "change-this" in lowered or "placeholder" in lowered:
                 return (
-                    f"{self.app_env.capitalize()} requires a robust, non-default "
+                    f"{env_normalized.capitalize()} requires a robust, non-default "
                     "ML_SERVICE_TOKEN of at least 32 characters."
                 )
         return None
