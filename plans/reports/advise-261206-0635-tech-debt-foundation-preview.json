@@ -1,0 +1,197 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Proposed Outcome (Not Yet Implemented): 48h Technical Debt & Foundation Upgrade",
+    "subtitle": "Hypothetical end state — Sequential ownership-aligned PRs (Infra/Docker/CI/Logger -> Postgres/Alembic/CORE-03 -> Repo Hygiene) unlocking the 7-person Parallel Sprint & Vertical Slice",
+    "visual_preset": "signal-flow",
+    "theme": "dark",
+    "animation": "trace",
+    "views": [
+      {
+        "id": "ch1-pr1-infra",
+        "title": "1. PR1: Multi-Target Docker, Deps, CI Gate & Global Safe Logger",
+        "narrative": "Splits torch out of base requirements.txt into optional opf/eval, syncs pyproject.toml, upgrades docker/Dockerfile into 3 targets (api+Node SPA, worker+poppler/qpdf/tesseract, ml-service lightweight CPU), fixes API_PORT->APP_PORT, hardens .dockerignore, enables GitHub Actions CI (pytest, ruff, secrets, compose, FE build + Playwright E2E), and attaches SafeFormatter globally with fail-closed validate_security().",
+        "focus_nodes": ["ci-gate", "deps-sync", "docker-multi", "safe-logger"]
+      },
+      {
+        "id": "ch2-pr2-db-contracts",
+        "title": "2. PR2: PostgreSQL 16, Alembic & CORE-03 Pydantic v2",
+        "narrative": "Adds postgres:16 on backend_internal (internal: true), introduces SQLAlchemy 2.x + Alembic initial migration matching SQL_SCHEMA_DDL (including partial unique indexes uq_one_draft_per_doc and uq_jobs_active_idempotency), and upgrades app/contracts/api.py to strict Pydantic v2 with a backwards-compatible .to_dict() shim.",
+        "focus_nodes": ["postgres-db", "core03-contracts", "ml-service-existing"]
+      },
+      {
+        "id": "ch3-pr3-hygiene",
+        "title": "3. PR3 (or Hygiene Commit): Schedule Docs, Typing & Branch Cleanup",
+        "narrative": "Moves root tuan1..11.md into docs/schedule/ with updated README links, widens detect() return annotation in app/ml_service/main.py for mypy, and deletes only remote branches already merged into main while preserving unmerged work (studio-viewer-review-upgrade, PR #27).",
+        "focus_nodes": ["repo-hygiene", "ci-gate"]
+      },
+      {
+        "id": "ch4-out-of-scope",
+        "title": "4. Explicitly Out of Scope (Deferred to Sprint Feature PRs)",
+        "narrative": "Keeps 48h scope safe from teammate collisions: DB-backed SessionManager/LoginRateLimiter & CSRF stay with SE2 (BE-01/02); API routes, Worker jobs, OCR/RED/VER, live Frontend API wiring, EN Presidio/opf_vn_19 weights, and evaluation/ legacy rules remain untouched.",
+        "focus_nodes": ["deferred-be-auth", "deferred-pipeline"]
+      }
+    ]
+  },
+  "boundaries": [
+    {
+      "id": "bnd-pr1-infra",
+      "label": "PR1: Infra, Multi-Target Docker, Deps, CI & Safe Logging (Hours 0-24)",
+      "role": "trust-boundary",
+      "components": ["ci-gate", "deps-sync", "docker-multi", "safe-logger"]
+    },
+    {
+      "id": "bnd-pr2-data-contracts",
+      "label": "PR2: PostgreSQL 16, Alembic & CORE-03 Contracts (Hours 24-40)",
+      "role": "private-network",
+      "components": ["postgres-db", "core03-contracts", "ml-service-existing"]
+    },
+    {
+      "id": "bnd-pr3-hygiene",
+      "label": "PR3: Repo Hygiene & Typing Cleanup (Hours 40-48)",
+      "role": "vpc",
+      "components": ["repo-hygiene"]
+    },
+    {
+      "id": "bnd-out-of-scope",
+      "label": "OUT OF SCOPE (Deferred to Sprint Feature Tracks)",
+      "role": "external-zone",
+      "components": ["deferred-be-auth", "deferred-pipeline"]
+    }
+  ],
+  "components": [
+    {
+      "id": "deps-sync",
+      "label": "Synced Deps & .dockerignore",
+      "role": "backend",
+      "layer": 0,
+      "description": "torch moved to requirements-opf.txt / [opf] extra; pyproject.toml aligned with requirements.txt; .dockerignore excludes plans/, docs/, evaluation/, tests/."
+    },
+    {
+      "id": "docker-multi",
+      "label": "Multi-Target Docker & Compose",
+      "role": "backend",
+      "layer": 1,
+      "description": "Targets: api (+Node SPA dist), worker (poppler-utils/qpdf/tesseract, no HTTP :8000 healthcheck), ml-service (lightweight CPU). Fixes API_PORT -> APP_PORT."
+    },
+    {
+      "id": "safe-logger",
+      "label": "Global SafeFormatter & Startup Guard",
+      "role": "auth",
+      "layer": 1,
+      "description": "Scrubs root/uvicorn/sqlalchemy/httpx, unquoted secrets, DATABASE_URL, Cookie, US PII; enforces validate_security() on startup [Assumption: explicit dev opt-in or .env key]."
+    },
+    {
+      "id": "ci-gate",
+      "label": "GitHub Actions CI (.github/workflows/ci.yml)",
+      "role": "gateway",
+      "layer": 2,
+      "description": "Mandatory PR gates: pytest, ruff check, check_secrets.py, docker compose config, frontend npm run build + Playwright E2E."
+    },
+    {
+      "id": "postgres-db",
+      "label": "PostgreSQL 16 + Alembic Skeleton",
+      "role": "database",
+      "layer": 2,
+      "description": "internal: true network; SQLAlchemy 2.x + psycopg3 [Assumption]; initial migration with uq_one_draft_per_doc & uq_jobs_active_idempotency."
+    },
+    {
+      "id": "core03-contracts",
+      "label": "CORE-03 Pydantic v2 Contracts",
+      "role": "backend",
+      "layer": 2,
+      "description": "app/contracts/api.py migrated to Pydantic v2 BaseModel with .to_dict() compatibility shim keeping test_phase01_contracts.py green."
+    },
+    {
+      "id": "ml-service-existing",
+      "label": "Existing ML-Service (Unchanged Seam)",
+      "role": "backend",
+      "layer": 3,
+      "description": "app/ml_service/main.py & client.py preserved; only detect() return type annotation widened for mypy."
+    },
+    {
+      "id": "repo-hygiene",
+      "label": "Repo Hygiene & Branch Pruning",
+      "role": "worker",
+      "layer": 3,
+      "description": "Move tuan1..11.md -> docs/schedule/ + update README links; delete only remote branches already merged to main (keep studio-viewer-review-upgrade & PR #27)."
+    },
+    {
+      "id": "deferred-be-auth",
+      "label": "Deferred: DB Auth/Session & CSRF (SE2)",
+      "role": "external",
+      "layer": 4,
+      "description": "Moving SessionManager & LoginRateLimiter from RAM to Postgres + CSRF + /api/v1/* endpoints stays in SE2 BE-01..08 PRs."
+    },
+    {
+      "id": "deferred-pipeline",
+      "label": "Deferred: Worker/OCR/RED/VER/FE/EN-ML",
+      "role": "external",
+      "layer": 4,
+      "description": "Worker analyze/export jobs, OCR/RED/VER engines, live Frontend API wiring, EN Presidio/opf_vn_19 weights, and evaluation/ rules stay untouched."
+    }
+  ],
+  "connections": [
+    {
+      "from": "deps-sync",
+      "to": "docker-multi",
+      "kind": "sync",
+      "label": "Lightweight CPU wheels"
+    },
+    {
+      "from": "deps-sync",
+      "to": "ci-gate",
+      "kind": "sync",
+      "label": "Fast CI install (no 2.5GB torch)"
+    },
+    {
+      "from": "docker-multi",
+      "to": "ci-gate",
+      "kind": "sync",
+      "label": "compose config + target check"
+    },
+    {
+      "from": "safe-logger",
+      "to": "docker-multi",
+      "kind": "sync",
+      "label": "Global scrub + startup gate"
+    },
+    {
+      "from": "docker-multi",
+      "to": "postgres-db",
+      "kind": "sync",
+      "label": "PR2 wires postgres on backend_internal"
+    },
+    {
+      "from": "postgres-db",
+      "to": "core03-contracts",
+      "kind": "sync",
+      "label": "Schema <-> Pydantic v2 parity"
+    },
+    {
+      "from": "core03-contracts",
+      "to": "ml-service-existing",
+      "kind": "sync",
+      "label": "Consistent Pydantic v2 style"
+    },
+    {
+      "from": "repo-hygiene",
+      "to": "ci-gate",
+      "kind": "sync",
+      "label": "Verified clean links + mypy"
+    },
+    {
+      "from": "postgres-db",
+      "to": "deferred-be-auth",
+      "kind": "fallback",
+      "label": "SE2 builds BE-01/02 on top"
+    },
+    {
+      "from": "core03-contracts",
+      "to": "deferred-pipeline",
+      "kind": "fallback",
+      "label": "7-person sprint builds on locked baseline"
+    }
+  ]
+}
