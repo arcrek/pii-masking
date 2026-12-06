@@ -114,10 +114,17 @@ export default function Dlp({ revision, activeDocId, isMockMode, pass, setPass, 
             )}
           </div>
 
-          <div id="dlpVerdictBanner" className={effectivePass ? 'verdict pass' : 'verdict fail'}>
-            {effectivePass
-              ? 'Đã kiểm tra an toàn: 0 ký tự rò rỉ trên cả Vector Stream, XMP Metadata và Re-OCR 300 DPI.'
-              : 'Chặn xuất tệp: Phát hiện rò rỉ SĐT tại Trang 1 khi quét Re-OCR 300 DPI.'}
+          <div
+            id="dlpVerdictBanner"
+            className={!isLocked ? 'verdict' : effectivePass ? 'verdict pass' : 'verdict fail'}
+          >
+            {!isLocked
+              ? 'Chưa có kết quả kiểm định DLP hiệu lực cho hồ sơ hiện tại — hãy khóa duyệt tại Studio để chạy đối soát.'
+              : effectivePass
+                ? 'Đã kiểm tra an toàn: 0 ký tự rò rỉ trên cả Vector Stream, XMP Metadata và Re-OCR 300 DPI.'
+                : isMockMode
+                  ? 'Chặn xuất tệp: Phát hiện rò rỉ SĐT tại Trang 1 khi quét Re-OCR 300 DPI.'
+                  : 'Chặn xuất tệp: Phiên bản chưa vượt qua kiểm định an toàn DLP từ máy chủ.'}
           </div>
 
           <div className="table-wrap">
@@ -134,22 +141,34 @@ export default function Dlp({ revision, activeDocId, isMockMode, pass, setPass, 
                   <td>1. Cắt bỏ luồng ký tự Vector PDF</td>
                   <td className="mono">SE4 · PyMuPDF Redactor</td>
                   <td className="num">
-                    <span className="badge badge--success">Đạt</span>
+                    <span className={isLocked ? 'badge badge--success' : 'badge badge--neutral'}>
+                      {isLocked ? 'Đạt' : 'Chờ khóa'}
+                    </span>
                   </td>
                 </tr>
                 <tr>
                   <td>2. Dọn sạch Metadata, XMP &amp; Annotations</td>
                   <td className="mono">SE4 · Sanitizer</td>
                   <td className="num">
-                    <span className="badge badge--success">Đạt</span>
+                    <span className={isLocked ? 'badge badge--success' : 'badge badge--neutral'}>
+                      {isLocked ? 'Đạt' : 'Chờ khóa'}
+                    </span>
                   </td>
                 </tr>
                 <tr>
                   <td>3. Quét đối kháng Re-OCR 300 DPI sau xuất</td>
                   <td className="mono">CS2 · DLP Verifier</td>
                   <td id="dlpRow3Badge" className="num">
-                    <span className={effectivePass ? 'badge badge--success' : 'badge badge--danger'}>
-                      {effectivePass ? 'Đạt' : 'Chặn'}
+                    <span
+                      className={
+                        !isLocked
+                          ? 'badge badge--neutral'
+                          : effectivePass
+                            ? 'badge badge--success'
+                            : 'badge badge--danger'
+                      }
+                    >
+                      {!isLocked ? 'Chờ khóa' : effectivePass ? 'Đạt' : 'Chặn'}
                     </span>
                   </td>
                 </tr>

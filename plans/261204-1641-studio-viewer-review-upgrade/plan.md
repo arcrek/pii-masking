@@ -139,3 +139,11 @@ Kế hoạch này hiện thực hóa phạm vi đã thống nhất để nâng c
 - Decision deltas checked: 13
 - Reconciled stale references: 0 (top-level prose, Phase 1, and Phase 2 reconciled cleanly after all 13 fixes)
 - Unresolved contradictions: 0
+
+## Điều chỉnh sau triển khai (Amendments — 2026-12-06)
+
+Các thay đổi được người dùng phê duyệt bổ sung sau khi nghiệm thu Đợt 2:
+1. **Tự động ghi nhận mở xem từng trang thay cho checkbox thủ công:** Bỏ `#pageReviewedCheckbox` theo yêu cầu người dùng (Chọn phương án 2 trong 3 phương án), thay bằng tự động ghi nhận `reviewedPages[pageNumber] = true` ngay khi mở/lật sang trang không bị `FAILED`; vẫn chặn **Khóa duyệt** nếu còn trang chưa mở xem (như Trang 2 chữ viết tay hoặc Trang 3 trống), còn vùng `Chờ duyệt`, hoặc còn trang `FAILED`.
+2. **Phím tắt bàn phím Studio & Undo/Redo (`studioShortcuts.js`):** Bổ sung bộ phím tắt chuẩn theo `event.code` (an toàn với bộ gõ Unikey/EVKey), nút hoàn tác/làm lại trên thanh công cụ (`#undoBtn`, `#redoBtn`), tổ hợp `Ctrl+Z` / `Ctrl+Y` theo từng hồ sơ (tối đa 30 bước, xóa & chặn khi đã `LOCKED`), nhãn `<kbd>` chỉ hiển thị trên desktop, và hộp thoại tra cứu `?` (`#shortcutHelpDialog`).
+3. **Phạm vi tệp trong PR #33:** Ngoài `frontend/`, PR đính kèm thêm các tệp tài liệu kế hoạch và nhật ký triển khai dưới `plans/` phục vụ truy vết thiết kế và kiểm định.
+4. **Sửa lỗi theo review PR #33:** Chuẩn hóa map trạng thái 2 chiều `PROPOSED`/`ACCEPTED`/`REJECTED`/`MANUAL` khớp `app/contracts/api.py`, chặn vòng lặp `markPageViewed` khi API lỗi, an toàn khởi tạo `http` mode khi không có `DEFAULT_DOC_ID`, chống click no-op làm `SUPERSEDED`, chống race condition khi đổi hồ sơ, làm chặt `isAllowedPreviewUrl` chống backslash/control chars, chuẩn hóa `locked_revision`, và trạng thái DLP trung lập khi chưa khóa.

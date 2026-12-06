@@ -7,7 +7,12 @@ import {
   isShortcutBlockedByTarget,
 } from './studioShortcuts'
 
-let manualSequence = 0
+function createManualRegionId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `manual-${crypto.randomUUID()}`
+  }
+  return `manual-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
 
 export default function Studio({
   doc,
@@ -22,10 +27,13 @@ export default function Studio({
   setStamp,
   onMarkPageViewed,
   onRetryFailedPage,
+  canUndo,
+  canRedo,
   onUndo,
   onRedo,
   adapterError,
   onReloadLatest,
+  reloadToken = 0,
   isMockMode,
   lock,
   notify,
@@ -40,14 +48,18 @@ export default function Studio({
   const scrollRef = useRef(null)
   const shortcutDialogRef = useRef(null)
   const shortcutHandlerRef = useRef(null)
+  const onMarkPageViewedRef = useRef(onMarkPageViewed)
+  onMarkPageViewedRef.current = onMarkPageViewed
+  const attemptedViewKeyRef = useRef(null)
   const rows = useRef({})
   const hideButton = useRef(null)
   const keepButton = useRef(null)
 
-  const pageCount = doc.pages.length
-  const safePageNumber = Math.max(1, Math.min(pageCount, currentPage))
-  const page = doc.pages[safePageNumber - 1]
-  const pageRegions = entities.filter((item) => item.pageNumber === page.pageNumber)
+  const pages = Array.isArray(doc.pages) ? doc.pages : []
+  const pageCount = pages.length
+  const safePageNumber = pageCount > 0 ? Math.max(1, Math.min(pageCount, currentPage)) : 1
+  const page = pageCount > 0 ? pages[safePageNumber - 1] : null
+  const pageRegions = page ? entities.filter((item) => item.pageNumber === page.pageNumber) : []
   const filteredRegions =
     activeGroup === 'ALL'
       ? entities
@@ -58,6 +70,7 @@ export default function Studio({
   const manual = Boolean(entity && entity.provenance === 'manual')
   const hidden = Boolean(entity && entity.status === 'accepted')
   const reviewedPages = doc.reviewedPages || {}
+  const pageViewed = Boolean(page && reviewedPages[page.pageNumber])
 
   function toggleShortcutDialog() {
     const dialog = shortcutDialogRef.current
@@ -67,6 +80,7 @@ export default function Studio({
   }
 
   useEffect(() => {
+    attemptedViewKeyRef.current = null
     setCurrentPage(1)
     setZoom(1)
     setViewRotation(0)
@@ -76,11 +90,17 @@ export default function Studio({
   }, [activeDocId])
 
   useEffect(() => {
-    if (!doc || doc.id !== activeDocId) return
-    if (page.quality === 'FAILED') return
-    if (reviewedPages[page.pageNumber]) return
-    onMarkPageViewed(doc.id, page.pageNumber)
-  }, [doc, activeDocId, page.pageNumber, page.quality, reviewedPages, onMarkPageViewed])
+    attemptedViewKeyRef.current = null
+  }, [reloadToken])
+
+  useEffect(() => {
+    if (!doc || doc.id !== activeDocId || !page) return
+    if (page.quality === 'FAILED' || pageViewed) return
+    const attemptKey = `${doc.id}:${page.pageNumber}:${doc.revisionNo}:${reloadToken}`
+    if (attemptedViewKeyRef.current === attemptKey) return
+    attemptedViewKeyRef.current = attemptKey
+    onMarkPageViewedRef.current?.(doc.id, page.pageNumber)
+  }, [doc?.id, doc?.revisionNo, activeDocId, page?.pageNumber, page?.quality, pageViewed, reloadToken])
 
   useEffect(() => {
     function handleWindowKeyDown(event) {
@@ -92,7 +112,7 @@ export default function Studio({
 
   useEffect(() => {
     const el = scrollRef.current
-    if (!el) return
+    if (!el || !page) return
     function measure() {
       const style = getComputedStyle(el)
       const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
@@ -105,7 +125,7 @@ export default function Studio({
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [page.visualWidth, page.visualHeight, viewRotation])
+  }, [page?.visualWidth, page?.visualHeight, viewRotation])
 
   function selectField(id) {
     const target = entities.find((item) => item.id === id)
@@ -157,16 +177,17 @@ export default function Studio({
     if (!entity) return
     if (manual) {
       if (!allowManualDelete) return
-      const remaining = entities.filter((item) => item.id !== entity.id)
+      const targetId = entity.id
+      const remaining = entities.filter((item) => item.id !== targetId)
       const remainingOnPage = remaining.filter((item) => item.pageNumber === safePageNumber)
-      const samePageIndex = pageRegions.findIndex((item) => item.id === entity.id)
+      const samePageIndex = pageRegions.findIndex((item) => item.id === targetId)
       const fallbackId =
         remainingOnPage.length > 0
           ? remainingOnPage[Math.min(Math.max(0, samePageIndex), remainingOnPage.length - 1)].id
           : null
       const offPageInvalidation =
         entity.pageNumber !== safePageNumber ? [entity.pageNumber] : []
-      setEntities(remaining, {
+      setEntities((items) => items.filter((item) => item.id !== targetId), {
         nextSelected: fallbackId,
         notifyText: 'Đã xóa vùng khoanh tay.',
         invalidatePages: offPageInvalidation,
@@ -219,7 +240,7 @@ export default function Studio({
   function finish(box) {
     setDrawing(false)
     if (!box) return
-    const id = 'manual-' + ++manualSequence
+    const id = createManualRegionId()
     setEntities(
       (items) => [
         ...items,
@@ -231,7 +252,6 @@ export default function Studio({
           text: box.join(', ') + ' pt',
           visualRects: [box],
           score: 1,
-          conf: 100,
           source: 'manual',
           provenance: 'manual',
           status: 'accepted',
@@ -404,9 +424,19 @@ export default function Studio({
     }
   }
 
-  const confirmedCount = doc.pages.filter((p) => Boolean(reviewedPages[p.pageNumber])).length
-  const failedPages = doc.pages.filter((p) => p.quality === 'FAILED')
-  const unreviewedPages = doc.pages.filter((p) => !reviewedPages[p.pageNumber])
+  if (!page) {
+    return (
+      <section id="view-studio" className="view-section">
+        <div className="page-container">
+          <p>Hồ sơ chưa có trang hiển thị.</p>
+        </div>
+      </section>
+    )
+  }
+
+  const confirmedCount = pages.filter((p) => Boolean(reviewedPages[p.pageNumber])).length
+  const failedPages = pages.filter((p) => p.quality === 'FAILED')
+  const unreviewedPages = pages.filter((p) => !reviewedPages[p.pageNumber])
   const pendingRegions = entities.filter((item) => item.status === 'pending')
   const pendingPages = Array.from(new Set(pendingRegions.map((item) => item.pageNumber))).sort(
     (a, b) => a - b,
@@ -541,6 +571,30 @@ export default function Studio({
               >
                 Ẩn tất cả vùng
               </button>
+              <div className="studio-control-group" aria-label="Hoàn tác và làm lại">
+                <button
+                  type="button"
+                  id="undoBtn"
+                  className="btn btn--secondary btn--sm"
+                  disabled={!canUndo}
+                  onClick={onUndo}
+                  aria-label="Hoàn tác thao tác trước"
+                  title="Hoàn tác (Ctrl+Z)"
+                >
+                  ↶ Hoàn tác <kbd className="kbd-hint studio-kbd">Ctrl+Z</kbd>
+                </button>
+                <button
+                  type="button"
+                  id="redoBtn"
+                  className="btn btn--secondary btn--sm"
+                  disabled={!canRedo}
+                  onClick={onRedo}
+                  aria-label="Làm lại thao tác"
+                  title="Làm lại (Ctrl+Y)"
+                >
+                  ↷ Làm lại <kbd className="kbd-hint studio-kbd">Ctrl+Y</kbd>
+                </button>
+              </div>
               <button
                 type="button"
                 id="shortcutHelpBtn"
@@ -661,7 +715,7 @@ export default function Studio({
           <div ref={scrollRef} className="studio-canvas-scroll">
             <div id="pdfSheet" className="pdf-sheet">
               <PageViewerCanvas
-                key={`${activeDocId}-${page.pageNumber}-${drawing ? 'draw' : 'review'}`}
+                key={`${activeDocId}-${page.pageNumber}`}
                 page={page}
                 regions={pageRegions}
                 allRegions={entities}

@@ -49,11 +49,20 @@ export function isMockAdapterMode() {
 export function isAllowedPreviewUrl(url) {
   if (typeof url !== 'string' || !url.trim()) return false
   const trimmed = url.trim()
-  if (trimmed.startsWith('//')) return false
-  if (trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../')) {
-    return true
+  // Block ASCII control characters (tabs/newlines/NUL) and backslashes that browsers normalize to external hosts
+  if (/[\u0000-\u001f\u007f\\]/.test(trimmed)) return false
+  if (trimmed.startsWith('data:')) {
+    return /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(trimmed)
   }
-  return /^data:image\/(png|jpeg|webp);base64,/i.test(trimmed)
+  if (trimmed.startsWith('//')) return false
+  if (!trimmed.startsWith('/') && !trimmed.startsWith('./') && !trimmed.startsWith('../')) {
+    return false
+  }
+  try {
+    return new URL(trimmed, 'http://localhost').origin === 'http://localhost'
+  } catch {
+    return false
+  }
 }
 
 export function readCsrfToken(
@@ -65,11 +74,38 @@ export function readCsrfToken(
     if (idx === -1) continue
     const key = part.slice(0, idx).trim()
     if (key === 'csrf_token') {
-      const value = decodeURIComponent(part.slice(idx + 1).trim())
-      return value || null
+      try {
+        const value = decodeURIComponent(part.slice(idx + 1).trim())
+        return value || null
+      } catch {
+        return null
+      }
     }
   }
   return null
+}
+
+export function fromBackendRegionStatus(rawStatus, rawProvenance) {
+  const upper = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : ''
+  if (upper === 'MANUAL') {
+    return { status: 'accepted', provenance: 'manual' }
+  }
+  const provenance = rawProvenance === 'manual' ? 'manual' : 'auto'
+  if (upper === 'ACCEPTED') {
+    return { status: 'accepted', provenance }
+  }
+  if (upper === 'REJECTED') {
+    return { status: 'rejected', provenance }
+  }
+  // PROPOSED, PENDING, or any unrecognized status fails safe to pending review
+  return { status: 'pending', provenance }
+}
+
+export function toBackendRegionStatus(region) {
+  if (region?.provenance === 'manual') return 'MANUAL'
+  if (region?.status === 'accepted') return 'ACCEPTED'
+  if (region?.status === 'rejected') return 'REJECTED'
+  return 'PROPOSED'
 }
 
 export function validateRegionsForSave(pages, regions) {
@@ -143,7 +179,42 @@ export function resetMockStore() {
   mockStorePromise = null
 }
 
+function normalizeRegion(r) {
+  const { status, provenance } = fromBackendRegionStatus(r.status, r.provenance)
+  return {
+    id: r.id ?? r.region_id,
+    pageNumber: r.pageNumber ?? r.page_number ?? 1,
+    label: r.label ?? r.canonicalGroup ?? r.canonical_group ?? 'Vùng',
+    canonicalGroup: r.canonicalGroup ?? r.canonical_group ?? 'MANUAL',
+    text: r.text ?? null,
+    visualRects: r.visualRects ?? r.visual_rects ?? [],
+    score: r.score !== undefined && r.score !== null ? Number(r.score) : null,
+    source: provenance === 'manual' ? 'manual' : (r.source ?? 'model'),
+    provenance,
+    status,
+    modelVersion: r.modelVersion ?? r.model_version ?? null,
+    resolutionReason: r.resolutionReason ?? r.resolution_reason ?? null,
+  }
+}
+
+function normalizeLockedRevision(raw, fallbackDocId, fallbackFilename) {
+  if (!raw || typeof raw !== 'object') return null
+  const revisionNo = Number(raw.revisionNo ?? raw.revision_no ?? 1)
+  const rawEntities = raw.entities ?? raw.regions
+  return {
+    id: raw.id ?? raw.revision_id ?? `rev_r${revisionNo}`,
+    revisionNo,
+    docId: raw.docId ?? raw.document_id ?? fallbackDocId,
+    filename: raw.filename ?? fallbackFilename,
+    status: raw.status ?? 'LOCKED',
+    verificationStatus: raw.verificationStatus ?? raw.verification_status ?? 'INCONCLUSIVE',
+    lockedAt: raw.lockedAt ?? raw.locked_at ?? null,
+    entities: Array.isArray(rawEntities) ? rawEntities.map(normalizeRegion) : [],
+  }
+}
+
 function normalizeHttpDoc(payload) {
+  const docId = payload.id ?? payload.document_id
   const pages = (payload.pages || []).map((p) => {
     if (!isAllowedPreviewUrl(p.previewUrl || p.preview_url || '')) {
       throw new ForbiddenError('Đường dẫn ảnh xem trước không thuộc nguồn an toàn cho phép.')
@@ -161,23 +232,11 @@ function normalizeHttpDoc(payload) {
     }
   })
 
-  const regions = (payload.regions || []).map((r) => ({
-    id: r.id ?? r.region_id,
-    pageNumber: r.pageNumber ?? r.page_number ?? 1,
-    label: r.label ?? r.canonicalGroup ?? r.canonical_group ?? 'Vùng',
-    canonicalGroup: r.canonicalGroup ?? r.canonical_group ?? 'MANUAL',
-    text: r.text ?? null,
-    visualRects: r.visualRects ?? r.visual_rects ?? [],
-    score: r.score !== undefined && r.score !== null ? Number(r.score) : null,
-    source: r.source ?? (r.provenance === 'manual' ? 'manual' : 'model'),
-    provenance: r.provenance ?? (r.status === 'MANUAL' ? 'manual' : 'auto'),
-    status: String(r.status || 'pending').toLowerCase(),
-    modelVersion: r.modelVersion ?? r.model_version ?? null,
-    resolutionReason: r.resolutionReason ?? r.resolution_reason ?? null,
-  }))
+  const regions = (payload.regions || []).map(normalizeRegion)
+  const rawLocked = payload.lockedRevision ?? payload.locked_revision ?? null
 
   return {
-    id: payload.id ?? payload.document_id,
+    id: docId,
     title: payload.title ?? payload.filename,
     filename: payload.filename,
     pages,
@@ -185,7 +244,7 @@ function normalizeHttpDoc(payload) {
     reviewedPages: { ...(payload.reviewedPages ?? payload.reviewed_pages ?? {}) },
     revisionNo: Number(payload.revisionNo ?? payload.revision_no ?? 1),
     revisionStatus: payload.revisionStatus ?? payload.revision_status ?? 'DRAFT',
-    lockedRevision: payload.lockedRevision ?? payload.locked_revision ?? null,
+    lockedRevision: normalizeLockedRevision(rawLocked, docId, payload.filename),
   }
 }
 
@@ -278,7 +337,7 @@ export async function saveReviewDecisions(docId, { expectedRevisionNo, regions, 
       regions: (regions || []).map((r) => ({
         region_id: r.id,
         page_number: r.pageNumber,
-        status: String(r.status).toUpperCase(),
+        status: toBackendRegionStatus(r),
         canonical_group: r.canonicalGroup,
         visual_rects: r.visualRects,
       })),

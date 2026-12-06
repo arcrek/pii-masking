@@ -846,3 +846,79 @@ test('Studio keyboard shortcuts, Ctrl+Z/Y undo/redo, focus/dialog/lock guards, a
   expect(consoleErrors).toEqual([])
   expect(pageErrors).toEqual([])
 })
+
+test('review fixes: no-op clicks keep LOCKED, toolbar Undo/Redo buttons work, and unlocked DLP banner is neutral', async ({ page }) => {
+  const consoleErrors = []
+  const pageErrors = []
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text())
+  })
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message)
+  })
+
+  // Unlocked DLP shows neutral unverified banner (no fake phone leak verdict)
+  await page.goto('/#dlp')
+  await expect(page.locator('#dlpNoRevisionBanner')).toBeVisible()
+  await expect(page.locator('#dlpVerdictBanner')).toContainText('Chưa có kết quả kiểm định DLP hiệu lực')
+  await expect(page.locator('#dlpVerdictBanner')).not.toContainText('Phát hiện rò rỉ SĐT')
+
+  // Toolbar #undoBtn and #redoBtn start disabled, activate on mutation, and clear on LOCKED
+  await page.locator('[data-nav="studio"]').click()
+  const undoBtn = page.locator('#undoBtn')
+  const redoBtn = page.locator('#redoBtn')
+  await expect(undoBtn).toBeDisabled()
+  await expect(redoBtn).toBeDisabled()
+
+  const acceptedBefore = Number(await page.locator('#cntAccepted').innerText())
+  await page.locator('#hideField').click()
+  await expect(page.locator('#cntAccepted')).toHaveText(String(acceptedBefore + 1))
+  await expect(undoBtn).toBeEnabled()
+  await expect(redoBtn).toBeDisabled()
+
+  await undoBtn.click()
+  await expect(page.locator('#cntAccepted')).toHaveText(String(acceptedBefore))
+  await expect(redoBtn).toBeEnabled()
+  await redoBtn.click()
+  await expect(page.locator('#cntAccepted')).toHaveText(String(acceptedBefore + 1))
+
+  // Draw a manual region, lock document, then verify no-op #acceptAllBtn & non-drag click stay LOCKED
+  await page.locator('#drawModeBtn').click()
+  const svg = page.locator('#studioSvg')
+  await svg.scrollIntoViewIfNeeded()
+  const box = await svg.boundingBox()
+  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.65)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.72, { steps: 5 })
+  await page.mouse.up()
+  await expect(page.locator('#entityList [data-entity-row^="manual-"]')).toHaveCount(1)
+
+  await approveAndLockSampleDoc(page)
+  await expect(page.locator('#view-dlp')).toBeVisible()
+  await expect(page.locator('#downloadManifestBtn')).toBeEnabled()
+
+  await page.locator('[data-nav="studio"]').click()
+  await expect(undoBtn).toBeDisabled()
+  await expect(redoBtn).toBeDisabled()
+
+  // No-op #acceptAllBtn (all Page 1 regions already accepted) must NOT supersede LOCKED
+  await page.locator('#acceptAllBtn').click()
+  await page.locator('[data-nav="dlp"]').click()
+  await expect(page.locator('#dlpSupersededBanner')).toHaveCount(0)
+  await expect(page.locator('#downloadManifestBtn')).toBeEnabled()
+
+  // Clicking an already-selected manual region without dragging must NOT supersede LOCKED
+  await page.locator('[data-nav="studio"]').click()
+  await page.locator('#entityList [data-entity-row^="manual-"]').click()
+  const manualRect = page.locator('#studioSvg g.manual-drag-target rect').first()
+  await manualRect.scrollIntoViewIfNeeded()
+  const rectBox = await manualRect.boundingBox()
+  await page.mouse.click(rectBox.x + rectBox.width / 2, rectBox.y + rectBox.height / 2)
+
+  await page.locator('[data-nav="dlp"]').click()
+  await expect(page.locator('#dlpSupersededBanner')).toHaveCount(0)
+  await expect(page.locator('#downloadManifestBtn')).toBeEnabled()
+
+  expect(consoleErrors).toEqual([])
+  expect(pageErrors).toEqual([])
+})

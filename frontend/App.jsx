@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import './view-layout.css'
 import Landing from './Landing'
 import Queue from './Queue'
@@ -171,10 +171,14 @@ export default function App() {
   const [message, setMessage] = useState(null)
   const [adapterError, setAdapterError] = useState(null)
   const [authExpired, setAuthExpired] = useState(false)
+  const [docsLoaded, setDocsLoaded] = useState(false)
+  const [reloadToken, setReloadToken] = useState(0)
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 })
 
+  const activeDocIdRef = useRef(DEFAULT_DOC_ID)
   const activeDocRef = useRef(null)
   const selectedByDocRef = useRef({})
+  const loadSeqRef = useRef(0)
   const historyRef = useRef({ undo: [], redo: [] })
   const commitQueueRef = useRef(Promise.resolve())
   const mockMode = isMockAdapterMode()
@@ -238,12 +242,17 @@ export default function App() {
   }
 
   async function fetchAndActivateDoc(docId) {
+    if (!docId) return
+    const seq = ++loadSeqRef.current
     try {
       setAdapterError(null)
       const loaded = await loadReviewDocument(docId)
+      if (seq !== loadSeqRef.current || activeDocIdRef.current !== docId) return
       syncActiveDoc(loaded)
       setAuthExpired(false)
+      setReloadToken((t) => t + 1)
     } catch (err) {
+      if (seq !== loadSeqRef.current || activeDocIdRef.current !== docId) return
       handleAdapterError(err)
     }
   }
@@ -252,15 +261,27 @@ export default function App() {
     let cancelled = false
     async function init() {
       try {
-        const [list, loaded] = await Promise.all([
-          listReviewDocuments(),
-          loadReviewDocument(DEFAULT_DOC_ID),
-        ])
+        const list = await listReviewDocuments()
         if (cancelled) return
         setDocList(list)
+        const initialId =
+          list.find((d) => d.id === DEFAULT_DOC_ID)?.id ?? list[0]?.id ?? null
+        activeDocIdRef.current = initialId || ''
+        setActiveDocId(initialId || '')
+        if (!initialId) {
+          syncActiveDoc(null)
+          setDocsLoaded(true)
+          return
+        }
+        const loaded = await loadReviewDocument(initialId)
+        if (cancelled || activeDocIdRef.current !== initialId) return
         syncActiveDoc(loaded)
+        setDocsLoaded(true)
       } catch (err) {
-        if (!cancelled) handleAdapterError(err)
+        if (!cancelled) {
+          setDocsLoaded(true)
+          handleAdapterError(err)
+        }
       }
     }
     init()
@@ -296,16 +317,19 @@ export default function App() {
 
   function selectDoc(nextDocId) {
     clearHistory()
+    activeDocIdRef.current = nextDocId
     setActiveDocId(nextDocId)
     fetchAndActivateDoc(nextDocId)
   }
 
-  function enqueueMutation(buildPatch) {
+  const enqueueMutation = useCallback((buildPatch) => {
     commitQueueRef.current = commitQueueRef.current
       .catch(() => {})
       .then(async () => {
         const current = activeDocRef.current
         if (!current) return
+        const expectedDocId = current.id
+        if (activeDocIdRef.current !== expectedDocId) return
         const patch = buildPatch(current)
         if (!patch) return
         const wasLocked = current.revisionStatus === 'LOCKED'
@@ -323,6 +347,7 @@ export default function App() {
           regions: patch.regions,
           reviewedPages: patch.reviewedPages,
         })
+        if (activeDocIdRef.current !== expectedDocId) return
         if (preSnapshot) {
           historyRef.current.undo = [
             ...historyRef.current.undo.slice(-(MAX_HISTORY_STEPS - 1)),
@@ -348,7 +373,7 @@ export default function App() {
       })
       .catch(handleAdapterError)
     return commitQueueRef.current
-  }
+  }, [])
 
   function setRegions(updater, options = {}) {
     return enqueueMutation((current) => {
@@ -376,6 +401,12 @@ export default function App() {
           nextReviewedPages[pageNo] = false
         }
       }
+      if (
+        JSON.stringify(nextRegions) === JSON.stringify(current.regions) &&
+        JSON.stringify(nextReviewedPages) === JSON.stringify(current.reviewedPages || {})
+      ) {
+        return null
+      }
       return {
         regions: nextRegions,
         reviewedPages: nextReviewedPages,
@@ -386,19 +417,21 @@ export default function App() {
     })
   }
 
-  function markPageViewed(expectedDocId, pageNumber) {
-    return enqueueMutation((current) => {
-      if (current.id !== expectedDocId) return null
-      const targetPage = current.pages.find((p) => p.pageNumber === pageNumber)
-      if (!targetPage || targetPage.quality === 'FAILED') return null
-      if (current.reviewedPages?.[pageNumber]) return null
-      return {
-        regions: current.regions,
-        reviewedPages: { ...(current.reviewedPages || {}), [pageNumber]: true },
-        recordHistory: false,
-      }
-    })
-  }
+  const markPageViewed = useCallback(
+    (expectedDocId, pageNumber) =>
+      enqueueMutation((current) => {
+        if (current.id !== expectedDocId) return null
+        const targetPage = current.pages.find((p) => p.pageNumber === pageNumber)
+        if (!targetPage || targetPage.quality === 'FAILED') return null
+        if (current.reviewedPages?.[pageNumber]) return null
+        return {
+          regions: current.regions,
+          reviewedPages: { ...(current.reviewedPages || {}), [pageNumber]: true },
+          recordHistory: false,
+        }
+      }),
+    [enqueueMutation],
+  )
 
   function stepHistory(direction) {
     commitQueueRef.current = commitQueueRef.current
@@ -406,6 +439,8 @@ export default function App() {
       .then(async () => {
         const current = activeDocRef.current
         if (!current || current.revisionStatus === 'LOCKED') return
+        const expectedDocId = current.id
+        if (activeDocIdRef.current !== expectedDocId) return
         const sourceKey = direction === 'undo' ? 'undo' : 'redo'
         const targetKey = direction === 'undo' ? 'redo' : 'undo'
         const sourceStack = historyRef.current[sourceKey]
@@ -424,6 +459,7 @@ export default function App() {
           regions: targetSnapshot.regions,
           reviewedPages: targetSnapshot.reviewedPages,
         })
+        if (activeDocIdRef.current !== expectedDocId) return
         historyRef.current[sourceKey] = sourceStack.slice(0, -1)
         historyRef.current[targetKey] = [
           ...historyRef.current[targetKey].slice(-(MAX_HISTORY_STEPS - 1)),
@@ -461,10 +497,14 @@ export default function App() {
       .then(async () => {
         const current = activeDocRef.current
         if (!current) return
+        const expectedDocId = current.id
+        if (activeDocIdRef.current !== expectedDocId) return
         const updated = await retryFailedPage(current.id, pageNumber)
+        if (activeDocIdRef.current !== expectedDocId) return
         clearHistory()
         setAdapterError(null)
         syncActiveDoc(updated)
+        setReloadToken((t) => t + 1)
         notify(`Đã phân tích lại trang ${pageNumber}. Vui lòng kiểm tra trực quan.`)
       })
       .catch(handleAdapterError)
@@ -477,14 +517,18 @@ export default function App() {
       .then(async () => {
         const current = activeDocRef.current
         if (!current) return
+        const expectedDocId = current.id
+        if (activeDocIdRef.current !== expectedDocId) return
         const updated = await lockReviewRevision(current.id, {
           expectedRevisionNo: current.revisionNo,
         })
+        if (activeDocIdRef.current !== expectedDocId) return
         clearHistory()
         setAdapterError(null)
         syncActiveDoc(updated)
         location.hash = 'dlp'
-        notify('Đã khóa bản ghi ' + updated.lockedRevision.id + ' và chuyển sang Cổng DLP.')
+        const revLabel = updated.lockedRevision?.id ?? `#${updated.revisionNo}`
+        notify('Đã khóa bản ghi ' + revLabel + ' và chuyển sang Cổng DLP.')
       })
       .catch(handleAdapterError)
     return commitQueueRef.current
@@ -539,14 +583,24 @@ export default function App() {
                 onRedo={redo}
                 adapterError={adapterError}
                 onReloadLatest={() => fetchAndActivateDoc(activeDocId)}
+                reloadToken={reloadToken}
                 isMockMode={mockMode}
                 lock={lock}
                 notify={notify}
               />
             ) : (
-              <section id="view-studio" className="view-section" aria-busy="true">
+              <section id="view-studio" className="view-section" aria-busy={!docsLoaded}>
                 <div className="page-container">
-                  <p>Đang tải hồ sơ kiểm duyệt...</p>
+                  {adapterError && (
+                    <div id="studioErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
+                      <span>{adapterError.message}</span>
+                    </div>
+                  )}
+                  <p>
+                    {docsLoaded
+                      ? 'Chưa có hồ sơ nào cần kiểm duyệt.'
+                      : 'Đang tải hồ sơ kiểm duyệt...'}
+                  </p>
                 </div>
               </section>
             )

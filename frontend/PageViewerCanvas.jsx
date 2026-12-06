@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   clampResizedRect,
   moveRect,
@@ -9,6 +9,19 @@ import {
 import { GROUP_BY_ID } from './taxonomy'
 
 const CORNERS = ['nw', 'ne', 'sw', 'se']
+
+function rectsEqual(a, b) {
+  return (
+    Array.isArray(a) &&
+    Array.isArray(b) &&
+    a.length === 4 &&
+    b.length === 4 &&
+    a[0] === b[0] &&
+    a[1] === b[1] &&
+    a[2] === b[2] &&
+    a[3] === b[3]
+  )
+}
 
 function cornerPosition([x0, y0, x1, y1], handle) {
   return [handle.includes('w') ? x0 : x1, handle.includes('n') ? y0 : y1]
@@ -182,6 +195,13 @@ export default function PageViewerCanvas({
   const [drawBox, setDrawBox] = useState(null)
   const [editPreview, setEditPreview] = useState(null)
 
+  useEffect(() => {
+    if (!drawing) {
+      if (interactionRef.current?.mode === 'draw') interactionRef.current = null
+      setDrawBox(null)
+    }
+  }, [drawing])
+
   const scale = baseScale * zoom
   const stageW = Math.round(page.visualWidth * scale * 10) / 10
   const stageH = Math.round(page.visualHeight * scale * 10) / 10
@@ -294,13 +314,17 @@ export default function PageViewerCanvas({
           )
         : op.originRect
       setEditPreview(null)
-      if (finalRect) onUpdateRegionRects(op.regionId, [finalRect])
+      if (finalRect && !rectsEqual(finalRect, op.originRect)) {
+        onUpdateRegionRects(op.regionId, [finalRect])
+      }
     } else if (op.mode === 'resize') {
       const finalRect = pt
         ? clampResizedRect(op.anchorRect, op.handle, pt, page.visualWidth, page.visualHeight)
         : op.anchorRect
       setEditPreview(null)
-      if (finalRect) onUpdateRegionRects(op.regionId, [finalRect])
+      if (finalRect && !rectsEqual(finalRect, op.anchorRect)) {
+        onUpdateRegionRects(op.regionId, [finalRect])
+      }
     }
   }
 
