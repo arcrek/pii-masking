@@ -8,26 +8,26 @@
 .gitignore
 .github/
 
-# Environment files and secrets (CRITICAL)
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-*.cert
-*.crt
-id_rsa*
-credentials.json
-service-account*.json
+# Environment files and secrets (CRITICAL — **/ matches root and nested directories such as frontend/.env*)
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.cert
+**/*.crt
+**/id_rsa*
+**/credentials.json
+**/service-account*.json
 
 # Virtual environments & Python cache
 .venv
 venv
 env
-__pycache__
-*.pyc
-*.pyo
-*.pyd
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
 
 # Testing & quality caches
 .pytest_cache
@@ -41,14 +41,17 @@ plans/
 docs/
 evaluation/
 tests/
-tuan*.md
 *.md
 
-# Frontend build artifacts & test output (keep frontend/ source for frontend-builder stage)
+# Frontend build artifacts & test suites (keep frontend/ runtime source for frontend-builder stage)
 frontend/node_modules/
 frontend/dist/
 frontend/test-results/
 frontend/playwright-report/
+frontend/tests/
+frontend/unit/
+frontend/playwright.config.js
+frontend/playwright.api.config.js
 
 # Storage and logs
 storage/private/*
