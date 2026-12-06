@@ -1002,7 +1002,8 @@ dialog.app-dialog::backdrop {
 }
 
 @media (max-width:767px) {
-  .topbar .hide-mobile {
+  .topbar .hide-mobile,
+  .studio-kbd {
     display: none;
   }
   .kpi-grid,
@@ -1150,9 +1151,7 @@ dialog.app-dialog::backdrop {
 .studio-canvas-scroll {
   flex: 1;
   overflow: auto;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
+  display: block;
   padding: clamp(10px,2.5vw,36px);
   background-image: none;
 }
@@ -1163,17 +1162,39 @@ dialog.app-dialog::backdrop {
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-paper);
   user-select: none;
-  width: min(100%,595px);
+  width: fit-content;
+  margin: 0 auto;
   min-height: 0;
-  align-self: flex-start;
-  overflow: hidden;
   border: 1px solid #d6d4c9;
   background: #fffef9;
 }
 
-#studioSvg {
+.pdf-sheet-frame {
+  position: relative;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.pdf-sheet-rotator {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform-origin: center center;
+}
+
+.pdf-page-image {
+  display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+#studioSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   display: block;
 }
 
@@ -1185,6 +1206,24 @@ dialog.app-dialog::backdrop {
   outline: 1px solid var(--accent);
 }
 
+.manual-drag-target {
+  cursor: move;
+  touch-action: none;
+}
+
+.resize-handle {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.resize-handle[data-handle="ne"],
+.resize-handle[data-handle="sw"] {
+  cursor: nesw-resize;
+}
+
 #studioSvg.drawing {
   touch-action: none;
   cursor: crosshair;
@@ -1192,6 +1231,47 @@ dialog.app-dialog::backdrop {
 
 .drawing .sheet-field {
   pointer-events: none;
+}
+
+.studio-doc-select {
+  max-width: 260px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
+.studio-control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.studio-control-readout {
+  min-width: 48px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.page-warning-strip {
+  padding: 8px 16px;
+  background: var(--warning-soft);
+  border-bottom: 1px solid var(--warning-border);
+  color: var(--warning);
+  font-size: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.page-warning-strip--danger {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
 }
 
 .stamp-picker {
@@ -1309,3 +1389,184 @@ dialog.app-dialog::backdrop {
 .verdict { padding: 16px; border-radius: var(--radius-md); border: 1px solid; font-weight: 600; font-size: var(--text-sm); }
 .verdict.pass { background: var(--success-soft); border-color: var(--success-border); color: var(--success); }
 .verdict.fail { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); }
+
+.page-warning-strip--info {
+  background: var(--surface-sunken);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.page-review-bar {
+  padding: 8px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  font-size: 13px;
+}
+
+.page-review-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--success, #2e6f56);
+}
+
+.page-review-status--error {
+  color: var(--danger, #9c3b3b);
+}
+
+.page-review-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.lock-gate-reason {
+  color: var(--warning);
+  font-weight: 500;
+}
+
+.inspector-filters {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.group-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.group-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.group-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.bulk-group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bulk-confirm-bar {
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  color: var(--warning);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bulk-confirm-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.field-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.detail-attribution {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 0 0 6px;
+}
+
+.field-group-tag {
+  font-weight: 500;
+}
+
+.studio-kbd {
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.btn--primary .studio-kbd {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: inherit;
+}
+
+.shortcut-dialog {
+  width: min(560px, calc(100vw - 24px));
+  padding: 18px 20px;
+}
+
+.shortcut-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.shortcut-dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 14px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.shortcut-group h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
