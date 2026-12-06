@@ -846,6 +846,20 @@ class TestPhase01Contracts(unittest.TestCase):
         with self.assertRaises(ValidationError):
             ExportRequest(revision_no=1, idempotency_key="k" * 129)
 
+        # Cumulative visual_rects budget (MAX_TOTAL_RECTS_PER_REVIEW = 10,000) enforced
+        rect = [0.0, 0.0, 10.0, 10.0]
+        with self.assertRaises(ValidationError):
+            ReviewRevisionCreateRequest(
+                regions=[
+                    RegionUpdatePayload(
+                        region_id=f"r-{i}",
+                        status="ACCEPTED",
+                        visual_rects=[rect] * 256,
+                    )
+                    for i in range(40)  # 40 * 256 = 10,240 > 10,000
+                ]
+            )
+
         with self.assertRaises(ValidationError):
             RegionUpdatePayload.model_validate_json(
                 '{"region_id":"r-bool","status":"ACCEPTED","visual_rects":[[false,false,true,true]]}'

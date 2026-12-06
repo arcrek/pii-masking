@@ -54,6 +54,16 @@ class SystemConfig:
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
     allow_insecure_dev_jwt: bool = False
+    cookie_secure: bool = False
+    trusted_proxy_cidrs: List[str] = field(default_factory=list)
+    allowed_origins: List[str] = field(
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+        ]
+    )
 
     # Database (PostgreSQL 16)
     database_url: str = ""
@@ -120,9 +130,37 @@ class SystemConfig:
             "1",
             "yes",
         )
+        raw_app_env = source.get("APP_ENV", "development")
+        default_cookie_secure = "false" if raw_app_env.strip().lower() in _LOCAL_DEV_ENVS else "true"
+        raw_cookie_secure = source.get("COOKIE_SECURE", default_cookie_secure).strip().lower() in (
+            "true",
+            "1",
+            "yes",
+        )
+        raw_trusted_proxies = [
+            item.strip()
+            for item in source.get("TRUSTED_PROXY_CIDRS", "").split(",")
+            if item.strip()
+        ]
+        raw_allowed_origins_str = source.get("ALLOWED_ORIGINS")
+        if raw_allowed_origins_str is not None:
+            raw_allowed_origins = [
+                item.strip().rstrip("/")
+                for item in raw_allowed_origins_str.split(",")
+                if item.strip()
+            ]
+        elif raw_app_env.strip().lower() in _LOCAL_DEV_ENVS:
+            raw_allowed_origins = [
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+                "http://localhost:8000",
+                "http://127.0.0.1:8000",
+            ]
+        else:
+            raw_allowed_origins = []
 
         return cls(
-            app_env=source.get("APP_ENV", "development"),
+            app_env=raw_app_env,
             app_host=source.get("APP_HOST", "0.0.0.0"),
             app_port=int(raw_port),
             system_version=source.get("SYSTEM_VERSION", SYSTEM_VERSION),
@@ -135,6 +173,9 @@ class SystemConfig:
             jwt_algorithm=source.get("JWT_ALGORITHM", "HS256"),
             access_token_expire_minutes=int(raw_token_expire),
             allow_insecure_dev_jwt=raw_allow_insecure_dev_jwt,
+            cookie_secure=raw_cookie_secure,
+            trusted_proxy_cidrs=raw_trusted_proxies,
+            allowed_origins=raw_allowed_origins,
             database_url=source.get("DATABASE_URL", ""),
             storage_root=Path(storage_root_str),
             temp_storage_dir=Path(temp_storage_str),
@@ -260,6 +301,7 @@ class SystemConfig:
         require_jwt: bool = True,
         require_ml_token: bool = False,
         require_database_url: bool = False,
+        require_cookie_secure: bool = False,
     ) -> None:
         """Fail closed at startup if required security configuration is invalid.
 
@@ -274,6 +316,10 @@ class SystemConfig:
             db_err = self.validate_database_url(require_present=True)
             if db_err is not None and db_err not in violations:
                 violations.append(db_err)
+        if require_cookie_secure and not self.is_local_dev_env() and not self.cookie_secure:
+            env_normalized = self.app_env.strip().lower()
+            env_label = env_normalized.capitalize() if env_normalized else "Non-development environment"
+            violations.append(f"{env_label} requires COOKIE_SECURE=true for session cookies.")
         if violations:
             summary = "; ".join(violations)
             raise RuntimeError(f"Startup security validation failed: {summary}")

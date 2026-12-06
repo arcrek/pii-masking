@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS review_revisions (
     status VARCHAR(32) NOT NULL DEFAULT 'DRAFT', -- DRAFT, LOCKED, SUPERSEDED
     pipeline_version VARCHAR(32) NOT NULL DEFAULT '1.0.0',
     model_version VARCHAR(32) NOT NULL DEFAULT '1.0.0',
+    reviewed_pages JSONB,
     locked_by_user_id VARCHAR(36) REFERENCES users(id),
     locked_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -475,6 +476,7 @@ if _SQLALCHEMY_AVAILABLE:
                 "document_id",
                 unique=True,
                 postgresql_where=text("status = 'DRAFT'"),
+                sqlite_where=text("status = 'DRAFT'"),
             ),
         )
 
@@ -508,6 +510,7 @@ if _SQLALCHEMY_AVAILABLE:
             default="1.0.0",
             server_default=text("'1.0.0'"),
         )
+        reviewed_pages: Mapped[Optional[Any]] = mapped_column(JSONB_TYPE, nullable=True)
         locked_by_user_id: Mapped[Optional[str]] = mapped_column(
             String(36),
             ForeignKey("users.id"),
@@ -570,12 +573,14 @@ if _SQLALCHEMY_AVAILABLE:
                 "status",
                 "available_at",
                 postgresql_where=text("status IN ('QUEUED', 'RUNNING')"),
+                sqlite_where=text("status IN ('QUEUED', 'RUNNING')"),
             ),
             Index(
                 "uq_jobs_active_idempotency",
                 "idempotency_key",
                 unique=True,
                 postgresql_where=text("status IN ('QUEUED', 'RUNNING', 'SUCCEEDED')"),
+                sqlite_where=text("status IN ('QUEUED', 'RUNNING', 'SUCCEEDED')"),
             ),
         )
 
