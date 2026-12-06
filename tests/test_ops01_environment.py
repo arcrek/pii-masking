@@ -17,9 +17,15 @@ import os
 import tempfile
 from pathlib import Path
 import unittest
+from unittest import mock
 
-from config.health import HealthCheckHandler
-from config.logger import SafeFormatter, get_logger
+from config.health import HealthCheckHandler, run_health_server
+from config.logger import (
+    MANAGED_GLOBAL_LOGGERS,
+    SafeFormatter,
+    configure_global_logging,
+    get_logger,
+)
 from config.model_registry import ModelRegistry, get_model_registry
 from config.system_config import SystemConfig, _parse_dotenv, get_config
 from scripts.check_secrets import install_pre_commit_hook, scan_directory, scan_file, scan_git_staged
@@ -81,6 +87,95 @@ class TestSystemConfig(unittest.TestCase):
         )
         violations = cfg.validate_security()
         self.assertEqual(violations, [])
+
+    def test_allow_insecure_dev_jwt_env_parsing(self) -> None:
+        default_cfg = SystemConfig.from_env({})
+        self.assertFalse(default_cfg.allow_insecure_dev_jwt)
+
+        for truthy in ("true", "TRUE", "1", "yes"):
+            cfg = SystemConfig.from_env({"ALLOW_INSECURE_DEV_JWT": truthy})
+            self.assertTrue(cfg.allow_insecure_dev_jwt, f"Expected True for {truthy!r}")
+
+        false_cfg = SystemConfig.from_env({"ALLOW_INSECURE_DEV_JWT": "false"})
+        self.assertFalse(false_cfg.allow_insecure_dev_jwt)
+
+    def test_strict_jwt_and_startup_security_fail_closed_in_dev_unless_opted_in(self) -> None:
+        dev_default = SystemConfig(app_env="development")
+        # Backwards-compatible default validate_security() still permits local dev default
+        self.assertEqual(dev_default.validate_security(), [])
+
+        # strict_jwt=True rejects default JWT even in development
+        strict_violations = dev_default.validate_security(strict_jwt=True)
+        self.assertTrue(any("JWT_SECRET_KEY" in v for v in strict_violations))
+
+        # validate_startup_security(require_jwt=True) raises RuntimeError without leaking raw secret
+        raw_weak_secret = "short-weak-test-jwt-sentinel"
+        dev_weak = SystemConfig(app_env="development", jwt_secret_key=raw_weak_secret)
+        with self.assertRaises(RuntimeError) as ctx:
+            dev_weak.validate_startup_security(require_jwt=True)
+        self.assertIn("JWT_SECRET_KEY", str(ctx.exception))
+        self.assertNotIn(raw_weak_secret, str(ctx.exception))
+
+        # Explicit ALLOW_INSECURE_DEV_JWT=true permits local dev startup
+        dev_opt_in = SystemConfig(app_env="development", allow_insecure_dev_jwt=True)
+        self.assertEqual(dev_opt_in.validate_security(strict_jwt=True), [])
+        dev_opt_in.validate_startup_security(require_jwt=True)
+
+        # Strong secret in development passes without ALLOW_INSECURE_DEV_JWT
+        dev_strong = SystemConfig(app_env="development", jwt_secret_key="s" * 40)
+        self.assertEqual(dev_strong.validate_security(strict_jwt=True), [])
+        dev_strong.validate_startup_security(require_jwt=True)
+
+    def test_prod_and_staging_always_reject_weak_jwt_even_with_dev_flag(self) -> None:
+        weak_secrets = [
+            "change-this-insecure-secret-key-for-local-dev-only-32bytes",
+            "placeholder-secret-value-exceeding-32-characters-long",
+            "short-secret",
+            "has whitespace " + ("x" * 32),
+        ]
+        for env_name in ("production", "staging"):
+            for secret in weak_secrets:
+                cfg = SystemConfig(
+                    app_env=env_name,
+                    jwt_secret_key=secret,
+                    allow_insecure_dev_jwt=True,
+                )
+                violations = cfg.validate_security(strict_jwt=True)
+                self.assertTrue(
+                    any("JWT_SECRET_KEY" in v for v in violations),
+                    f"Expected rejection for env={env_name} weak secret",
+                )
+                with self.assertRaises(RuntimeError) as ctx:
+                    cfg.validate_startup_security(require_jwt=True)
+                self.assertNotIn(secret, str(ctx.exception))
+
+    def test_startup_security_require_jwt_false_and_ml_token_option(self) -> None:
+        # Services like ml-service do not use JWT; require_jwt=False must not fail on default JWT
+        ml_prod_cfg = SystemConfig(app_env="production", ml_service_token="short-tok")
+        ml_prod_cfg.validate_startup_security(require_jwt=False, require_ml_token=False)
+
+        # When require_ml_token=True, weak token fails closed without leaking the raw token
+        with self.assertRaises(RuntimeError) as ctx:
+            ml_prod_cfg.validate_startup_security(require_jwt=False, require_ml_token=True)
+        self.assertIn("ML_SERVICE_TOKEN", str(ctx.exception))
+        self.assertNotIn("short-tok", str(ctx.exception))
+
+    def test_run_health_server_fails_closed_before_binding_socket(self) -> None:
+        insecure_dev_cfg = SystemConfig(app_env="development", allow_insecure_dev_jwt=False)
+        root_logger = logging.getLogger()
+        saved_root_handlers = list(root_logger.handlers)
+        saved_root_level = root_logger.level
+        try:
+            with (
+                mock.patch("config.health.get_config", return_value=insecure_dev_cfg),
+                mock.patch("config.health.HTTPServer") as mock_http_server,
+            ):
+                with self.assertRaises(RuntimeError):
+                    run_health_server(host="127.0.0.1", port=0)
+                mock_http_server.assert_not_called()
+        finally:
+            root_logger.handlers[:] = saved_root_handlers
+            root_logger.setLevel(saved_root_level)
 
 
 class TestModelRegistry(unittest.TestCase):
@@ -164,6 +259,163 @@ class TestSafeLogger(unittest.TestCase):
         sanitized = self._format_message("User phone is 0987654321 registered")
         self.assertIn("[REDACTED_PHONE]", sanitized)
         self.assertNotIn("0987654321", sanitized)
+
+    def test_unquoted_secrets_masked(self) -> None:
+        msg = (
+            "config dump password=unquoted_pass_987, api_key=dummy_key_val_456 "
+            "ml_service_token=dummy_ml_tok_789&other=safe"
+        )
+        sanitized = self._format_message(msg)
+        self.assertIn("password=[REDACTED_SECRET]", sanitized)
+        self.assertIn("api_key=[REDACTED_SECRET]", sanitized)
+        self.assertIn("ml_service_token=[REDACTED_SECRET]&other=safe", sanitized)
+        self.assertNotIn("unquoted_pass_987", sanitized)
+        self.assertNotIn("dummy_key_val_456", sanitized)
+        self.assertNotIn("dummy_ml_tok_789", sanitized)
+
+    def test_database_url_credentials_masked(self) -> None:
+        pg_msg = "DATABASE_URL=postgresql+psycopg://appuser:dbpass_sample_123@db:5432/app"
+        pg_sanitized = self._format_message(pg_msg)
+        self.assertIn("postgresql+psycopg://appuser:[REDACTED_DB_PASS]@db:5432/app", pg_sanitized)
+        self.assertNotIn("dbpass_sample_123", pg_sanitized)
+
+        redis_msg = "Cache URL redis://:redis_sample_pw@redis:6379/0"
+        redis_sanitized = self._format_message(redis_msg)
+        self.assertIn("redis://:[REDACTED_DB_PASS]@redis:6379/0", redis_sanitized)
+        self.assertNotIn("redis_sample_pw", redis_sanitized)
+
+        qs_msg = "DATABASE_URL=postgresql://db:5432/app?pass=query_sample_pw&sslmode=require"
+        qs_sanitized = self._format_message(qs_msg)
+        self.assertIn("?pass=[REDACTED_SECRET]&sslmode=require", qs_sanitized)
+        self.assertNotIn("query_sample_pw", qs_sanitized)
+
+    def test_cookie_and_set_cookie_headers_masked(self) -> None:
+        cookie_msg = "Request header Cookie: session_id=dummy_cookie_val; theme=dark"
+        cookie_sanitized = self._format_message(cookie_msg)
+        self.assertIn("Cookie: [REDACTED_COOKIE]", cookie_sanitized)
+        self.assertNotIn("dummy_cookie_val", cookie_sanitized)
+
+        set_cookie_msg = "Response header Set-Cookie: sid=dummy_set_cookie; HttpOnly; Secure"
+        set_cookie_sanitized = self._format_message(set_cookie_msg)
+        self.assertIn("Set-Cookie: [REDACTED_COOKIE]", set_cookie_sanitized)
+        self.assertNotIn("dummy_set_cookie", set_cookie_sanitized)
+
+    def test_us_ssn_itin_and_passport_masked(self) -> None:
+        tin_msg = "Applicant SSN 123-45-6789 and ITIN 912-70-1234 submitted"
+        tin_sanitized = self._format_message(tin_msg)
+        self.assertEqual(tin_sanitized.count("[REDACTED_US_TIN]"), 2)
+        self.assertNotIn("123-45-6789", tin_sanitized)
+        self.assertNotIn("912-70-1234", tin_sanitized)
+
+        passport_msg = "US Passport: 543219876 and passport number: A12345678 verified"
+        passport_sanitized = self._format_message(passport_msg)
+        self.assertEqual(passport_sanitized.count("[REDACTED_PASSPORT]"), 2)
+        self.assertNotIn("543219876", passport_sanitized)
+        self.assertNotIn("A12345678", passport_sanitized)
+
+        # Plain status words after "passport" must not be falsely redacted
+        harmless = self._format_message("Document check: passport verified successfully")
+        self.assertIn("passport verified successfully", harmless)
+        self.assertNotIn("[REDACTED_PASSPORT]", harmless)
+
+
+class TestGlobalSafeLogging(unittest.TestCase):
+    """Test suite for configure_global_logging across root and third-party loggers."""
+
+    def setUp(self) -> None:
+        self._saved_state: dict[str, tuple[list[logging.Handler], int, bool]] = {}
+        for name in ("", *MANAGED_GLOBAL_LOGGERS):
+            logger = logging.getLogger(name)
+            self._saved_state[name] = (list(logger.handlers), logger.level, logger.propagate)
+            logger.handlers.clear()
+            logger.setLevel(logging.NOTSET)
+            logger.propagate = True
+
+    def tearDown(self) -> None:
+        for name, (handlers, level, propagate) in self._saved_state.items():
+            logger = logging.getLogger(name)
+            logger.handlers[:] = handlers
+            logger.setLevel(level)
+            logger.propagate = propagate
+
+    def test_configure_global_logging_scrubs_root_and_third_party_loggers(self) -> None:
+        root_stream = io.StringIO()
+        root_handler = logging.StreamHandler(root_stream)
+        root_handler.setFormatter(logging.Formatter("%(name)s|%(message)s"))
+        logging.getLogger().addHandler(root_handler)
+
+        # Simulate uvicorn having its own pre-existing custom handler with non-safe formatter
+        uvicorn_stream = io.StringIO()
+        uvicorn_handler = logging.StreamHandler(uvicorn_stream)
+        uvicorn_handler.setFormatter(logging.Formatter("UVICORN|%(message)s"))
+        uvicorn_logger = logging.getLogger("uvicorn")
+        uvicorn_logger.addHandler(uvicorn_handler)
+        uvicorn_logger.propagate = False
+
+        # Ensure handlerless managed loggers with propagate=False are restored to propagate safely
+        logging.getLogger("httpx").propagate = False
+
+        configure_global_logging(level=logging.INFO, scrub_pii=True)
+
+        self.assertIsInstance(root_handler.formatter, SafeFormatter)
+        self.assertIsInstance(uvicorn_handler.formatter, SafeFormatter)
+        self.assertTrue(logging.getLogger("httpx").propagate)
+
+        logging.getLogger().info("root leak password=root_dummy_pw SSN 123-45-6789")
+        logging.getLogger("uvicorn").info("uvicorn leak Cookie: sid=uv_dummy_cookie")
+        logging.getLogger("uvicorn.access").info("access leak api_key=uv_access_dummy_key")
+        logging.getLogger("sqlalchemy.engine").info(
+            "connect postgresql+psycopg://svc:sql_dummy_pw@db:5432/app"
+        )
+        logging.getLogger("httpx").info("httpx leak ml_service_token=httpx_dummy_tok")
+
+        root_output = root_stream.getvalue()
+        uvicorn_output = uvicorn_stream.getvalue()
+
+        # Root + propagated third-party loggers are scrubbed
+        self.assertIn("password=[REDACTED_SECRET]", root_output)
+        self.assertIn("[REDACTED_US_TIN]", root_output)
+        self.assertIn("[REDACTED_DB_PASS]", root_output)
+        self.assertIn("ml_service_token=[REDACTED_SECRET]", root_output)
+
+        # Pre-existing uvicorn custom handler preserved its prefix and scrubbed both uvicorn & uvicorn.access
+        self.assertIn("UVICORN|uvicorn leak Cookie: [REDACTED_COOKIE]", uvicorn_output)
+        self.assertIn("UVICORN|access leak api_key=[REDACTED_SECRET]", uvicorn_output)
+
+        combined_output = root_output + "\n" + uvicorn_output
+        for leaked in (
+            "root_dummy_pw",
+            "123-45-6789",
+            "uv_dummy_cookie",
+            "uv_access_dummy_key",
+            "sql_dummy_pw",
+            "httpx_dummy_tok",
+        ):
+            self.assertNotIn(leaked, combined_output)
+
+    def test_configure_global_logging_is_idempotent(self) -> None:
+        configure_global_logging(level=logging.INFO, scrub_pii=True)
+        root_logger = logging.getLogger()
+        initial_root_count = len(root_logger.handlers)
+        self.assertEqual(initial_root_count, 1)
+        self.assertIsInstance(root_logger.handlers[0].formatter, SafeFormatter)
+
+        # Calling multiple times must not attach duplicate handlers
+        configure_global_logging(level=logging.INFO, scrub_pii=True)
+        configure_global_logging(level=logging.DEBUG, scrub_pii=True)
+        self.assertEqual(len(root_logger.handlers), 1)
+        self.assertEqual(root_logger.level, logging.DEBUG)
+        for name in MANAGED_GLOBAL_LOGGERS:
+            self.assertEqual(len(logging.getLogger(name).handlers), 0)
+
+        # Verify single emission (no duplicate lines)
+        buf = io.StringIO()
+        root_logger.handlers[0].stream = buf  # type: ignore[attr-defined]
+        logging.getLogger("sqlalchemy.engine").info("single line password=dup_check_pw")
+        lines = [line for line in buf.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("password=[REDACTED_SECRET]", lines[0])
+        self.assertNotIn("dup_check_pw", lines[0])
 
 
 class TestSecretScanner(unittest.TestCase):
