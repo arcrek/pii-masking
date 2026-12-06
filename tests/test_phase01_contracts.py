@@ -788,6 +788,7 @@ class TestPhase01Contracts(unittest.TestCase):
             ("nan_coord", [[float("nan"), 10.0, 50.0, 40.0]]),
             ("pos_inf_coord", [[10.0, 10.0, float("inf"), 40.0]]),
             ("neg_inf_coord", [[float("-inf"), 10.0, 50.0, 40.0]]),
+            ("bool_coords", [[False, False, True, True]]),
         ]
         for label, bad_rects in invalid_rect_cases:
             with self.subTest(case=label):
@@ -797,6 +798,41 @@ class TestPhase01Contracts(unittest.TestCase):
                         status="ACCEPTED",
                         visual_rects=bad_rects,
                     )
+
+        # Integer coordinates remain valid, while JSON booleans in rects or ints fail
+        int_coord_region = RegionUpdatePayload(
+            region_id="r-int-coords",
+            status="ACCEPTED",
+            visual_rects=[[0, 0, 10, 20]],
+        )
+        self.assertEqual(int_coord_region.visual_rects, [[0.0, 0.0, 10.0, 20.0]])
+
+        with self.assertRaises(ValidationError):
+            RegionUpdatePayload.model_validate_json(
+                '{"region_id":"r-bool","status":"ACCEPTED","visual_rects":[[false,false,true,true]]}'
+            )
+        with self.assertRaises(ValidationError):
+            ExportRequest(revision_no=True)  # type: ignore[arg-type]
+        with self.assertRaises(ValidationError):
+            ExportRequest.model_validate_json('{"revision_no": true}')
+        with self.assertRaises(ValidationError):
+            DocumentUploadResponse(
+                document_id="doc-bool",
+                filename="a.pdf",
+                file_size_bytes=True,  # type: ignore[arg-type]
+                status="PENDING_INTAKE",
+                created_at="2026-12-06T00:00:00Z",
+                job_id="job-bool",
+            )
+        with self.assertRaises(ValidationError):
+            JobStatusResponse(
+                job_id="j-bool",
+                document_id="d-bool",
+                job_type="ANALYZE",
+                status="QUEUED",
+                attempt=False,  # type: ignore[arg-type]
+                max_attempts=True,  # type: ignore[arg-type]
+            )
 
     def test_core03_orm_metadata_matches_sql_schema_ddl(self) -> None:
         """Verify SQLAlchemy Base.metadata matches all 12 tables and partial unique indexes."""
@@ -808,8 +844,7 @@ class TestPhase01Contracts(unittest.TestCase):
         import app.db.models as db_models
 
         base = getattr(db_models, "Base", None)
-        if base is None:
-            self.skipTest("SQLAlchemy Base ORM metadata is not yet present in app.db.models")
+        self.assertIsNotNone(base, "SQLAlchemy Base ORM metadata must be defined in app.db.models")
 
         expected_tables = {
             "users",
@@ -865,3 +900,17 @@ class TestPhase01Contracts(unittest.TestCase):
             idemp_pg_where,
             "uq_jobs_active_idempotency must define postgresql_where",
         )
+
+        self.assertIn("idx_jobs_active", job_indexes)
+        self.assertIn("idx_jobs_active", SQL_SCHEMA_DDL)
+        active_idx = job_indexes["idx_jobs_active"]
+        self.assertFalse(active_idx.unique)
+        self.assertEqual([c.name for c in active_idx.columns], ["status", "available_at"])
+        active_pg_where = (
+            active_idx.dialect_options.get("postgresql", {}).get("where")
+            if hasattr(active_idx, "dialect_options")
+            else None
+        )
+        if active_pg_where is None and hasattr(active_idx, "dialect_kwargs"):
+            active_pg_where = active_idx.dialect_kwargs.get("postgresql_where")
+        self.assertIsNotNone(active_pg_where, "idx_jobs_active must define postgresql_where")

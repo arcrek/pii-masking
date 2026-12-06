@@ -24,9 +24,9 @@ target_metadata = Base.metadata
 
 def _resolve_database_url() -> str:
     """Resolve database URL from environment, SystemConfig, or alembic.ini."""
-    url = os.environ.get("DATABASE_URL") or get_config().database_url
+    url = (os.environ.get("DATABASE_URL") or "").strip() or get_config().database_url.strip()
     if not url:
-        url = config.get_main_option("sqlalchemy.url") or ""
+        url = (config.get_main_option("sqlalchemy.url") or "").strip()
     if not url:
         raise RuntimeError(
             "DATABASE_URL is not configured. Set DATABASE_URL in the environment or .env."

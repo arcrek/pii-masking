@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, field_validator
 
 DocumentStatus = Literal["PENDING_INTAKE", "ANALYZED", "REJECTED", "REDACTED"]
 RegionUpdateStatus = Literal["PROPOSED", "ACCEPTED", "REJECTED", "MANUAL"]
@@ -18,7 +18,7 @@ VerificationStatus = Literal["PASS", "FAIL", "INCONCLUSIVE"]
 class _CoreApiModel(BaseModel):
     """Base model for /api/v1 contracts enforcing strict unknown-field rejection."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize model fields to a plain dictionary."""
@@ -34,7 +34,7 @@ class ApiErrorResponse(_CoreApiModel):
 class DocumentUploadResponse(_CoreApiModel):
     document_id: str
     filename: str
-    file_size_bytes: int = Field(..., ge=0)
+    file_size_bytes: StrictInt = Field(..., ge=0)
     status: DocumentStatus
     created_at: str
     job_id: str
@@ -44,7 +44,7 @@ class RegionUpdatePayload(_CoreApiModel):
     region_id: str
     status: RegionUpdateStatus
     canonical_group: Optional[str] = None
-    visual_rects: Optional[List[List[float]]] = None
+    visual_rects: Optional[List[List[StrictFloat]]] = None
 
     @field_validator("visual_rects")
     @classmethod
@@ -75,23 +75,23 @@ class ReviewRevisionCreateRequest(_CoreApiModel):
 
 
 class ReviewRevisionResponse(_CoreApiModel):
-    revision_no: int = Field(..., ge=1)
+    revision_no: StrictInt = Field(..., ge=1)
     document_id: str
     status: RevisionStatus
     created_at: str
     locked_at: Optional[str] = None
-    regions_count: int = Field(default=0, ge=0)
+    regions_count: StrictInt = Field(default=0, ge=0)
 
 
 class ExportRequest(_CoreApiModel):
-    revision_no: int = Field(..., ge=1)
+    revision_no: StrictInt = Field(..., ge=1)
     idempotency_key: Optional[str] = None
 
 
 class ExportResponse(_CoreApiModel):
     export_id: str
     document_id: str
-    revision_no: int = Field(..., ge=1)
+    revision_no: StrictInt = Field(..., ge=1)
     download_url: str
     sha256_checksum: str
     verification_status: VerificationStatus
@@ -103,8 +103,8 @@ class JobStatusResponse(_CoreApiModel):
     document_id: str
     job_type: JobType
     status: JobStatus
-    attempt: int = Field(..., ge=0)
-    max_attempts: int = Field(..., ge=1)
+    attempt: StrictInt = Field(..., ge=0)
+    max_attempts: StrictInt = Field(..., ge=1)
     error_message: Optional[str] = None
     created_at: str = ""
     updated_at: str = ""
