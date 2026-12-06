@@ -1,0 +1,216 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Proposed Outcome (Not Yet Implemented): ML-Service Serving Layer & Backend Connector",
+    "subtitle": "Hypothetical end state — Standalone FastAPI ml-service wrapping PiiInferenceEngine (spacy_vn_19_ner + VN/EN rules), offset-only batch HTTP contract, fail-closed readiness, typed client SDK & Docker Compose wiring",
+    "visual_preset": "signal-flow",
+    "theme": "dark",
+    "animation": "trace",
+    "views": [
+      {
+        "id": "ch1-caller",
+        "title": "1. Backend / Worker Caller & Typed Client SDK",
+        "narrative": "Future worker/backend code imports MlServiceClient (app/ml_service/client.py) and shared Pydantic contracts (app/contracts/ml_service.py). Client handles Bearer auth, bounded timeouts, safe retries on transient errors, and maps responses to typed offset-only spans without touching raw PDFs.",
+        "focus_nodes": ["backend-caller", "ml-client-sdk", "shared-contracts"]
+      },
+      {
+        "id": "ch2-boundary",
+        "title": "2. Internal Network, Bearer Auth & Fail-Closed Gate",
+        "narrative": "ml-service runs solely on backend_internal (internal: true, zero internet egress). GET /health reports liveness; GET /ready returns 200 only when spacy_vn_19_ner and ML_SERVICE_TOKEN are valid (fail-closed by default; ALLOW_RULE_ONLY_FALLBACK=true opt-in for dev/CI). POST /v1/detect enforces constant-time Bearer token check.",
+        "focus_nodes": ["auth-gate", "ml-fastapi", "health-ready"]
+      },
+      {
+        "id": "ch3-inference",
+        "title": "3. Singleton PiiInferenceEngine & Read-Only Checkpoints",
+        "narrative": "FastAPI lifespan loads PiiInferenceEngine once in RAM from read-only mounted ./checkpoints/spacy_vn_19_ner (no runtime Hugging Face download). Each request batch runs language routing (vi/en/mixed), sliding-window NER + clean VN/EN rules + HybridArbiter, returning offsets + metadata ONLY (no raw PII text in response or logs).",
+        "focus_nodes": ["ml-fastapi", "inference-engine", "checkpoints-ro", "safe-logging"]
+      },
+      {
+        "id": "ch4-out-of-scope",
+        "title": "4. Explicitly Out of Scope (Deferred)",
+        "narrative": "Deferred to later milestones: opf_vn_19 high-RAM loader, EN Presidio / en_core_web_lg neural NER, app/api/ business proxy routes, and full worker OCR/PDF orchestration. The HTTP contract stays stable so swapping models later does not break backend callers.",
+        "focus_nodes": ["deferred-models", "deferred-api"]
+      }
+    ]
+  },
+  "boundaries": [
+    {
+      "id": "bnd-caller",
+      "label": "Caller Side (Future Worker / Backend)",
+      "role": "private-network",
+      "components": ["backend-caller", "ml-client-sdk", "shared-contracts"]
+    },
+    {
+      "id": "bnd-ml-container",
+      "label": "Docker Container: ml-service (backend_internal, Zero Egress, Port 8001 [Assumption])",
+      "role": "trust-boundary",
+      "components": ["auth-gate", "ml-fastapi", "health-ready", "inference-engine", "safe-logging"]
+    },
+    {
+      "id": "bnd-storage",
+      "label": "Read-Only Mounted Weights (No Runtime HF Download)",
+      "role": "vpc",
+      "components": ["checkpoints-ro"]
+    },
+    {
+      "id": "bnd-out-of-scope",
+      "label": "OUT OF SCOPE (Deferred to Later Phases)",
+      "role": "external-zone",
+      "components": ["deferred-models", "deferred-api"]
+    }
+  ],
+  "components": [
+    {
+      "id": "backend-caller",
+      "label": "Worker / Backend Caller",
+      "role": "worker",
+      "layer": 0,
+      "description": "Owns original page text; slices text[start:end] locally after receiving offsets."
+    },
+    {
+      "id": "ml-client-sdk",
+      "label": "MlServiceClient (app/ml_service/client.py)",
+      "role": "backend",
+      "layer": 1,
+      "description": "Typed HTTP client (Assumption: httpx) with Bearer auth, timeout, bounded retry, and typed exceptions."
+    },
+    {
+      "id": "shared-contracts",
+      "label": "Pydantic Contracts (app/contracts/ml_service.py)",
+      "role": "gateway",
+      "layer": 1,
+      "description": "Batch DetectRequest(blocks[]) -> offset-only DetectResponse(results[], no raw PII text)."
+    },
+    {
+      "id": "auth-gate",
+      "label": "Bearer Auth & Startup Gate",
+      "role": "auth",
+      "layer": 2,
+      "description": "Constant-time ML_SERVICE_TOKEN verification (401); fails closed if token/model missing."
+    },
+    {
+      "id": "health-ready",
+      "label": "GET /health & GET /ready",
+      "role": "gateway",
+      "layer": 2,
+      "description": "/health = liveness; /ready = 200 only if spacy_vn_19_ner loaded (or opt-in ALLOW_RULE_ONLY_FALLBACK=true)."
+    },
+    {
+      "id": "ml-fastapi",
+      "label": "FastAPI App (app/ml_service/main.py)",
+      "role": "backend",
+      "layer": 3,
+      "description": "POST /v1/detect (batch blocks, payload size caps, threadpool offload via asyncio.to_thread)."
+    },
+    {
+      "id": "inference-engine",
+      "label": "Singleton PiiInferenceEngine (origin/main)",
+      "role": "backend",
+      "layer": 4,
+      "description": "Existing spacy_vn_19_ner + VN/EN production rules + HybridArbiter + sliding window."
+    },
+    {
+      "id": "safe-logging",
+      "label": "PII-Free SafeFormatter Logs",
+      "role": "auth",
+      "layer": 4,
+      "description": "Logs request_id, block count, latency, model_version only — never raw text or PII values."
+    },
+    {
+      "id": "checkpoints-ro",
+      "label": "./checkpoints/spacy_vn_19_ner (:ro)",
+      "role": "storage",
+      "layer": 5,
+      "description": "Pre-fetched via scripts/hf_models.py; mounted read-only; verified by ModelRegistry."
+    },
+    {
+      "id": "deferred-models",
+      "label": "DEFERRED: opf_vn_19 & EN Presidio NER",
+      "role": "external",
+      "layer": 5,
+      "description": "Out of scope for this milestone; will plug behind PiiInferenceEngine without changing HTTP contract."
+    },
+    {
+      "id": "deferred-api",
+      "label": "DEFERRED: app/api/ Routes & Worker Job",
+      "role": "external",
+      "layer": 0,
+      "description": "Out of scope for this milestone; backend/worker team integrates via MlServiceClient."
+    }
+  ],
+  "connections": [
+    {
+      "from": "backend-caller",
+      "to": "ml-client-sdk",
+      "kind": "sync",
+      "label": "detect_blocks(blocks)"
+    },
+    {
+      "from": "ml-client-sdk",
+      "to": "shared-contracts",
+      "kind": "sync",
+      "label": "Validate req/resp"
+    },
+    {
+      "from": "ml-client-sdk",
+      "to": "auth-gate",
+      "kind": "sync",
+      "label": "POST /v1/detect + Bearer"
+    },
+    {
+      "from": "ml-client-sdk",
+      "to": "health-ready",
+      "kind": "sync",
+      "label": "GET /ready"
+    },
+    {
+      "from": "auth-gate",
+      "to": "ml-fastapi",
+      "kind": "sync",
+      "label": "Authorized"
+    },
+    {
+      "from": "ml-fastapi",
+      "to": "shared-contracts",
+      "kind": "sync",
+      "label": "Offset-only JSON"
+    },
+    {
+      "from": "ml-fastapi",
+      "to": "inference-engine",
+      "kind": "sync",
+      "label": "to_thread(predict)"
+    },
+    {
+      "from": "ml-fastapi",
+      "to": "safe-logging",
+      "kind": "async",
+      "label": "Metadata metrics"
+    },
+    {
+      "from": "health-ready",
+      "to": "inference-engine",
+      "kind": "sync",
+      "label": "Check loaded state"
+    },
+    {
+      "from": "inference-engine",
+      "to": "checkpoints-ro",
+      "kind": "sync",
+      "label": "Load once at startup"
+    },
+    {
+      "from": "deferred-api",
+      "to": "ml-client-sdk",
+      "kind": "fallback",
+      "label": "Future integration"
+    },
+    {
+      "from": "inference-engine",
+      "to": "deferred-models",
+      "kind": "fallback",
+      "label": "Future model plug-in"
+    }
+  ]
+}

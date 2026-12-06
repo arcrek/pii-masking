@@ -1,7 +1,7 @@
 ---
 title: "Bilingual PDF PII Detection & Secure Redaction System Design"
 description: "End-to-end self-hosted CPU architecture and 6-phase implementation plan for bilingual (VI+EN) native/scanned/mixed PDF PII masking with human review, destructive redaction, and independent verification."
-status: pending
+status: in-progress
 priority: P1
 effort: "10w (7-person MVP)"
 branch: main
@@ -40,10 +40,10 @@ End-to-end system design and phased implementation plan for the self-hosted **PI
 
 | # | Phase | Status |
 |---|---|---|
-| 1 | [Phase 1: Contracts, Policy & Schema Foundations](./phase-01-start.md) | Pending |
-| 2 | [Phase 2: Infrastructure, Auth/RBAC & PostgreSQL Job Queue](./phase-02-infra-auth-and-pg-queue.md) | Pending |
-| 3 | [Phase 3: Page-Level 3-Way Extraction, Bilingual OCR & Singleton ML-Service](./phase-03-ocr-routing-and-bilingual-ml-service.md) | Pending |
-| 4 | [Phase 4: Reviewer Web UI & Immutable Revision Locking](./phase-04-reviewer-ui-and-revision-locking.md) | Pending |
+| 1 | [Phase 1: Contracts, Policy & Schema Foundations](./phase-01-start.md) | In Progress |
+| 2 | [Phase 2: Infrastructure, Auth/RBAC & PostgreSQL Job Queue](./phase-02-infra-auth-and-pg-queue.md) | In Progress |
+| 3 | [Phase 3: Page-Level 3-Way Extraction, Bilingual OCR & Singleton ML-Service](./phase-03-ocr-routing-and-bilingual-ml-service.md) | In Progress |
+| 4 | [Phase 4: Reviewer Web UI & Immutable Revision Locking](./phase-04-reviewer-ui-and-revision-locking.md) | In Progress |
 | 5 | [Phase 5: Format-Preserving Destructive Redaction & Independent Verification](./phase-05-destructive-redaction-and-independent-verification.md) | Pending |
 | 6 | [Phase 6: Adversarial Security Suite, Race/Perf Hardening & Release Acceptance](./phase-06-adversarial-security-and-release-acceptance.md) | Pending |
 

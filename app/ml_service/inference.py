@@ -10,18 +10,23 @@ Production hardening:
 
 from __future__ import annotations
 
-import re
-import uuid
 import logging
-from dataclasses import dataclass, asdict
+import re
+import threading
+import uuid
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import Any, Dict, List, Optional
 
 from app.ml_service.hybrid import HybridArbiter, HybridThresholds
-from app.ml_service.rules.vn_rules import extract_vn_production_rules
 from app.ml_service.rules.en_rules import extract_en_production_rules
+from app.ml_service.rules.vn_rules import extract_vn_production_rules
 
 logger = logging.getLogger(__name__)
+
+# Serialize spaCy + pyvi (sklearn_crfsuite.Tagger) inference calls across threads
+# because pyvi reuses a single process-global mutable CRF tagger instance.
+_SPACY_INFERENCE_LOCK = threading.Lock()
 
 # Detect Vietnamese diacritics
 VI_DIACRITICS_REGEX = re.compile(
@@ -58,6 +63,7 @@ class PiiInferenceEngine:
         max_chunk_chars: int = 1500,
         chunk_overlap: int = 200,
         thresholds: Optional[HybridThresholds] = None,
+        checkpoints_dir: Optional[Path | str] = None,
     ) -> None:
         if chunk_overlap <= 0 or chunk_overlap >= max_chunk_chars:
             raise ValueError(
@@ -69,25 +75,68 @@ class PiiInferenceEngine:
         else:
             self.repo_root = Path(repo_root)
 
+        if checkpoints_dir is None:
+            self.checkpoints_dir = self.repo_root / "checkpoints"
+        else:
+            ckpt_root = Path(checkpoints_dir)
+            self.checkpoints_dir = (
+                ckpt_root if ckpt_root.is_absolute() else (self.repo_root / ckpt_root)
+            )
+
         self.model_version = model_version
         self.max_chunk_chars = max_chunk_chars
         self.chunk_overlap = chunk_overlap
         self.arbiter = HybridArbiter(thresholds=thresholds)
         self._spacy_nlp = None
+        self._spacy_lock = _SPACY_INFERENCE_LOCK
+        self._model_load_error: Optional[str] = None
         self._try_load_spacy_model()
 
     def _try_load_spacy_model(self) -> None:
         """Attempt to load the Vietnamese spaCy model from checkpoints."""
-        ckpt_path = self.repo_root / "checkpoints" / "spacy_vn_19_ner"
-        if ckpt_path.is_dir():
-            try:
-                import spacy
-                self._spacy_nlp = spacy.load(str(ckpt_path))
-                logger.info("Successfully loaded spacy_vn_19_ner model from %s", ckpt_path)
-            except ImportError:
-                logger.info("spaCy package not installed; running in rule-based mode.")
-            except Exception as e:
-                logger.warning("Could not load spacy_vn_19_ner from %s: %s", ckpt_path, e)
+        ckpt_path = self.checkpoints_dir / "spacy_vn_19_ner"
+        if not ckpt_path.is_dir():
+            self._model_load_error = "Checkpoint directory 'spacy_vn_19_ner' not found."
+            logger.warning(
+                "Checkpoint directory 'spacy_vn_19_ner' not found at %s; running in rule-based mode.",
+                ckpt_path,
+            )
+            return
+
+        try:
+            import spacy
+        except ImportError:
+            self._model_load_error = "spaCy package is not installed."
+            logger.info("spaCy package not installed; running in rule-based mode.")
+            return
+
+        try:
+            self._spacy_nlp = spacy.load(str(ckpt_path))
+            self._model_load_error = None
+            logger.info("Successfully loaded spacy_vn_19_ner model from %s", ckpt_path)
+        except ImportError as e:
+            self._model_load_error = f"Missing dependency for spacy_vn_19_ner: {type(e).__name__}"
+            logger.warning("Could not load spacy_vn_19_ner from %s: %s", ckpt_path, e)
+        except Exception as e:
+            self._model_load_error = f"Failed to load spacy_vn_19_ner: {type(e).__name__}"
+            logger.warning("Could not load spacy_vn_19_ner from %s: %s", ckpt_path, e)
+
+    @property
+    def is_spacy_loaded(self) -> bool:
+        """Return True if the Vietnamese spaCy NER checkpoint is loaded."""
+        return self._spacy_nlp is not None
+
+    @property
+    def loaded_models(self) -> List[str]:
+        """Return identifiers for currently loaded detection models and rule packs."""
+        if self.is_spacy_loaded:
+            return ["spacy_vn_19_ner", "vn_rules_19", "en_rules_25"]
+        return ["vn_rules_19", "en_rules_25"]
+
+    @property
+    def model_load_error(self) -> Optional[str]:
+        """Return the sanitized model load failure reason, or None if loaded."""
+        return self._model_load_error
 
     def detect_language(self, text: str) -> str:
         """Heuristic language detection: 'vi', 'en', or 'mixed'.
@@ -142,20 +191,21 @@ class PiiInferenceEngine:
             return []
 
         try:
-            doc = self._spacy_nlp(text)
-            results: List[Dict[str, Any]] = []
-            for ent in doc.ents:
-                # Note: spaCy Span objects do not provide calibrated probabilities or
-                # confidence scores without a separate span scorer or threshold component.
-                # We use 1.0 as a non-probabilistic detection sentinel indicator.
-                score = getattr(ent, "confidence", 1.0)
-                results.append({
-                    "start": ent.start_char,
-                    "end": ent.end_char,
-                    "raw_label": ent.label_,
-                    "score": float(score),
-                    "source": "model",
-                })
+            with self._spacy_lock:
+                doc = self._spacy_nlp(text)
+                results: List[Dict[str, Any]] = []
+                for ent in doc.ents:
+                    # Note: spaCy Span objects do not provide calibrated probabilities or
+                    # confidence scores without a separate span scorer or threshold component.
+                    # We use 1.0 as a non-probabilistic detection sentinel indicator.
+                    score = getattr(ent, "confidence", 1.0)
+                    results.append({
+                        "start": ent.start_char,
+                        "end": ent.end_char,
+                        "raw_label": ent.label_,
+                        "score": float(score),
+                        "source": "model",
+                    })
             return results
         except Exception as e:
             logger.error("Error during spaCy model inference: %s", e)

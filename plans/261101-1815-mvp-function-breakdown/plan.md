@@ -1,7 +1,7 @@
 ---
 title: "mvp-function-breakdown"
 description: "Function backlog và phân công MVP PII PDF cho 7 thành viên, 10–11 tuần"
-status: pending
+status: in-progress
 priority: P1
 effort: "10–11 calendar weeks; capacity unconfirmed"
 tags: [pii, pdf, mvp, function-backlog]
@@ -29,7 +29,10 @@ Function codes là work packages; không phải tên hàm code. Đã hoàn tất
 
 | # | Phase | Status |
 |---|-------|--------|
-| 1 | [Phase 1: Start](./phase-01-start.md) | Pending |
+| 1 | [Phase 1: Start](./phase-01-start.md) | In Progress |
+| 2 | [Phase 2: Core MVP](./phase-02-core-mvp.md) | In Progress |
+| 3 | [Phase 3: Hardening & Evaluation](./phase-03-hardening-evaluation.md) | Pending |
+| 4 | [Phase 4: Release Acceptance](./phase-04-release-acceptance.md) | Pending |
 
 ## Success Criteria
 

@@ -15,7 +15,7 @@ English Gravitee 25-label benchmark, Presidio, and OpenPII-Filter.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Dict, Set, Tuple, Optional
+from typing import Dict, Optional, Set, Tuple
 
 TAXONOMY_VERSION = "1.0.0"
 

@@ -19,9 +19,9 @@ import math
 from pathlib import Path
 from typing import Any, Literal, Optional
 
+import pymupdf
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pydantic import BaseModel
-import pymupdf
 
 
 class BoundingBox(BaseModel):

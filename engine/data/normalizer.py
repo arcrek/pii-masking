@@ -10,7 +10,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.contracts.pii_taxonomy import (
     TAXONOMY_VERSION,
-    CanonicalGroup,
     map_raw_label,
 )
 

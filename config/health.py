@@ -7,10 +7,9 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
+from config.logger import configure_global_logging
 from config.system_config import get_config
 
 
@@ -46,6 +45,9 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
 
 def run_health_server(host: str = "0.0.0.0", port: int = 8000) -> None:
     """Run lightweight HTTP server for health checking."""
+    cfg = get_config()
+    configure_global_logging(scrub_pii=cfg.safe_logging)
+    cfg.validate_startup_security(require_jwt=True)
     server_address = (host, port)
     httpd = HTTPServer(server_address, HealthCheckHandler)
     print(f"Health server running on http://{host}:{port}/health (PID {os.getpid()})")
@@ -57,5 +59,5 @@ def run_health_server(host: str = "0.0.0.0", port: int = 8000) -> None:
 
 
 if __name__ == "__main__":
-    port_str = os.environ.get("APP_PORT", "8000")
-    run_health_server(port=int(port_str))
+    cfg = get_config()
+    run_health_server(host=cfg.app_host, port=cfg.app_port)

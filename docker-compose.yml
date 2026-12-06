@@ -1,26 +1,70 @@
-version: '3.8'
-
 # ==============================================================================
 # Docker Compose for PII Detection & Secure PDF Redaction MVP
-# Services: API Server, Background Worker, Private Storage Isolation
+# Services: PostgreSQL 16, API Server, Background Worker, Isolated ML Service
 # ==============================================================================
 
+networks:
+  frontend_net:
+    driver: bridge
+  backend_internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  postgres_data:
+
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pii-masking-postgres
+    restart: unless-stopped
+    networks:
+      - backend_internal
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-pii_masking}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change-this-postgres-password-local-dev}
+      - POSTGRES_DB=${POSTGRES_DB:-pii_masking}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1024M
+
   api:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      target: api
     container_name: pii-masking-api
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - frontend_net
+      - backend_internal
     ports:
       - "8000:8000"
     environment:
-      - APP_ENV=development
+      - APP_ENV=${APP_ENV:-development}
       - SYSTEM_VERSION=0.1.0
-      - API_PORT=8000
+      - APP_PORT=8000
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}
+      - ALLOW_INSECURE_DEV_JWT=${ALLOW_INSECURE_DEV_JWT:-false}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-pii_masking}:${POSTGRES_PASSWORD:-change-this-postgres-password-local-dev}@postgres:5432/${POSTGRES_DB:-pii_masking}}
       - STORAGE_ROOT=/app/storage/private
       - TEMP_STORAGE_DIR=/app/storage/temp
       - SAFE_LOGGING=true
+      - ML_SERVICE_URL=http://ml-service:8001
+      - ML_SERVICE_TOKEN=${ML_SERVICE_TOKEN:-}
     volumes:
       - ./checkpoints:/app/checkpoints:ro
       - ./storage:/app/storage
@@ -39,14 +83,23 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      target: worker
     container_name: pii-masking-worker
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend_internal
     environment:
-      - APP_ENV=development
+      - APP_ENV=${APP_ENV:-development}
       - WORKER_CONCURRENCY=2
+      - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-pii_masking}:${POSTGRES_PASSWORD:-change-this-postgres-password-local-dev}@postgres:5432/${POSTGRES_DB:-pii_masking}}
       - STORAGE_ROOT=/app/storage/private
       - TEMP_STORAGE_DIR=/app/storage/temp
       - SAFE_LOGGING=true
+      - ML_SERVICE_URL=http://ml-service:8001
+      - ML_SERVICE_TOKEN=${ML_SERVICE_TOKEN:-}
     volumes:
       - ./checkpoints:/app/checkpoints:ro
       - ./storage:/app/storage
@@ -56,3 +109,42 @@ services:
         limits:
           cpus: '2.0'
           memory: 4096M
+
+  ml-service:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: ml-service
+    container_name: pii-masking-ml-service
+    restart: unless-stopped
+    networks:
+      - backend_internal
+    command: ["uvicorn", "app.ml_service.main:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
+    environment:
+      - APP_ENV=${APP_ENV:-development}
+      - ML_SERVICE_PORT=8001
+      - ML_SERVICE_TOKEN=${ML_SERVICE_TOKEN:-}
+      - ML_MAX_CONCURRENCY=2
+      - ALLOW_RULE_ONLY_FALLBACK=${ALLOW_RULE_ONLY_FALLBACK:-false}
+      - CHECKPOINTS_DIR=/app/checkpoints
+      - SAFE_LOGGING=true
+    volumes:
+      - ./checkpoints:/app/checkpoints:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/ready"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2048M

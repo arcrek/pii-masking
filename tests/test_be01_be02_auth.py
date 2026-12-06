@@ -6,9 +6,9 @@ import time
 import unittest
 
 from app.security.auth import (
+    LoginRateLimiter,
     hash_password,
     verify_password,
-    LoginRateLimiter,
 )
 from app.security.session import (
     SessionManager,

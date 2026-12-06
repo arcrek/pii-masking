@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Contracts and data foundations"
-status: todo
+status: in-progress
 ---
 
 # Contracts and data foundations
@@ -14,9 +14,9 @@ Mốc P1; xem lịch và hợp đồng trong [Function breakdown](./function-bre
 - [ ] CORE-01 — Chốt chính sách PII (owner CS1, reviewer ML1).
 - [ ] CORE-02 — Chốt hợp đồng tài liệu và tọa độ (owner SE3, reviewer SE4).
 - [ ] CORE-03 — Chốt hợp đồng API và tác vụ (owner SE2, reviewer CS1).
-- [ ] DATA-01 — Khảo sát dữ liệu và giấy phép (owner SE4, reviewer CS1).
-- [ ] DATA-02 — Chuẩn hóa annotation (owner SE4, reviewer ML1).
-- [ ] DATA-03 — Tách train/validation/test (owner SE4, reviewer ML1).
+- [x] DATA-01 — Khảo sát dữ liệu và giấy phép (owner SE4, reviewer CS1).
+- [x] DATA-02 — Chuẩn hóa annotation (owner SE4, reviewer ML1).
+- [x] DATA-03 — Tách train/validation/test (owner SE4, reviewer ML1).
 - [ ] QA-01 — Ma trận nghiệm thu và ngưỡng chất lượng (owner CS1, reviewer ML1).
 - [x] OPS-01 — Môi trường và cấu hình phiên bản (owner SE2, reviewer CS1).
 

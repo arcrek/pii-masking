@@ -14,43 +14,49 @@ except ImportError:  # pragma: no cover - optional until Phase 2 runtime deps
     cv2 = None
     np = None
 
-from app.contracts.pii_taxonomy import (
-    TAXONOMY_VERSION,
-    CanonicalGroup,
-    EXCLUDED_LABELS,
-    map_raw_label,
-)
-from app.contracts.geometry import (
-    AffineMatrix2D,
-    VisualRect,
-    UnrotRect,
-    build_page_transforms,
-    visual_to_unrot_rect,
-    unrot_to_visual_rect,
-    ocr_quad_to_visual_rect,
-    ocr_bbox_to_visual_rect,
-    unrot_to_pdf_user_rect,
-    pdf_user_to_unrot_rect,
-    merge_line_rects,
-    clamp_and_pad_rect,
-)
-from app.contracts.document_ir import (
-    PageClassification,
-    PageQuality,
-    TokenIR,
-    CanonicalEntity,
-    RegionPayload,
-    PageIR,
-)
+from pydantic import ValidationError
+
 from app.contracts.api import (
     ApiErrorResponse,
     DocumentUploadResponse,
+    ExportRequest,
     ExportResponse,
     JobStatusResponse,
+    RegionUpdatePayload,
+    ReviewRevisionCreateRequest,
+    ReviewRevisionResponse,
+)
+from app.contracts.document_ir import (
+    CanonicalEntity,
+    PageClassification,
+    PageIR,
+    PageQuality,
+    RegionPayload,
+    TokenIR,
+)
+from app.contracts.geometry import (
+    AffineMatrix2D,
+    UnrotRect,
+    VisualRect,
+    build_page_transforms,
+    clamp_and_pad_rect,
+    merge_line_rects,
+    ocr_bbox_to_visual_rect,
+    ocr_quad_to_visual_rect,
+    pdf_user_to_unrot_rect,
+    unrot_to_pdf_user_rect,
+    unrot_to_visual_rect,
+    visual_to_unrot_rect,
+)
+from app.contracts.pii_taxonomy import (
+    EXCLUDED_LABELS,
+    TAXONOMY_VERSION,
+    CanonicalGroup,
+    map_raw_label,
 )
 from app.db.models import SQL_SCHEMA_DDL
-from evaluation.prepare_vn_data import OPENPII_19_LABELS
 from evaluation.metrics import GRAVITEE_25_LABELS
+from evaluation.prepare_vn_data import OPENPII_19_LABELS
 
 
 class TestPhase01Contracts(unittest.TestCase):
@@ -88,7 +94,7 @@ class TestPhase01Contracts(unittest.TestCase):
 
     def test_core02_geometry_corner_coordinates(self) -> None:
         """Verify concrete corner-coordinate mappings for 0, 90, 180, 270 clockwise rotations.
-        
+
         Cross-checks PyMuPDF coordinate convention on page (W=612, H=792):
         - 0 deg:   Identity mapping
         - 90 deg:  vx = H - uy, vy = ux
@@ -264,7 +270,7 @@ class TestPhase01Contracts(unittest.TestCase):
             document_id="doc-001",
             filename="sample.pdf",
             file_size_bytes=1024,
-            status="QUEUED",
+            status="PENDING_INTAKE",
             created_at="2026-11-28T10:00:00Z",
             job_id="job-01",
         )
@@ -514,3 +520,397 @@ class TestPhase01Contracts(unittest.TestCase):
             cropbox=[50.0, 60.0, 562.0, 732.0],
         )
         self.assertIsNone(page_no_media.to_dict()["mediabox"])
+
+    def test_core03_pydantic_all_models_serialization_and_json_roundtrip(self) -> None:
+        """Verify all 8 CORE-03 Pydantic v2 API models serialize and round-trip JSON."""
+        region = RegionUpdatePayload(
+            region_id="reg-001",
+            status="ACCEPTED",
+            canonical_group="PERSON",
+            visual_rects=[[10.0, 20.0, 110.0, 45.0], [10.0, 50.0, 80.0, 75.0]],
+        )
+        models = [
+            ApiErrorResponse(
+                error_code="VALIDATION_ERROR",
+                message="Invalid payload",
+                details={"field": "revision_no"},
+            ),
+            DocumentUploadResponse(
+                document_id="doc-001",
+                filename="contract.pdf",
+                file_size_bytes=0,
+                status="PENDING_INTAKE",
+                created_at="2026-12-06T00:00:00Z",
+                job_id="job-001",
+            ),
+            region,
+            ReviewRevisionCreateRequest(
+                regions=[region],
+                comment="Reviewer verified PERSON span",
+            ),
+            ReviewRevisionResponse(
+                revision_no=1,
+                document_id="doc-001",
+                status="DRAFT",
+                created_at="2026-12-06T00:01:00Z",
+            ),
+            ExportRequest(
+                revision_no=2,
+                idempotency_key="exp-doc-001-rev-2",
+            ),
+            ExportResponse(
+                export_id="exp-001",
+                document_id="doc-001",
+                revision_no=2,
+                download_url="/api/v1/exports/exp-001/download",
+                sha256_checksum="a" * 64,
+                verification_status="PASS",
+                created_at="2026-12-06T00:02:00Z",
+            ),
+            JobStatusResponse(
+                job_id="job-001",
+                document_id="doc-001",
+                job_type="EXPORT",
+                status="SUCCEEDED",
+                attempt=0,
+                max_attempts=3,
+                error_message=None,
+                created_at="2026-12-06T00:00:00Z",
+                updated_at="2026-12-06T00:02:00Z",
+            ),
+        ]
+
+        for model in models:
+            self.assertEqual(model.to_dict(), model.model_dump())
+            raw_json = model.model_dump_json()
+            reconstructed = type(model).model_validate_json(raw_json)
+            self.assertEqual(reconstructed, model)
+            self.assertEqual(reconstructed.to_dict(), model.to_dict())
+
+    def test_core03_pydantic_rejects_unknown_extra_fields(self) -> None:
+        """Verify extra='forbid' rejects unknown fields on every CORE-03 API contract."""
+        valid_payloads = [
+            (ApiErrorResponse, {"error_code": "ERR", "message": "Boom"}),
+            (
+                DocumentUploadResponse,
+                {
+                    "document_id": "doc-1",
+                    "filename": "a.pdf",
+                    "file_size_bytes": 128,
+                    "status": "ANALYZED",
+                    "created_at": "2026-12-06T00:00:00Z",
+                    "job_id": "job-1",
+                },
+            ),
+            (RegionUpdatePayload, {"region_id": "reg-1", "status": "MANUAL"}),
+            (
+                ReviewRevisionCreateRequest,
+                {"regions": [{"region_id": "reg-1", "status": "PROPOSED"}]},
+            ),
+            (
+                ReviewRevisionResponse,
+                {
+                    "revision_no": 1,
+                    "document_id": "doc-1",
+                    "status": "LOCKED",
+                    "created_at": "2026-12-06T00:00:00Z",
+                },
+            ),
+            (ExportRequest, {"revision_no": 1}),
+            (
+                ExportResponse,
+                {
+                    "export_id": "exp-1",
+                    "document_id": "doc-1",
+                    "revision_no": 1,
+                    "download_url": "/api/v1/download/exp-1",
+                    "sha256_checksum": "0" * 64,
+                    "verification_status": "INCONCLUSIVE",
+                    "created_at": "2026-12-06T00:00:00Z",
+                },
+            ),
+            (
+                JobStatusResponse,
+                {
+                    "job_id": "job-1",
+                    "document_id": "doc-1",
+                    "job_type": "ANALYZE",
+                    "status": "QUEUED",
+                    "attempt": 0,
+                    "max_attempts": 3,
+                },
+            ),
+        ]
+
+        for model_cls, payload in valid_payloads:
+            with self.subTest(model=model_cls.__name__):
+                with self.assertRaises(ValidationError):
+                    model_cls(**payload, unexpected_extra_field="nope")
+
+    def test_core03_pydantic_rejects_invalid_enums_and_bounds(self) -> None:
+        """Verify Literal enums and numeric bounds reject out-of-contract payloads."""
+        # Invalid DocumentUploadResponse.status (e.g., JobStatus 'QUEUED' or unknown)
+        with self.assertRaises(ValidationError):
+            DocumentUploadResponse(
+                document_id="doc-1",
+                filename="a.pdf",
+                file_size_bytes=100,
+                status="QUEUED",  # type: ignore[arg-type]
+                created_at="2026-12-06T00:00:00Z",
+                job_id="job-1",
+            )
+
+        # Negative file_size_bytes
+        with self.assertRaises(ValidationError):
+            DocumentUploadResponse(
+                document_id="doc-1",
+                filename="a.pdf",
+                file_size_bytes=-1,
+                status="PENDING_INTAKE",
+                created_at="2026-12-06T00:00:00Z",
+                job_id="job-1",
+            )
+
+        # Invalid RegionUpdatePayload.status
+        with self.assertRaises(ValidationError):
+            RegionUpdatePayload(region_id="reg-1", status="UNKNOWN")  # type: ignore[arg-type]
+
+        # Invalid ReviewRevisionResponse.status, revision_no < 1, regions_count < 0
+        with self.assertRaises(ValidationError):
+            ReviewRevisionResponse(
+                revision_no=1,
+                document_id="doc-1",
+                status="ARCHIVED",  # type: ignore[arg-type]
+                created_at="2026-12-06T00:00:00Z",
+            )
+        with self.assertRaises(ValidationError):
+            ReviewRevisionResponse(
+                revision_no=0,
+                document_id="doc-1",
+                status="DRAFT",
+                created_at="2026-12-06T00:00:00Z",
+            )
+        with self.assertRaises(ValidationError):
+            ReviewRevisionResponse(
+                revision_no=1,
+                document_id="doc-1",
+                status="DRAFT",
+                created_at="2026-12-06T00:00:00Z",
+                regions_count=-1,
+            )
+
+        # ExportRequest revision_no < 1
+        with self.assertRaises(ValidationError):
+            ExportRequest(revision_no=0)
+
+        # ExportResponse invalid verification_status and revision_no < 1
+        with self.assertRaises(ValidationError):
+            ExportResponse(
+                export_id="exp-1",
+                document_id="doc-1",
+                revision_no=1,
+                download_url="/api/v1/download/exp-1",
+                sha256_checksum="abc",
+                verification_status="UNKNOWN",  # type: ignore[arg-type]
+                created_at="2026-12-06T00:00:00Z",
+            )
+        with self.assertRaises(ValidationError):
+            ExportResponse(
+                export_id="exp-1",
+                document_id="doc-1",
+                revision_no=0,
+                download_url="/api/v1/download/exp-1",
+                sha256_checksum="abc",
+                verification_status="FAIL",
+                created_at="2026-12-06T00:00:00Z",
+            )
+
+        # JobStatusResponse invalid job_type, status, attempt < 0, max_attempts < 1
+        with self.assertRaises(ValidationError):
+            JobStatusResponse(
+                job_id="job-1",
+                document_id="doc-1",
+                job_type="DELETE",  # type: ignore[arg-type]
+                status="QUEUED",
+                attempt=0,
+                max_attempts=3,
+            )
+        with self.assertRaises(ValidationError):
+            JobStatusResponse(
+                job_id="job-1",
+                document_id="doc-1",
+                job_type="ANALYZE",
+                status="DONE",  # type: ignore[arg-type]
+                attempt=0,
+                max_attempts=3,
+            )
+        with self.assertRaises(ValidationError):
+            JobStatusResponse(
+                job_id="job-1",
+                document_id="doc-1",
+                job_type="ANALYZE",
+                status="QUEUED",
+                attempt=-1,
+                max_attempts=3,
+            )
+        with self.assertRaises(ValidationError):
+            JobStatusResponse(
+                job_id="job-1",
+                document_id="doc-1",
+                job_type="ANALYZE",
+                status="QUEUED",
+                attempt=0,
+                max_attempts=0,
+            )
+
+    def test_core03_pydantic_region_visual_rects_validation(self) -> None:
+        """Verify visual_rects enforces 4 finite floats with x1 > x0 and y1 > y0."""
+        # Valid payloads: None, empty list, valid 4-float rects
+        self.assertIsNone(RegionUpdatePayload(region_id="r0", status="REJECTED").visual_rects)
+        self.assertEqual(
+            RegionUpdatePayload(region_id="r1", status="REJECTED", visual_rects=[]).visual_rects,
+            [],
+        )
+        valid = RegionUpdatePayload(
+            region_id="r2",
+            status="MANUAL",
+            visual_rects=[[0.0, 0.0, 10.5, 20.5], [15.0, 30.0, 45.0, 60.0]],
+        )
+        self.assertEqual(len(valid.visual_rects or []), 2)
+
+        invalid_rect_cases = [
+            ("too_short", [[10.0, 20.0, 30.0]]),
+            ("too_long", [[10.0, 20.0, 30.0, 40.0, 50.0]]),
+            ("x1_equals_x0", [[50.0, 10.0, 50.0, 40.0]]),
+            ("x1_less_than_x0", [[100.0, 10.0, 50.0, 40.0]]),
+            ("y1_equals_y0", [[10.0, 40.0, 50.0, 40.0]]),
+            ("y1_less_than_y0", [[10.0, 80.0, 50.0, 40.0]]),
+            ("nan_coord", [[float("nan"), 10.0, 50.0, 40.0]]),
+            ("pos_inf_coord", [[10.0, 10.0, float("inf"), 40.0]]),
+            ("neg_inf_coord", [[float("-inf"), 10.0, 50.0, 40.0]]),
+            ("bool_coords", [[False, False, True, True]]),
+        ]
+        for label, bad_rects in invalid_rect_cases:
+            with self.subTest(case=label):
+                with self.assertRaises(ValidationError):
+                    RegionUpdatePayload(
+                        region_id="r-bad",
+                        status="ACCEPTED",
+                        visual_rects=bad_rects,
+                    )
+
+        # Integer coordinates remain valid, while JSON booleans in rects or ints fail
+        int_coord_region = RegionUpdatePayload(
+            region_id="r-int-coords",
+            status="ACCEPTED",
+            visual_rects=[[0, 0, 10, 20]],
+        )
+        self.assertEqual(int_coord_region.visual_rects, [[0.0, 0.0, 10.0, 20.0]])
+
+        with self.assertRaises(ValidationError):
+            RegionUpdatePayload.model_validate_json(
+                '{"region_id":"r-bool","status":"ACCEPTED","visual_rects":[[false,false,true,true]]}'
+            )
+        with self.assertRaises(ValidationError):
+            ExportRequest(revision_no=True)  # type: ignore[arg-type]
+        with self.assertRaises(ValidationError):
+            ExportRequest.model_validate_json('{"revision_no": true}')
+        with self.assertRaises(ValidationError):
+            DocumentUploadResponse(
+                document_id="doc-bool",
+                filename="a.pdf",
+                file_size_bytes=True,  # type: ignore[arg-type]
+                status="PENDING_INTAKE",
+                created_at="2026-12-06T00:00:00Z",
+                job_id="job-bool",
+            )
+        with self.assertRaises(ValidationError):
+            JobStatusResponse(
+                job_id="j-bool",
+                document_id="d-bool",
+                job_type="ANALYZE",
+                status="QUEUED",
+                attempt=False,  # type: ignore[arg-type]
+                max_attempts=True,  # type: ignore[arg-type]
+            )
+
+    def test_core03_orm_metadata_matches_sql_schema_ddl(self) -> None:
+        """Verify SQLAlchemy Base.metadata matches all 12 tables and partial unique indexes."""
+        try:
+            import sqlalchemy  # noqa: F401
+        except ImportError:
+            self.skipTest("sqlalchemy is not installed in this environment")
+
+        import app.db.models as db_models
+
+        base = getattr(db_models, "Base", None)
+        self.assertIsNotNone(base, "SQLAlchemy Base ORM metadata must be defined in app.db.models")
+
+        expected_tables = {
+            "users",
+            "sessions",
+            "login_rate_limits",
+            "documents",
+            "document_pages",
+            "detected_entities",
+            "review_revisions",
+            "review_regions",
+            "jobs",
+            "export_artifacts",
+            "verification_reports",
+            "audit_logs",
+        }
+        metadata = base.metadata
+        self.assertEqual(set(metadata.tables.keys()), expected_tables)
+
+        for table_name in expected_tables:
+            self.assertRegex(
+                SQL_SCHEMA_DDL,
+                rf"CREATE TABLE IF NOT EXISTS {table_name}\b",
+                f"Table {table_name} must exist in SQL_SCHEMA_DDL",
+            )
+
+        rev_indexes = {idx.name: idx for idx in metadata.tables["review_revisions"].indexes}
+        self.assertIn("uq_one_draft_per_doc", rev_indexes)
+        self.assertIn("uq_one_draft_per_doc", SQL_SCHEMA_DDL)
+        draft_idx = rev_indexes["uq_one_draft_per_doc"]
+        self.assertTrue(draft_idx.unique)
+        draft_pg_where = (
+            draft_idx.dialect_options.get("postgresql", {}).get("where")
+            if hasattr(draft_idx, "dialect_options")
+            else None
+        )
+        if draft_pg_where is None and hasattr(draft_idx, "dialect_kwargs"):
+            draft_pg_where = draft_idx.dialect_kwargs.get("postgresql_where")
+        self.assertIsNotNone(draft_pg_where, "uq_one_draft_per_doc must define postgresql_where")
+
+        job_indexes = {idx.name: idx for idx in metadata.tables["jobs"].indexes}
+        self.assertIn("uq_jobs_active_idempotency", job_indexes)
+        self.assertIn("uq_jobs_active_idempotency", SQL_SCHEMA_DDL)
+        idemp_idx = job_indexes["uq_jobs_active_idempotency"]
+        self.assertTrue(idemp_idx.unique)
+        idemp_pg_where = (
+            idemp_idx.dialect_options.get("postgresql", {}).get("where")
+            if hasattr(idemp_idx, "dialect_options")
+            else None
+        )
+        if idemp_pg_where is None and hasattr(idemp_idx, "dialect_kwargs"):
+            idemp_pg_where = idemp_idx.dialect_kwargs.get("postgresql_where")
+        self.assertIsNotNone(
+            idemp_pg_where,
+            "uq_jobs_active_idempotency must define postgresql_where",
+        )
+
+        self.assertIn("idx_jobs_active", job_indexes)
+        self.assertIn("idx_jobs_active", SQL_SCHEMA_DDL)
+        active_idx = job_indexes["idx_jobs_active"]
+        self.assertFalse(active_idx.unique)
+        self.assertEqual([c.name for c in active_idx.columns], ["status", "available_at"])
+        active_pg_where = (
+            active_idx.dialect_options.get("postgresql", {}).get("where")
+            if hasattr(active_idx, "dialect_options")
+            else None
+        )
+        if active_pg_where is None and hasattr(active_idx, "dialect_kwargs"):
+            active_pg_where = active_idx.dialect_kwargs.get("postgresql_where")
+        self.assertIsNotNone(active_pg_where, "idx_jobs_active must define postgresql_where")

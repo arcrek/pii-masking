@@ -1,7 +1,7 @@
 ---
 phase: 1
 title: "Phase 1: Contracts, Policy & Schema Foundations"
-status: todo
+status: in-progress
 priority: P1
 effort: "1w"
 dependencies: []
@@ -85,8 +85,8 @@ Lock the exact cross-module data contracts — canonical 6-group bilingual PII p
 ## Todo
 
 - [ ] Implement `app/contracts/pii_taxonomy.py` with 100% coverage of `OPENPII_19_LABELS` and `GRAVITEE_25_LABELS` and confirm `CORE-01` excluded-label policy with CS1
-- [ ] Implement `app/contracts/geometry.py` with 0°/90°/180°/270° + non-zero `CropBox` + deskew round-trip tests
-- [ ] Implement `app/contracts/document_ir.py` and `app/contracts/api.py`
+- [x] Implement `app/contracts/geometry.py` with 0°/90°/180°/270° + non-zero `CropBox` + deskew round-trip tests
+- [x] Implement `app/contracts/document_ir.py` and `app/contracts/api.py`
 - [ ] Implement `app/db/models.py` and Alembic migration `0001_initial_schema.py` with partial unique indexes and `max_attempts`
 - [ ] Add `checkpoints/en_gravitee_25_label_space.json` and update `config/model_registry.py` + `configs/models.json`
 - [ ] Write `docs/architecture/system-design-contracts.md` (`CORE-01/02/03` & `QA-01`)

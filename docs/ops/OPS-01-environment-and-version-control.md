@@ -11,7 +11,7 @@
 
 ## 1. Mục tiêu và Tiêu chuẩn Nghiệm thu (Acceptance Criteria)
 
-Theo đặc tả hệ thống tại `plans/261101-1815-mvp-function-breakdown/function-breakdown.md` và `tuan1.md`:
+Theo đặc tả hệ thống tại `plans/261101-1815-mvp-function-breakdown/function-breakdown.md` và `docs/schedule/tuan1.md`:
 1. **Khởi chạy tái lập (Reproducible Runtime)**: Toàn bộ thành viên (Backend, Frontend, ML, Security, OCR, Data) có thể khởi chạy môi trường phát triển nhất quán trên máy cá nhân, server riêng và Google Colab Pro.
 2. **Quản lý phiên bản Model và Config (Version Pinning)**: Cấu hình hệ thống, pipeline xử lý và các mô hình học máy (NER, OPF, Rule-based) được định danh phiên bản rõ ràng theo chuẩn Semantic Versioning (`x.y.z`), lưu vết trong `configs/models.json` và quản lý qua `ModelRegistry`.
 3. **Bảo mật Secret & Dữ liệu nhạy cảm (Zero-Secret Hygiene)**: Không bao giờ commit credential, token, private key hoặc dữ liệu nhạy cảm vào git hay in raw secret/PII ra log/artifact. Cung cấp công cụ rà soát tự động `scripts/check_secrets.py`.

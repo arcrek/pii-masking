@@ -19,7 +19,32 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
+
+try:
+    from sqlalchemy import (
+        JSON,
+        BigInteger,
+        Boolean,
+        DateTime,
+        Double,
+        ForeignKey,
+        Index,
+        Integer,
+        String,
+        Text,
+        UniqueConstraint,
+        false,
+        func,
+        text,
+        true,
+    )
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+    _SQLALCHEMY_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional when running DDL-only tests without SQLAlchemy
+    _SQLALCHEMY_AVAILABLE = False
 
 # PostgreSQL 16 DDL Scripts with Partial Unique Indexes
 SQL_SCHEMA_DDL = """
@@ -231,3 +256,434 @@ class JobModel:
     idempotency_key: Optional[str] = None
     error_message: Optional[str] = None
     created_at: Optional[datetime.datetime] = None
+
+
+if _SQLALCHEMY_AVAILABLE:
+    JSONB_TYPE = JSON().with_variant(JSONB(), "postgresql")
+
+    class Base(DeclarativeBase):
+        """Declarative base for all CORE-03 SQLAlchemy 2.x ORM models."""
+
+        pass
+
+    class UserORM(Base):
+        """ORM model for `users` table."""
+
+        __tablename__ = "users"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+        password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+        role: Mapped[str] = mapped_column(
+            String(32),
+            nullable=False,
+            default="reviewer",
+            server_default=text("'reviewer'"),
+        )
+        is_active: Mapped[bool] = mapped_column(
+            Boolean,
+            nullable=False,
+            default=True,
+            server_default=true(),
+        )
+        created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+        updated_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class SessionORM(Base):
+        """ORM model for `sessions` table."""
+
+        __tablename__ = "sessions"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        user_id: Mapped[str] = mapped_column(
+            String(36),
+            ForeignKey("users.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+        token_jti: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+        ip_address: Mapped[str] = mapped_column(String(45), nullable=False)
+        user_agent: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+        is_revoked: Mapped[bool] = mapped_column(
+            Boolean,
+            nullable=False,
+            default=False,
+            server_default=false(),
+        )
+        expires_at: Mapped[datetime.datetime] = mapped_column(
+            DateTime(timezone=True),
+            nullable=False,
+        )
+        created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class LoginRateLimitORM(Base):
+        """ORM model for `login_rate_limits` table."""
+
+        __tablename__ = "login_rate_limits"
+
+        key: Mapped[str] = mapped_column(String(128), primary_key=True)
+        attempts: Mapped[int] = mapped_column(
+            Integer,
+            nullable=False,
+            default=1,
+            server_default=text("1"),
+        )
+        locked_until: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+        )
+        last_attempt_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class DocumentORM(Base):
+        """ORM model for `documents` table."""
+
+        __tablename__ = "documents"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        owner_id: Mapped[str] = mapped_column(
+            String(36),
+            ForeignKey("users.id"),
+            nullable=False,
+        )
+        original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+        file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+        sha256_checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+        status: Mapped[str] = mapped_column(
+            String(32),
+            nullable=False,
+            default="PENDING_INTAKE",
+            server_default=text("'PENDING_INTAKE'"),
+        )
+        page_count: Mapped[int] = mapped_column(
+            Integer,
+            nullable=False,
+            default=0,
+            server_default=text("0"),
+        )
+        storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
+        deleted_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+        )
+        created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+        updated_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class DocumentPageORM(Base):
+        """ORM model for `document_pages` table."""
+
+        __tablename__ = "document_pages"
+        __table_args__ = (
+            UniqueConstraint("document_id", "page_number", name="uq_doc_page"),
+        )
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        document_id: Mapped[str] = mapped_column(
+            String(36),
+            ForeignKey("documents.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+        page_number: Mapped[int] = mapped_column(Integer, nullable=False)
+        classification: Mapped[str] = mapped_column(String(32), nullable=False)
+        quality: Mapped[str] = mapped_column(
+            String(32),
+            nullable=False,
+            default="OK",
+            server_default=text("'OK'"),
+        )
+        unrot_width: Mapped[float] = mapped_column(Double, nullable=False)
+        unrot_height: Mapped[float] = mapped_column(Double, nullable=False)
+        visual_width: Mapped[float] = mapped_column(Double, nullable=False)
+        visual_height: Mapped[float] = mapped_column(Double, nullable=False)
+        rotation_deg: Mapped[int] = mapped_column(
+            Integer,
+            nullable=False,
+            default=0,
+            server_default=text("0"),
+        )
+        mediabox: Mapped[Optional[Any]] = mapped_column(JSONB_TYPE, nullable=True)
+        cropbox: Mapped[Optional[Any]] = mapped_column(JSONB_TYPE, nullable=True)
+        has_untrusted_ocr_layer: Mapped[bool] = mapped_column(
+            Boolean,
+            nullable=False,
+            default=False,
+            server_default=false(),
+        )
+        preview_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+        created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class DetectedEntityORM(Base):
+        """ORM model for `detected_entities` table."""
+
+        __tablename__ = "detected_entities"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        document_id: Mapped[str] = mapped_column(
+            String(36),
+            ForeignKey("documents.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+        page_number: Mapped[int] = mapped_column(Integer, nullable=False)
+        raw_label: Mapped[str] = mapped_column(String(64), nullable=False)
+        canonical_group: Mapped[str] = mapped_column(String(32), nullable=False)
+        char_start: Mapped[int] = mapped_column(Integer, nullable=False)
+        char_end: Mapped[int] = mapped_column(Integer, nullable=False)
+        text_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+        confidence_score: Mapped[float] = mapped_column(Double, nullable=False)
+        source: Mapped[str] = mapped_column(String(32), nullable=False)
+        model_version: Mapped[str] = mapped_column(String(32), nullable=False)
+        created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class ReviewRevisionORM(Base):
+        """ORM model for `review_revisions` table."""
+
+        __tablename__ = "review_revisions"
+        __table_args__ = (
+            UniqueConstraint("document_id", "revision_no", name="uq_doc_revision"),
+            Index(
+                "uq_one_draft_per_doc",
+                "document_id",
+                unique=True,
+                postgresql_where=text("status = 'DRAFT'"),
+            ),
+        )
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        document_id: Mapped[str] = mapped_column(
+            String(36),
+            ForeignKey("documents.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+        revision_no: Mapped[int] = mapped_column(
+            Integer,
+            nullable=False,
+            default=1,
+            server_default=text("1"),
+        )
+        status: Mapped[str] = mapped_column(
+            String(32),
+            nullable=False,
+            default="DRAFT",
+            server_default=text("'DRAFT'"),
+        )
+        pipeline_version: Mapped[str] = mapped_column(
+            String(32),
+            nullable=False,
+            default="1.0.0",
+            server_default=text("'1.0.0'"),
+        )
+        model_version: Mapped[str] = mapped_column(
+            String(32),
+            nullable=False,
+            default="1.0.0",
+            server_default=text("'1.0.0'"),
+        )
+        locked_by_user_id: Mapped[Optional[str]] = mapped_column(
+            String(36),
+            ForeignKey("users.id"),
+            nullable=True,
+        )
+        locked_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+        )
+        created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class ReviewRegionORM(Base):
+        """ORM model for `review_regions` table."""
+
+        __tablename__ = "review_regions"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        revision_id: Mapped[str] = mapped_column(
+            String(36),
+            ForeignKey("review_revisions.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+        entity_id: Mapped[Optional[str]] = mapped_column(
+            String(36),
+            ForeignKey("detected_entities.id", ondelete="SET NULL"),
+            nullable=True,
+        )
+        page_number: Mapped[int] = mapped_column(Integer, nullable=False)
+        canonical_group: Mapped[str] = mapped_column(String(32), nullable=False)
+        visual_rects: Mapped[Any] = mapped_column(JSONB_TYPE, nullable=False)
+        status: Mapped[str] = mapped_column(
+            String(32),
+            nullable=False,
+            default="PROPOSED",
+            server_default=text("'PROPOSED'"),
+        )
+        provenance: Mapped[str] = mapped_column(
+            String(32),
+            nullable=False,
+            default="auto",
+            server_default=text("'auto'"),
+        )
+        created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class JobORM(Base):
+        """ORM model for `jobs` table."""
+
+        __tablename__ = "jobs"
+        __table_args__ = (
+            Index(
+                "idx_jobs_active",
+                "status",
+                "available_at",
+                postgresql_where=text("status IN ('QUEUED', 'RUNNING')"),
+            ),
+            Index(
+                "uq_jobs_active_idempotency",
+                "idempotency_key",
+                unique=True,
+                postgresql_where=text("status IN ('QUEUED', 'RUNNING', 'SUCCEEDED')"),
+            ),
+        )
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        document_id: Mapped[str] = mapped_column(
+            String(36),
+            ForeignKey("documents.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+        job_type: Mapped[str] = mapped_column(String(32), nullable=False)
+        status: Mapped[str] = mapped_column(
+            String(32),
+            nullable=False,
+            default="QUEUED",
+            server_default=text("'QUEUED'"),
+        )
+        attempt: Mapped[int] = mapped_column(
+            Integer,
+            nullable=False,
+            default=0,
+            server_default=text("0"),
+        )
+        max_attempts: Mapped[int] = mapped_column(
+            Integer,
+            nullable=False,
+            default=3,
+            server_default=text("3"),
+        )
+        available_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+        lease_expires_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+        )
+        idempotency_key: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+        error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+        created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+        updated_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class ExportArtifactORM(Base):
+        """ORM model for `export_artifacts` table."""
+
+        __tablename__ = "export_artifacts"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        document_id: Mapped[str] = mapped_column(
+            String(36),
+            ForeignKey("documents.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+        revision_id: Mapped[str] = mapped_column(
+            String(36),
+            ForeignKey("review_revisions.id"),
+            nullable=False,
+        )
+        storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
+        sha256_checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+        file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+        created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class VerificationReportORM(Base):
+        """ORM model for `verification_reports` table."""
+
+        __tablename__ = "verification_reports"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        export_id: Mapped[str] = mapped_column(
+            String(36),
+            ForeignKey("export_artifacts.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+        overall_status: Mapped[str] = mapped_column(String(32), nullable=False)
+        details: Mapped[Any] = mapped_column(JSONB_TYPE, nullable=False)
+        created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
+
+    class AuditLogORM(Base):
+        """ORM model for `audit_logs` table (PII-free audit trail)."""
+
+        __tablename__ = "audit_logs"
+
+        id: Mapped[str] = mapped_column(String(36), primary_key=True)
+        user_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+        action: Mapped[str] = mapped_column(String(64), nullable=False)
+        resource_type: Mapped[str] = mapped_column(String(32), nullable=False)
+        resource_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+        status: Mapped[str] = mapped_column(String(32), nullable=False)
+        metadata_: Mapped[Optional[Any]] = mapped_column("metadata", JSONB_TYPE, nullable=True)
+        timestamp: Mapped[Optional[datetime.datetime]] = mapped_column(
+            DateTime(timezone=True),
+            nullable=True,
+            server_default=func.current_timestamp(),
+        )
