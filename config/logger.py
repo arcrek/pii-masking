@@ -18,42 +18,86 @@ MANAGED_GLOBAL_LOGGERS: tuple[str, ...] = (
     "uvicorn.error",
     "sqlalchemy",
     "sqlalchemy.engine",
+    "sqlalchemy.engine.Engine",
     "httpx",
     "httpcore",
 )
 
 # Regex patterns for sensitive credentials and tokens
 _SECRET_KEY_NAMES = (
-    r"password|passwd|pwd|secret_key|secret|api_key|apikey|access_token|"
-    r"refresh_token|auth_token|private_key|jwt_secret_key|ml_service_token|token"
+    r"password|passwd|pwd|secret_key|secret|x-api-key|x_api_key|api-key|api_key|apikey|"
+    r"access_token|refresh_token|auth_token|private_key|jwt_secret_key|ml_service_token|token"
 )
 
 SECRET_PATTERNS = [
-    # Bearer tokens and full Authorization headers (HTTP line and JSON/dict forms)
-    (re.compile(r"(Bearer\s+)[A-Za-z0-9_\-\.]{10,}", re.IGNORECASE), r"\1[REDACTED_TOKEN]"),
+    # Bearer tokens and full Authorization headers (HTTP line, bytes-tuple, and JSON/dict forms)
+    (re.compile(r"(Bearer\s+)[A-Za-z0-9_\-\.+/=]{10,}", re.IGNORECASE), r"\1[REDACTED_TOKEN]"),
     (re.compile(r"(Authorization:\s*)[^\r\n]+", re.IGNORECASE), r"\1[REDACTED_AUTH]"),
     (
-        re.compile(r"(['\"]authorization['\"]\s*:\s*\")[^\"]+(\")", re.IGNORECASE),
-        r"\1[REDACTED_AUTH]\2",
+        re.compile(
+            r"(\(\s*b['\"]authorization['\"]\s*,\s*b\")((?:\\.|[^\"\\])+)(\"\s*\))",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_AUTH]\3",
     ),
-    (
-        re.compile(r"(['\"]authorization['\"]\s*:\s*')[^']+(')", re.IGNORECASE),
-        r"\1[REDACTED_AUTH]\2",
-    ),
-    # Cookie and Set-Cookie headers (HTTP line and JSON/dict forms)
-    (re.compile(r"((?:Set-)?Cookie:\s*)[^\r\n]+", re.IGNORECASE), r"\1[REDACTED_COOKIE]"),
-    (
-        re.compile(r"(['\"](?:set-)?cookie['\"]\s*:\s*\")[^\"]+(\")", re.IGNORECASE),
-        r"\1[REDACTED_COOKIE]\2",
-    ),
-    (
-        re.compile(r"(['\"](?:set-)?cookie['\"]\s*:\s*')[^']+(')", re.IGNORECASE),
-        r"\1[REDACTED_COOKIE]\2",
-    ),
-    # Database connection URLs with credentials (including empty-username Redis URLs)
     (
         re.compile(
-            r"((?:postgres(?:ql)?(?:\+\w+)?|mysql(?:\+\w+)?|redis|rediss|mongodb(?:\+srv)?)://[^/\s:@]*:)([^@\s]+)(@)",
+            r"(\(\s*b['\"]authorization['\"]\s*,\s*b')((?:\\.|[^'\\])+)('\s*\))",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_AUTH]\3",
+    ),
+    (
+        re.compile(r"(['\"]authorization['\"]\s*:\s*\")((?:\\.|[^\"\\])+)(\")", re.IGNORECASE),
+        r"\1[REDACTED_AUTH]\3",
+    ),
+    (
+        re.compile(r"(['\"]authorization['\"]\s*:\s*')((?:\\.|[^'\\])+)(')", re.IGNORECASE),
+        r"\1[REDACTED_AUTH]\3",
+    ),
+    # Cookie and Set-Cookie headers (HTTP line, bytes-tuple, and JSON/dict forms)
+    (re.compile(r"((?:Set-)?Cookie:\s*)[^\r\n]+", re.IGNORECASE), r"\1[REDACTED_COOKIE]"),
+    (
+        re.compile(
+            r"(\(\s*b['\"](?:set-)?cookie['\"]\s*,\s*b\")((?:\\.|[^\"\\])+)(\"\s*\))",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_COOKIE]\3",
+    ),
+    (
+        re.compile(
+            r"(\(\s*b['\"](?:set-)?cookie['\"]\s*,\s*b')((?:\\.|[^'\\])+)('\s*\))",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_COOKIE]\3",
+    ),
+    (
+        re.compile(r"(['\"](?:set-)?cookie['\"]\s*:\s*\")((?:\\.|[^\"\\])+)(\")", re.IGNORECASE),
+        r"\1[REDACTED_COOKIE]\3",
+    ),
+    (
+        re.compile(r"(['\"](?:set-)?cookie['\"]\s*:\s*')((?:\\.|[^'\\])+)(')", re.IGNORECASE),
+        r"\1[REDACTED_COOKIE]\3",
+    ),
+    # Bytes-tuple API key headers (httpcore/httpx/ASGI style)
+    (
+        re.compile(
+            r"(\(\s*b['\"](?:x-api-key|x_api_key|api-key|api_key)['\"]\s*,\s*b\")((?:\\.|[^\"\\])+)(\"\s*\))",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_SECRET]\3",
+    ),
+    (
+        re.compile(
+            r"(\(\s*b['\"](?:x-api-key|x_api_key|api-key|api_key)['\"]\s*,\s*b')((?:\\.|[^'\\])+)('\s*\))",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_SECRET]\3",
+    ),
+    # Database connection URLs with credentials (handles '@' in password, Unix-socket empty host, and empty-username Redis URLs)
+    (
+        re.compile(
+            r"((?:postgres(?:ql)?(?:\+\w+)?|mysql(?:\+\w+)?|redis|rediss|mongodb(?:\+srv)?)://[^/\s:@]*:)([^\s/]+)(@[^\s/@]*)",
             re.IGNORECASE,
         ),
         r"\1[REDACTED_DB_PASS]\3",
@@ -68,25 +112,33 @@ SECRET_PATTERNS = [
     ),
     # Hugging Face tokens
     (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "[REDACTED_HF_TOKEN]"),
-    # JWT tokens
-    (re.compile(r"eyJ[A-Za-z0-9_\-=]+\.[A-Za-z0-9_\-=]+\.?[A-Za-z0-9_\-.+/=]*"), "[REDACTED_JWT]"),
-    # Private Key markers
-    (re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[^-]+-----END [A-Z ]+ PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
-    # Double-quoted API keys, secrets, tokens, and passwords (preserves embedded single quotes)
+    # JWT tokens (negative lookbehind prevents O(n^2) backtracking on repeated 'eyJ')
     (
-        re.compile(
-            rf"((?:{_SECRET_KEY_NAMES})['\"]?\s*[:=]\s*\")[^\"]+(\")",
-            re.IGNORECASE,
-        ),
-        r"\1[REDACTED_SECRET]\2",
+        re.compile(r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]+=*\.[A-Za-z0-9_\-]+=*(?:\.[A-Za-z0-9_\-+/=]*)?"),
+        "[REDACTED_JWT]",
     ),
-    # Single-quoted API keys, secrets, tokens, and passwords (preserves embedded double quotes)
+    # Private Key blocks (PKCS#8, RSA/EC/OPENSSH, encrypted PEM headers; prevents O(n^2) on unmatched BEGIN)
     (
         re.compile(
-            rf"((?:{_SECRET_KEY_NAMES})['\"]?\s*[:=]\s*')[^']+(')",
+            r"-----BEGIN (?:[A-Z0-9]{1,24} ){0,4}PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S])+?-----END (?:[A-Z0-9]{1,24} ){0,4}PRIVATE KEY-----"
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    # Double-quoted API keys, secrets, tokens, and passwords (handles escaped quotes)
+    (
+        re.compile(
+            rf"((?:{_SECRET_KEY_NAMES})['\"]?\s*[:=]\s*\")((?:\\.|[^\"\\])+)(\")",
             re.IGNORECASE,
         ),
-        r"\1[REDACTED_SECRET]\2",
+        r"\1[REDACTED_SECRET]\3",
+    ),
+    # Single-quoted API keys, secrets, tokens, and passwords (handles escaped quotes)
+    (
+        re.compile(
+            rf"((?:{_SECRET_KEY_NAMES})['\"]?\s*[:=]\s*')((?:\\.|[^'\\])+)(')",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_SECRET]\3",
     ),
     # Unquoted API keys, secrets, tokens, and passwords
     (
@@ -106,18 +158,24 @@ PII_LOG_PATTERNS = [
     (re.compile(r"\b\d{12}\b"), "[REDACTED_CCCD]"),
     # US SSN / ITIN (XXX-XX-XXXX, including 9XX-XX-XXXX ITIN)
     (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[REDACTED_US_TIN]"),
-    # US Passport numbers in passport context (requires at least one digit to avoid plain words)
+    # US Passport numbers in passport context (bounded whitespace to prevent ReDoS; supports JSON/quoted)
     (
         re.compile(
-            r"(\b(?:us\s+)?passport(?:\s*(?:no\.?|number|#))?\s*[:=#]?\s*)(?=[A-Z0-9]*\d)[A-Z0-9]{6,9}\b",
+            r"(\b(?:us[ \t]+)?passport(?:[ \t]+(?:no\.?|number|#))?['\"]?[ \t]{0,2}(?:[:=#][ \t]{0,4})?['\"]?)(?=[A-Z0-9]*\d)[A-Z0-9]{6,9}\b",
             re.IGNORECASE,
         ),
         r"\1[REDACTED_PASSPORT]",
     ),
-    # Email addresses
-    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
+    # Email addresses (negative lookbehind prevents O(n^2) backtracking on repeated dot-separated tokens)
+    (
+        re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b"),
+        "[REDACTED_EMAIL]",
+    ),
     # Vietnamese Mobile Phone numbers (10 digits starting with 03, 05, 07, 08, 09 or +84)
-    (re.compile(r"\b(?:\+84|0)(?:3[2-9]|5[689]|7[06-9]|8[1-9]|9[0-9])\d{7}\b"), "[REDACTED_PHONE]"),
+    (
+        re.compile(r"(?<![\w+])(?:\+84|0)(?:3[2-9]|5[689]|7[06-9]|8[1-9]|9[0-9])\d{7}\b"),
+        "[REDACTED_PHONE]",
+    ),
 ]
 
 
@@ -165,12 +223,10 @@ def _wrap_handler_formatter(handler: logging.Handler, *, scrub_pii: bool) -> Non
         return
 
     if existing is not None:
-        fmt = getattr(existing, "_fmt", None) or DEFAULT_LOG_FORMAT
-        datefmt = getattr(existing, "datefmt", None) or DEFAULT_DATE_FORMAT
         handler.setFormatter(
             SafeFormatter(
-                fmt=fmt,
-                datefmt=datefmt,
+                fmt=None,
+                datefmt=None,
                 scrub_pii=scrub_pii,
                 base_formatter=existing,
             )
@@ -196,28 +252,28 @@ def configure_global_logging(level: int = logging.INFO, scrub_pii: bool = True) 
     root_logger.setLevel(level)
 
     if not root_logger.handlers:
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setLevel(level)
-        handler.setFormatter(
+        root_handler = logging.StreamHandler(sys.stdout)
+        root_handler.setLevel(level)
+        root_handler.setFormatter(
             SafeFormatter(
                 fmt=DEFAULT_LOG_FORMAT,
                 datefmt=DEFAULT_DATE_FORMAT,
                 scrub_pii=scrub_pii,
             )
         )
-        setattr(handler, "_pii_safe_global_handler", True)
-        root_logger.addHandler(handler)
+        setattr(root_handler, "_pii_safe_global_handler", True)
+        root_logger.addHandler(root_handler)
     else:
-        for handler in root_logger.handlers:
-            _wrap_handler_formatter(handler, scrub_pii=scrub_pii)
-            if getattr(handler, "_pii_safe_global_handler", False):
-                handler.setLevel(level)
+        for existing_handler in root_logger.handlers:
+            _wrap_handler_formatter(existing_handler, scrub_pii=scrub_pii)
+            if getattr(existing_handler, "_pii_safe_global_handler", False):
+                existing_handler.setLevel(level)
 
     for logger_name in MANAGED_GLOBAL_LOGGERS:
         managed_logger = logging.getLogger(logger_name)
         if managed_logger.handlers:
-            for handler in managed_logger.handlers:
-                _wrap_handler_formatter(handler, scrub_pii=scrub_pii)
+            for managed_handler in managed_logger.handlers:
+                _wrap_handler_formatter(managed_handler, scrub_pii=scrub_pii)
         else:
             managed_logger.propagate = True
 
@@ -227,7 +283,9 @@ def get_logger(name: str = "pii_masking", level: int = logging.INFO, scrub_pii: 
     logger = logging.getLogger(name)
     logger.setLevel(level)
 
-    # Avoid adding duplicate handlers if already configured
+    for existing_handler in logger.handlers:
+        _wrap_handler_formatter(existing_handler, scrub_pii=scrub_pii)
+
     if not any(isinstance(h, logging.StreamHandler) for h in logger.handlers):
         handler = logging.StreamHandler(sys.stdout)
         handler.setLevel(level)
