@@ -17,7 +17,7 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -377,7 +377,9 @@ def create_app(
         response_model=DetectResponse,
         dependencies=[Depends(_require_auth_and_ready)],
     )
-    async def detect(request: Request, payload: DetectRequest) -> DetectResponse:
+    async def detect(
+        request: Request, payload: DetectRequest
+    ) -> Union[DetectResponse, JSONResponse]:
         state = request.app.state
         cfg: SystemConfig = state.config
         engine: Optional[PiiInferenceEngine] = state.engine
