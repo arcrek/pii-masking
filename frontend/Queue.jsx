@@ -1,12 +1,11 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { statuses } from './fixtures'
 import { AuthError, uploadReviewDocument } from './reviewAdapter'
 import cover from './assets/queue-cover.png'
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
-let uploadSequence = 0
 
-function Actions({ doc, retry, isMockMode }) {
+function Actions({ doc, retry, onOpenDocument, isMockMode }) {
   const verified = doc.status === 'dlp_verified'
   const view = verified ? 'dlp' : 'studio'
   return (
@@ -21,7 +20,12 @@ function Actions({ doc, retry, isMockMode }) {
           Thử lại trang {doc.errorPage}
         </button>
       )}
-      <a className="btn btn--secondary btn--sm" data-open={view} href={'#' + view}>
+      <a
+        className="btn btn--secondary btn--sm"
+        data-open={view}
+        href={'#' + view}
+        onClick={view === 'studio' ? () => onOpenDocument?.(doc) : undefined}
+      >
         {verified ? 'Cổng DLP' : 'Mở Studio'}
       </a>
     </div>
@@ -45,7 +49,7 @@ function Badge({ status }) {
   return <span className={'badge ' + badge}><i className="status-dot" aria-hidden="true" />{label}</span>
 }
 
-function QueueRow({ doc, retry, isMockMode }) {
+function QueueRow({ doc, retry, onOpenDocument, isMockMode }) {
   const size =
     doc.fileSizeKb >= 1024 ? (doc.fileSizeKb / 1024).toFixed(1) + ' MB' : doc.fileSizeKb + ' KB'
   return (
@@ -67,13 +71,13 @@ function QueueRow({ doc, retry, isMockMode }) {
       </td>
       <td className="num mono">{size}</td>
       <td className="num">
-        <Actions doc={doc} retry={retry} isMockMode={isMockMode} />
+        <Actions doc={doc} retry={retry} onOpenDocument={onOpenDocument} isMockMode={isMockMode} />
       </td>
     </tr>
   )
 }
 
-function QueueCard({ doc, retry, isMockMode }) {
+function QueueCard({ doc, retry, onOpenDocument, isMockMode }) {
   return (
     <article className="mobile-file">
       <div className="mobile-file-header">
@@ -81,14 +85,16 @@ function QueueCard({ doc, retry, isMockMode }) {
         <Badge status={doc.status} />
       </div>
       <Progress doc={doc} />
-      <Actions doc={doc} retry={retry} isMockMode={isMockMode} />
+      <Actions doc={doc} retry={retry} onOpenDocument={onOpenDocument} isMockMode={isMockMode} />
     </article>
   )
 }
 
 export default function Queue({
   documents,
-  setDocuments,
+  onDocumentUploaded,
+  onRetryDocument,
+  onOpenDocument,
   accepted,
   ttl,
   notify,
@@ -100,11 +106,18 @@ export default function Queue({
   onAuthExpired,
 }) {
   const input = useRef(null)
-  const lastFailedFileRef = useRef(null)
+  const mountedRef = useRef(true)
   const uploadingRef = useRef(false)
   const [dragging, setDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState(null)
+  const [failedFile, setFailedFile] = useState(null)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const query = search.trim().toLowerCase()
   const filtered = documents.filter(
     (doc) =>
@@ -116,15 +129,7 @@ export default function Queue({
   const pagesTotal = documents.reduce((sum, doc) => sum + doc.totalPages, 0)
   function retry(doc) {
     if (!isMockMode) return
-    const { errorPage, errorReason, ...rest } = doc
-    setDocuments((docs) =>
-      docs.map((item) =>
-        item.id === doc.id
-          ? { ...rest, status: 'review_ready', processedPages: doc.totalPages }
-          : item,
-      ),
-    )
-    notify('Đã căn chỉnh lại và hoàn tất OCR trang ' + errorPage + '.')
+    onRetryDocument?.(doc)
   }
   async function add(file) {
     if (!file || uploadingRef.current) return
@@ -132,44 +137,35 @@ export default function Queue({
       notify('Hãy chọn một tệp PDF có dung lượng tối đa 25 MB.')
       return
     }
-    if (isMockMode) {
-      setUploadError(null)
-      const document = {
-        id: 'upload-' + ++uploadSequence,
-        filename: file.name,
-        uploader: 'Đỗ Minh Tấn (SE1)',
-        uploadedAt: 'Vừa tải lên',
-        pageType: 'NATIVE',
-        processedPages: 1,
-        totalPages: 1,
-        fileSizeKb: Math.max(1, Math.round(file.size / 1024)),
-        status: 'review_ready',
-      }
-      setDocuments((docs) => [document, ...docs])
-      notify('Đã thêm "' + file.name + '" vào hàng đợi.')
-      return
-    }
     uploadingRef.current = true
     setUploading(true)
     setUploadError(null)
-    lastFailedFileRef.current = file
+    setFailedFile(isMockMode ? null : file)
     try {
       const created = await uploadReviewDocument(file)
-      lastFailedFileRef.current = null
-      setDocuments((docs) => [created, ...docs])
-      notify('Đã tải lên "' + file.name + '" vào hàng đợi xử lý.')
+      if (!mountedRef.current) return
+      setFailedFile(null)
+      onDocumentUploaded?.(created)
+      notify(
+        isMockMode
+          ? 'Đã thêm "' + file.name + '" vào hàng đợi.'
+          : 'Đã tải lên "' + file.name + '" vào hàng đợi xử lý.',
+      )
     } catch (err) {
       if (err instanceof AuthError) {
-        lastFailedFileRef.current = null
+        if (mountedRef.current) setFailedFile(null)
         onAuthExpired?.(err)
         return
       }
+      if (!mountedRef.current) return
       const msg = err?.message || 'Không thể tải tệp PDF lên máy chủ.'
       setUploadError(msg)
       notify(msg)
     } finally {
       uploadingRef.current = false
-      setUploading(false)
+      if (mountedRef.current) {
+        setUploading(false)
+      }
     }
   }
   function chooseFile(e) {
@@ -236,13 +232,13 @@ export default function Queue({
             role="alert"
           >
             <span>{uploadError}</span>
-            {lastFailedFileRef.current && (
+            {failedFile && (
               <button
                 type="button"
                 id="retryUploadBtn"
                 className="btn btn--secondary btn--sm"
                 disabled={uploading}
-                onClick={() => add(lastFailedFileRef.current)}
+                onClick={() => add(failedFile)}
               >
                 Thử lại tải lên
               </button>
@@ -333,7 +329,13 @@ export default function Queue({
               </thead>
               <tbody id="queueTableBody">
                 {filtered.map((doc) => (
-                  <QueueRow key={doc.id} doc={doc} retry={retry} isMockMode={isMockMode} />
+                  <QueueRow
+                    key={doc.id}
+                    doc={doc}
+                    retry={retry}
+                    onOpenDocument={onOpenDocument}
+                    isMockMode={isMockMode}
+                  />
                 ))}
               </tbody>
             </table>
@@ -341,7 +343,13 @@ export default function Queue({
 
           <div id="queueMobileCards" className="mobile-cards-list">
             {filtered.map((doc) => (
-              <QueueCard key={doc.id} doc={doc} retry={retry} isMockMode={isMockMode} />
+              <QueueCard
+                key={doc.id}
+                doc={doc}
+                retry={retry}
+                onOpenDocument={onOpenDocument}
+                isMockMode={isMockMode}
+              />
             ))}
           </div>
           {!filtered.length && <p role="status">Không có tài liệu phù hợp.</p>}

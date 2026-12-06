@@ -54,12 +54,22 @@ export function normalizeQueueDocument(raw = {}, fallbackFile = null) {
     1,
     Number(raw?.totalPages ?? raw?.total_pages ?? raw?.pageCount ?? raw?.page_count ?? 1) || 1,
   )
-  const fileSizeBytes = raw?.file_size_bytes
+  const rawKb = raw?.fileSizeKb ?? raw?.file_size_kb
+  const rawBytes = raw?.file_size_bytes
   const fallbackKb = fallbackFile ? Math.max(1, Math.round(fallbackFile.size / 1024)) : 1
-  const fileSizeKb =
-    raw?.fileSizeKb ??
-    raw?.file_size_kb ??
-    (fileSizeBytes != null ? Math.max(1, Math.round(Number(fileSizeBytes) / 1024)) : fallbackKb)
+  const parsedKb =
+    typeof rawKb === 'number' || (typeof rawKb === 'string' && rawKb.trim() !== '')
+      ? Number(rawKb)
+      : NaN
+  const parsedBytes =
+    typeof rawBytes === 'number' || (typeof rawBytes === 'string' && rawBytes.trim() !== '')
+      ? Number(rawBytes)
+      : NaN
+  const fileSizeKb = Number.isFinite(parsedKb)
+    ? Math.max(1, Math.round(parsedKb))
+    : Number.isFinite(parsedBytes)
+      ? Math.max(1, Math.round(parsedBytes / 1024))
+      : fallbackKb
   const filename = String(raw?.filename ?? fallbackFile?.name ?? '')
 
   return {
@@ -189,8 +199,11 @@ async function getMockStore() {
   return mockStorePromise
 }
 
+let mockUploadSequence = 0
+
 export function resetMockStore() {
   mockStorePromise = null
+  mockUploadSequence = 0
 }
 
 function normalizeRegion(r) {
@@ -284,15 +297,15 @@ export async function listReviewDocuments() {
 export async function uploadReviewDocument(file) {
   if (isMockMode()) {
     return {
-      id: `doc_${Date.now()}`,
+      id: 'upload-' + ++mockUploadSequence,
       filename: file?.name ?? 'document.pdf',
       title: file?.name ?? 'document.pdf',
-      uploader: 'Chế độ mẫu cục bộ',
-      uploadedAt: 'Vừa xong',
-      pageType: 'MIXED',
-      processedPages: 12,
-      totalPages: 12,
-      pageCount: 12,
+      uploader: 'Đỗ Minh Tấn (SE1)',
+      uploadedAt: 'Vừa tải lên',
+      pageType: 'NATIVE',
+      processedPages: 1,
+      totalPages: 1,
+      pageCount: 1,
       fileSizeKb: Math.max(1, Math.round((file?.size || 1024) / 1024)),
       status: 'review_ready',
       jobId: null,

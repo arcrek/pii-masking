@@ -66,15 +66,14 @@ export function resolveApiMode(env, { isProd = false } = {}) {
 }
 
 export function getApiMode() {
-  const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : undefined
-  if (!env) return 'api'
+  if (typeof import.meta === 'undefined' || !import.meta.env) return 'api'
   // Keep direct import.meta.env property reads so Vite statically replaces and tree-shakes builds
   return resolveApiMode(
     {
-      VITE_API_MODE: env.VITE_API_MODE,
-      VITE_REVIEW_ADAPTER_MODE: env.VITE_REVIEW_ADAPTER_MODE,
+      VITE_API_MODE: import.meta.env.VITE_API_MODE,
+      VITE_REVIEW_ADAPTER_MODE: import.meta.env.VITE_REVIEW_ADAPTER_MODE,
     },
-    { isProd: Boolean(env.PROD) },
+    { isProd: Boolean(import.meta.env.PROD) },
   )
 }
 

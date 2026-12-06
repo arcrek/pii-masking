@@ -235,6 +235,7 @@ export default function App() {
       setAdapterError({ kind: 'auth', message: err.message })
       return
     }
+    if (authExpiredRef.current) return
     if (err instanceof ConflictError) {
       setAdapterError({ kind: 'conflict', message: err.message })
       notify(err.message)
@@ -308,6 +309,19 @@ export default function App() {
   }, [isWorkspaceView])
 
   useEffect(() => {
+    if (
+      !mockMode &&
+      view === 'studio' &&
+      !authExpiredRef.current &&
+      !activeDocRef.current &&
+      !activeDocIdRef.current &&
+      docList.length > 0
+    ) {
+      selectDoc(docList[0].id)
+    }
+  }, [view, docList, mockMode])
+
+  useEffect(() => {
     if (view === 'quy-trinh') document.getElementById(view)?.scrollIntoView()
     else window.scrollTo(0, 0)
   }, [view])
@@ -321,7 +335,34 @@ export default function App() {
   }, [message])
 
   function notify(text) {
+    if (authExpiredRef.current) return
     setMessage({ text })
+  }
+
+  function handleDocumentUploaded(created) {
+    if (authExpiredRef.current || !created) return
+    setDocuments((docs) => [created, ...docs])
+    if (!mockMode) {
+      setDocList((list) => [created, ...list.filter((item) => item.id !== created.id)])
+    }
+  }
+
+  function handleRetryQueueDocument(doc) {
+    if (authExpiredRef.current || !mockMode || !doc) return
+    const { errorPage, errorReason, ...rest } = doc
+    setDocuments((docs) =>
+      docs.map((item) =>
+        item.id === doc.id
+          ? { ...rest, status: 'review_ready', processedPages: doc.totalPages }
+          : item,
+      ),
+    )
+    notify('Đã căn chỉnh lại và hoàn tất OCR trang ' + errorPage + '.')
+  }
+
+  function handleOpenQueueDocument(doc) {
+    if (authExpiredRef.current || mockMode || !doc?.id) return
+    selectDoc(doc.id)
   }
 
   function setSelected(regionId) {
@@ -333,6 +374,7 @@ export default function App() {
   }
 
   function selectDoc(nextDocId) {
+    if (authExpiredRef.current) return
     clearHistory()
     activeDocIdRef.current = nextDocId
     setActiveDocId(nextDocId)
@@ -575,10 +617,13 @@ export default function App() {
           )}
           {view === 'queue' && !authExpired && (
             <Queue
-              {...{ documents, setDocuments, search, setSearch, filter, setFilter, ttl, notify }}
+              {...{ documents, search, setSearch, filter, setFilter, ttl, notify }}
               accepted={activeRegions.filter((item) => item.status === 'accepted').length}
               isMockMode={mockMode}
               onAuthExpired={handleAdapterError}
+              onDocumentUploaded={handleDocumentUploaded}
+              onRetryDocument={handleRetryQueueDocument}
+              onOpenDocument={handleOpenQueueDocument}
             />
           )}
           {view === 'studio' && !authExpired && (
