@@ -127,6 +127,8 @@ test('401 Unauthorized clears PII state across Studio, Queue, DLP, Policy and sh
   await expect(banner).not.toContainText('INTERNAL_SECRET_TRACE')
   await expect(banner.locator('a[href="/login/"]')).toBeVisible()
   await expect(page.locator('#studioSvg')).toHaveCount(0)
+  await expect(page.locator('#navCountQueue')).toHaveText('0')
+  await expect(page.locator('#navCountPending')).toHaveText('0')
 
   for (const [nav, viewId] of [
     ['queue', '#view-queue'],
@@ -398,6 +400,182 @@ test('422 Unprocessable Entity surfaces validation messages on both Queue upload
     'Tọa độ vùng vượt kích thước trang.',
   )
   await expect(page.locator('#studioSvg')).toBeVisible()
+
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('401 on Queue upload clears state and in-flight upload resolving after 401 does not resurrect state or toast', async ({
+  page,
+}) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [401])
+  await setCsrfCookie(page, 'test-csrf')
+
+  let deferUpload = false
+  let markUploadStarted
+  const uploadStarted = new Promise((resolve) => {
+    markUploadStarted = resolve
+  })
+  let releaseUpload
+  const uploadGate = new Promise((resolve) => {
+    releaseUpload = resolve
+  })
+
+  await page.route('**/api/v1/documents', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ documents: [DOC_ITEM] }),
+      })
+      return
+    }
+    if (route.request().method() === 'POST') {
+      if (!deferUpload) {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: 'QUEUE_SECRET' }),
+        })
+        return
+      }
+      markUploadStarted()
+      await uploadGate
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          document_id: 'doc-late-1',
+          filename: 'late-upload.pdf',
+          status: 'PENDING_INTAKE',
+          file_size_bytes: 2048,
+          total_pages: 1,
+          processed_pages: 0,
+        }),
+      })
+      return
+    }
+    await route.abort()
+  })
+
+  await page.route('**/api/v1/documents/doc-api-1/review', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(makeReviewPayload(1)),
+      })
+      return
+    }
+    if (route.request().method() === 'PATCH') {
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ message: 'SESSION_REVOKED' }),
+      })
+      return
+    }
+    await route.abort()
+  })
+
+  // Case A: Direct 401 from Queue POST /api/v1/documents
+  await page.goto('/#queue')
+  await expect(page.locator('#navCountQueue')).toHaveText('1')
+  await page.locator('#pdfUploadInput').setInputFiles({
+    name: 'expired.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\n%%EOF\n'),
+  })
+
+  const banner = page.locator('#authExpiredBanner')
+  await expect(banner).toBeVisible()
+  await expect(banner).not.toContainText('QUEUE_SECRET')
+  await expect(page.locator('#view-queue')).toHaveCount(0)
+  await expect(page.locator('#navCountQueue')).toHaveText('0')
+  await expect(page.locator('#toastRegion .toast-card')).toHaveCount(0)
+
+  // Case B: In-flight Queue upload resolves 201 after Studio 401 unmounts Queue
+  deferUpload = true
+  await page.reload()
+  await expect(page.locator('#navCountQueue')).toHaveText('1')
+  await page.locator('#pdfUploadInput').setInputFiles({
+    name: 'late-upload.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\n%%EOF\n'),
+  })
+  await uploadStarted
+
+  await page.locator('[data-nav="studio"]').click()
+  await expect(page.locator('#pageIndicator')).toHaveText('Trang 1 / 1')
+  await page.locator('#hideField').click()
+  await expect(banner).toBeVisible()
+
+  releaseUpload()
+  await page.waitForTimeout(100)
+
+  await expect(banner).toBeVisible()
+  await expect(page.locator('#navCountQueue')).toHaveText('0')
+  await expect(page.locator('#toastRegion .toast-card')).toHaveCount(0)
+
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('Queue upload 201 syncs docList so clicking Mở Studio loads the uploaded document', async ({
+  page,
+}) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [])
+  await setCsrfCookie(page, 'test-csrf')
+
+  await page.route('**/api/v1/documents', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ documents: [] }),
+      })
+      return
+    }
+    if (route.request().method() === 'POST') {
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify(DOC_ITEM),
+      })
+      return
+    }
+    await route.abort()
+  })
+
+  await page.route('**/api/v1/documents/doc-api-1/review', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(makeReviewPayload(1)),
+      })
+      return
+    }
+    await route.abort()
+  })
+
+  await page.goto('/#queue')
+  await expect(page.locator('#view-queue')).toContainText('Không có tài liệu phù hợp.')
+
+  await page.locator('#pdfUploadInput').setInputFiles({
+    name: 'ho-so-api-1.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\n%%EOF\n'),
+  })
+
+  await expect(
+    page.locator('#view-queue').getByText('ho-so-api-1.pdf').filter({ visible: true }),
+  ).toBeVisible()
+
+  await page.locator('#view-queue a[data-open="studio"]').filter({ visible: true }).first().click()
+  await expect(page.locator('#pageIndicator')).toHaveText('Trang 1 / 1')
+  await expect(page.locator('#studioSvg')).toBeVisible()
+  await expect(page.locator('#sampleDocSelect')).toHaveValue('doc-api-1')
 
   expect(pageErrors).toEqual([])
   expect(unexpectedConsoleErrors).toEqual([])

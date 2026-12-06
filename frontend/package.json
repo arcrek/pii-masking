@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test:unit": "node --test unit/*.test.js",
     "test:e2e": "playwright test",
     "test:e2e:api": "playwright test -c playwright.api.config.js"
   },
