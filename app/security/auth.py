@@ -9,9 +9,9 @@ Implements:
 
 from __future__ import annotations
 
-import time
 import threading
-from typing import Tuple, Optional, Dict
+import time
+from typing import Dict, Optional, Tuple
 
 # Prefer Argon2id per System Architecture (system-architecture.md §6 & R2.3)
 try:

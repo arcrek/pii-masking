@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-
 APPROVED_LICENSES = frozenset(
     {
         "CC-BY-4.0",

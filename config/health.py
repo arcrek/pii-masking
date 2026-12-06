@@ -7,9 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 from config.logger import configure_global_logging
 from config.system_config import get_config

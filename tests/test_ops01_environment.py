@@ -11,24 +11,26 @@ Verifies:
 from __future__ import annotations
 
 import io
-import json
 import logging
 import os
 import tempfile
-from pathlib import Path
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from config.health import HealthCheckHandler, run_health_server
+from config.health import run_health_server
 from config.logger import (
     MANAGED_GLOBAL_LOGGERS,
     SafeFormatter,
     configure_global_logging,
-    get_logger,
 )
-from config.model_registry import ModelRegistry, get_model_registry
-from config.system_config import SystemConfig, _parse_dotenv, get_config
-from scripts.check_secrets import install_pre_commit_hook, scan_directory, scan_file, scan_git_staged
+from config.model_registry import get_model_registry
+from config.system_config import SystemConfig, _parse_dotenv
+from scripts.check_secrets import (
+    install_pre_commit_hook,
+    scan_directory,
+    scan_file,
+)
 
 
 class TestSystemConfig(unittest.TestCase):
