@@ -1,6 +1,6 @@
 # ==============================================================================
 # Docker Compose for PII Detection & Secure PDF Redaction MVP
-# Services: API Server, Background Worker, Isolated Internal ML Service
+# Services: PostgreSQL 16, API Server, Background Worker, Isolated ML Service
 # ==============================================================================
 
 networks:
@@ -10,7 +10,29 @@ networks:
     driver: bridge
     internal: true
 
+volumes:
+  postgres_data:
+
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pii-masking-postgres
+    restart: unless-stopped
+    networks:
+      - backend_internal
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-pii_masking}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change-this-postgres-password-local-dev}
+      - POSTGRES_DB=${POSTGRES_DB:-pii_masking}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pii_masking} -d ${POSTGRES_DB:-pii_masking}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   api:
     build:
       context: .
@@ -18,6 +40,9 @@ services:
       target: api
     container_name: pii-masking-api
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - frontend_net
       - backend_internal
@@ -29,6 +54,7 @@ services:
       - APP_PORT=8000
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}
       - ALLOW_INSECURE_DEV_JWT=${ALLOW_INSECURE_DEV_JWT:-false}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-pii_masking}:${POSTGRES_PASSWORD:-change-this-postgres-password-local-dev}@postgres:5432/${POSTGRES_DB:-pii_masking}}
       - STORAGE_ROOT=/app/storage/private
       - TEMP_STORAGE_DIR=/app/storage/temp
       - SAFE_LOGGING=true
@@ -55,11 +81,15 @@ services:
       target: worker
     container_name: pii-masking-worker
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - backend_internal
     environment:
       - APP_ENV=${APP_ENV:-development}
       - WORKER_CONCURRENCY=2
+      - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-pii_masking}:${POSTGRES_PASSWORD:-change-this-postgres-password-local-dev}@postgres:5432/${POSTGRES_DB:-pii_masking}}
       - STORAGE_ROOT=/app/storage/private
       - TEMP_STORAGE_DIR=/app/storage/temp
       - SAFE_LOGGING=true

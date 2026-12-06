@@ -67,6 +67,8 @@ COPY --chown=appuser:appgroup configs/ /app/configs/
 COPY --chown=appuser:appgroup engine/ /app/engine/
 COPY --chown=appuser:appgroup scripts/ /app/scripts/
 COPY --chown=appuser:appgroup checkpoints/ /app/checkpoints/
+COPY --chown=appuser:appgroup alembic.ini /app/alembic.ini
+COPY --chown=appuser:appgroup alembic/ /app/alembic/
 
 # Target 1: API Server (serves backend API + compiled frontend assets)
 FROM python-base AS api
