@@ -167,7 +167,7 @@ def stratify_select(
     selected_hashes: set[str] = set()
 
     # Step 1: Cover rare labels first
-    label_order = sorted(OPENPII_19_LABELS, key=lambda l: len(by_label[l]))
+    label_order = sorted(OPENPII_19_LABELS, key=lambda lbl: len(by_label[lbl]))
     for lbl in label_order:
         candidates = [
             idx

@@ -25,9 +25,9 @@ from typing import Any
 
 import psutil
 import spacy
+import torch
 from spacy.training import Example
 from spacy.util import compounding, minibatch
-import torch
 
 OPENPII_19_LABELS: list[str] = [
     "AGE",

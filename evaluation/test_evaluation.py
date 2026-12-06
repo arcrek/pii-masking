@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import json
 import unittest
-from pathlib import Path
 
 from evaluation.generate_business_holdout import REQUIRED_LABELS, generate_documents
 from evaluation.hybrid_rules import (

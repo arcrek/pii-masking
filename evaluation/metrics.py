@@ -7,7 +7,6 @@ import string
 from dataclasses import dataclass
 from typing import Any
 
-
 GRAVITEE_25_LABELS = [
     "AGE",
     "COORDINATE",
