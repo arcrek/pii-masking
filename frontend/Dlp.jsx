@@ -1,12 +1,29 @@
-export default function Dlp({ revision, pass, setPass, notify }) {
+export default function Dlp({ revision, activeDocId, isMockMode, pass, setPass, notify }) {
+  const isCurrentDoc = Boolean(revision && revision.docId === activeDocId)
+  const isSuperseded = Boolean(isCurrentDoc && revision.status === 'SUPERSEDED')
+  const isLocked = Boolean(isCurrentDoc && revision.status === 'LOCKED')
+  const effectivePass = isMockMode ? pass : revision?.verificationStatus === 'PASS'
+  const canDownload = Boolean(isLocked && effectivePass)
+
   function download() {
-    if (!pass) return
+    if (!canDownload) return
     const acceptedEntities = revision.entities
       .filter((e) => e.status === 'accepted')
-      .map(({ id, label, box, conf, source, status }) => ({ id, label, box, conf, source, status }))
+      .map(({ id, pageNumber, canonicalGroup, visualRects, score, source, status }) => ({
+        id,
+        pageNumber,
+        canonicalGroup,
+        visualRects,
+        score,
+        isCalibratedProbability: false,
+        source,
+        status,
+      }))
     const payload = {
       contract: 'CORE-02 (72 DPI)',
       revision: revision.id,
+      revisionNo: revision.revisionNo,
+      docId: revision.docId,
       acceptedEntities,
       exportedAt: new Date().toISOString(),
     }
@@ -20,6 +37,7 @@ export default function Dlp({ revision, pass, setPass, notify }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     notify('Đã tải xuống biên bản xác thực DLP.')
   }
+
   return (
     <section id="view-dlp" className="view-section">
       <div className="page-container">
@@ -35,7 +53,7 @@ export default function Dlp({ revision, pass, setPass, notify }) {
           <button
             type="button"
             id="downloadManifestBtn"
-            disabled={!pass}
+            disabled={!canDownload}
             onClick={download}
             className="btn btn--primary"
           >
@@ -43,45 +61,70 @@ export default function Dlp({ revision, pass, setPass, notify }) {
           </button>
         </div>
 
+        {!isCurrentDoc && (
+          <div id="dlpNoRevisionBanner" className="verdict fail" role="status">
+            Chưa có bản ghi được khóa cho hồ sơ hiện tại. Vui lòng hoàn tất duyệt hết vùng chờ và
+            mở xem đủ các trang ở Studio trước khi xuất.
+          </div>
+        )}
+
+        {isSuperseded && (
+          <div id="dlpSupersededBanner" className="verdict fail" role="alert">
+            Bản khóa cũ ({revision.id}) đã hết hiệu lực (SUPERSEDED) vì tài liệu có chỉnh sửa mới ở
+            Studio. Hãy quay lại Studio để kiểm tra và khóa lại phiên bản mới.
+          </div>
+        )}
+
         <section className="panel verification-panel">
           <div className="verification-header">
             <div>
               <strong className="revision-title">
                 Bản ghi niêm phong:{' '}
                 <span id="dlpRevisionLabel" className="mono">
-                  {revision.id}
+                  {isCurrentDoc ? revision.id : 'Chưa khóa'}
                 </span>
               </strong>
               <p className="revision-description">
-                Mô phỏng kết quả kiểm định độc lập của nhóm CS2:
+                {isMockMode
+                  ? 'Mô phỏng kết quả kiểm định độc lập của nhóm CS2:'
+                  : 'Kết quả kiểm định độc lập từ máy chủ DLP:'}
               </p>
             </div>
-            <div className="verification-scenarios">
-              <button
-                type="button"
-                id="dlpPassBtn"
-                onClick={() => setPass(true)}
-                aria-pressed={pass}
-                className={pass ? 'chip chip--active' : 'chip'}
-              >
-                TH1: Đạt chuẩn DLP
-              </button>
-              <button
-                type="button"
-                id="dlpFailBtn"
-                onClick={() => setPass(false)}
-                aria-pressed={!pass}
-                className={!pass ? 'chip chip--active' : 'chip'}
-              >
-                TH2: Phát hiện rò rỉ
-              </button>
-            </div>
+            {isMockMode && (
+              <div className="verification-scenarios">
+                <button
+                  type="button"
+                  id="dlpPassBtn"
+                  onClick={() => setPass(true)}
+                  aria-pressed={pass}
+                  className={pass ? 'chip chip--active' : 'chip'}
+                >
+                  TH1: Đạt chuẩn DLP
+                </button>
+                <button
+                  type="button"
+                  id="dlpFailBtn"
+                  onClick={() => setPass(false)}
+                  aria-pressed={!pass}
+                  className={!pass ? 'chip chip--active' : 'chip'}
+                >
+                  TH2: Phát hiện rò rỉ
+                </button>
+              </div>
+            )}
           </div>
 
-          <div id="dlpVerdictBanner" className={pass ? 'verdict pass' : 'verdict fail'}>
-            {pass
-              ? 'Đã kiểm tra an toàn: 0 ký tự rò rỉ trên cả Vector Stream, XMP Metadata và Re-OCR 300 DPI.'
-              : 'Chặn xuất tệp: Phát hiện rò rỉ SĐT tại Trang 1 khi quét Re-OCR 300 DPI.'}
+          <div
+            id="dlpVerdictBanner"
+            className={!isLocked ? 'verdict' : effectivePass ? 'verdict pass' : 'verdict fail'}
+          >
+            {!isLocked
+              ? 'Chưa có kết quả kiểm định DLP hiệu lực cho hồ sơ hiện tại — hãy khóa duyệt tại Studio để chạy đối soát.'
+              : effectivePass
+                ? 'Đã kiểm tra an toàn: 0 ký tự rò rỉ trên cả Vector Stream, XMP Metadata và Re-OCR 300 DPI.'
+                : isMockMode
+                  ? 'Chặn xuất tệp: Phát hiện rò rỉ SĐT tại Trang 1 khi quét Re-OCR 300 DPI.'
+                  : 'Chặn xuất tệp: Phiên bản chưa vượt qua kiểm định an toàn DLP từ máy chủ.'}
           </div>
 
           <div className="table-wrap">
@@ -98,22 +141,34 @@ export default function Dlp({ revision, pass, setPass, notify }) {
                   <td>1. Cắt bỏ luồng ký tự Vector PDF</td>
                   <td className="mono">SE4 · PyMuPDF Redactor</td>
                   <td className="num">
-                    <span className="badge badge--success">Đạt</span>
+                    <span className={isLocked ? 'badge badge--success' : 'badge badge--neutral'}>
+                      {isLocked ? 'Đạt' : 'Chờ khóa'}
+                    </span>
                   </td>
                 </tr>
                 <tr>
                   <td>2. Dọn sạch Metadata, XMP &amp; Annotations</td>
                   <td className="mono">SE4 · Sanitizer</td>
                   <td className="num">
-                    <span className="badge badge--success">Đạt</span>
+                    <span className={isLocked ? 'badge badge--success' : 'badge badge--neutral'}>
+                      {isLocked ? 'Đạt' : 'Chờ khóa'}
+                    </span>
                   </td>
                 </tr>
                 <tr>
                   <td>3. Quét đối kháng Re-OCR 300 DPI sau xuất</td>
                   <td className="mono">CS2 · DLP Verifier</td>
                   <td id="dlpRow3Badge" className="num">
-                    <span className={pass ? 'badge badge--success' : 'badge badge--danger'}>
-                      {pass ? 'Đạt' : 'Chặn'}
+                    <span
+                      className={
+                        !isLocked
+                          ? 'badge badge--neutral'
+                          : effectivePass
+                            ? 'badge badge--success'
+                            : 'badge badge--danger'
+                      }
+                    >
+                      {!isLocked ? 'Chờ khóa' : effectivePass ? 'Đạt' : 'Chặn'}
                     </span>
                   </td>
                 </tr>

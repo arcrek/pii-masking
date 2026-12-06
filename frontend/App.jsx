@@ -1,11 +1,26 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import './view-layout.css'
 import Landing from './Landing'
 import Queue from './Queue'
 import Studio from './Studio'
 import Dlp from './Dlp'
 import Policy from './Policy'
-import { initialDocuments, initialEntities } from './fixtures'
+import { initialDocuments } from './fixtures'
+import {
+  AuthError,
+  ConflictError,
+  ForbiddenError,
+  ValidationError,
+  isMockAdapterMode,
+  listReviewDocuments,
+  loadReviewDocument,
+  lockReviewRevision,
+  retryFailedPage,
+  saveReviewDecisions,
+} from './reviewAdapter'
+import { MAX_HISTORY_STEPS } from './studioShortcuts'
+
+const DEFAULT_DOC_ID = 'sample-multipage-vn'
 
 const screens = {
   queue: ['Hàng đợi', 'Mở Dashboard Hàng đợi tài liệu'],
@@ -142,17 +157,139 @@ function Header({ view, documents, pending, white, toggleTheme }) {
 export default function App() {
   const view = useSyncExternalStore(subscribe, () => location.hash.slice(1))
   const [documents, setDocuments] = useState(initialDocuments)
-  const [entities, setEntities] = useState(initialEntities)
-  const [selected, setSelected] = useState(initialEntities[0].id)
+  const [docList, setDocList] = useState([])
+  const [activeDocId, setActiveDocId] = useState(DEFAULT_DOC_ID)
+  const [activeDoc, setActiveDoc] = useState(null)
+  const [selectedByDoc, setSelectedByDoc] = useState({})
   const [stamp, setStamp] = useState('label')
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('ALL')
   const [ttl, setTtl] = useState(30)
   const [switches, setSwitches] = useState([true, true])
   const [white, setWhite] = useState(false)
-  const [revision, setRevision] = useState({ id: 'rev_20261117_2030', entities: initialEntities })
   const [pass, setPass] = useState(true)
   const [message, setMessage] = useState(null)
+  const [adapterError, setAdapterError] = useState(null)
+  const [authExpired, setAuthExpired] = useState(false)
+  const [docsLoaded, setDocsLoaded] = useState(false)
+  const [reloadToken, setReloadToken] = useState(0)
+  const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 })
+
+  const activeDocIdRef = useRef(DEFAULT_DOC_ID)
+  const activeDocRef = useRef(null)
+  const selectedByDocRef = useRef({})
+  const loadSeqRef = useRef(0)
+  const historyRef = useRef({ undo: [], redo: [] })
+  const commitQueueRef = useRef(Promise.resolve())
+  const mockMode = isMockAdapterMode()
+
+  function syncHistoryCounts() {
+    setHistoryCounts({
+      undo: historyRef.current.undo.length,
+      redo: historyRef.current.redo.length,
+    })
+  }
+
+  function clearHistory() {
+    historyRef.current = { undo: [], redo: [] }
+    syncHistoryCounts()
+  }
+
+  function cloneRegions(regions) {
+    return JSON.parse(JSON.stringify(regions))
+  }
+
+  function syncActiveDoc(doc) {
+    activeDocRef.current = doc
+    setActiveDoc(doc)
+    if (doc) {
+      setSelectedByDoc((prev) => {
+        if (Object.hasOwn(prev, doc.id)) {
+          selectedByDocRef.current = prev
+          return prev
+        }
+        const next = { ...prev, [doc.id]: doc.regions[0]?.id ?? null }
+        selectedByDocRef.current = next
+        return next
+      })
+    }
+  }
+
+  function handleAdapterError(err) {
+    if (err instanceof AuthError) {
+      activeDocRef.current = null
+      selectedByDocRef.current = {}
+      clearHistory()
+      setActiveDoc(null)
+      setSelectedByDoc({})
+      setAuthExpired(true)
+      setAdapterError({ kind: 'auth', message: err.message })
+      return
+    }
+    if (err instanceof ConflictError) {
+      setAdapterError({ kind: 'conflict', message: err.message })
+      notify(err.message)
+      return
+    }
+    if (err instanceof ForbiddenError || err instanceof ValidationError) {
+      setAdapterError({ kind: 'error', message: err.message })
+      notify(err.message)
+      return
+    }
+    const fallbackMsg = err?.message || 'Không thể đồng bộ dữ liệu kiểm duyệt.'
+    setAdapterError({ kind: 'error', message: fallbackMsg })
+    notify(fallbackMsg)
+  }
+
+  async function fetchAndActivateDoc(docId) {
+    if (!docId) return
+    const seq = ++loadSeqRef.current
+    try {
+      setAdapterError(null)
+      const loaded = await loadReviewDocument(docId)
+      if (seq !== loadSeqRef.current || activeDocIdRef.current !== docId) return
+      syncActiveDoc(loaded)
+      setAuthExpired(false)
+      setReloadToken((t) => t + 1)
+    } catch (err) {
+      if (seq !== loadSeqRef.current || activeDocIdRef.current !== docId) return
+      handleAdapterError(err)
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    async function init() {
+      try {
+        const list = await listReviewDocuments()
+        if (cancelled) return
+        setDocList(list)
+        const initialId =
+          list.find((d) => d.id === DEFAULT_DOC_ID)?.id ?? list[0]?.id ?? null
+        activeDocIdRef.current = initialId || ''
+        setActiveDocId(initialId || '')
+        if (!initialId) {
+          syncActiveDoc(null)
+          setDocsLoaded(true)
+          return
+        }
+        const loaded = await loadReviewDocument(initialId)
+        if (cancelled || activeDocIdRef.current !== initialId) return
+        syncActiveDoc(loaded)
+        setDocsLoaded(true)
+      } catch (err) {
+        if (!cancelled) {
+          setDocsLoaded(true)
+          handleAdapterError(err)
+        }
+      }
+    }
+    init()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   useEffect(() => {
     if (view === 'quy-trinh') document.getElementById(view)?.scrollIntoView()
     else window.scrollTo(0, 0)
@@ -165,15 +302,241 @@ export default function App() {
     const timer = setTimeout(() => setMessage(null), 3600)
     return () => clearTimeout(timer)
   }, [message])
+
   function notify(text) {
     setMessage({ text })
   }
-  function lock() {
-    const id = 'rev_' + Date.now()
-    setRevision({ id, entities })
-    location.hash = 'dlp'
-    notify('Đã khóa bản ghi ' + id + ' và chuyển sang Cổng DLP.')
+
+  function setSelected(regionId) {
+    setSelectedByDoc((prev) => {
+      const next = { ...prev, [activeDocId]: regionId }
+      selectedByDocRef.current = next
+      return next
+    })
   }
+
+  function selectDoc(nextDocId) {
+    clearHistory()
+    activeDocIdRef.current = nextDocId
+    setActiveDocId(nextDocId)
+    fetchAndActivateDoc(nextDocId)
+  }
+
+  const enqueueMutation = useCallback((buildPatch) => {
+    commitQueueRef.current = commitQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        const current = activeDocRef.current
+        if (!current) return
+        const expectedDocId = current.id
+        if (activeDocIdRef.current !== expectedDocId) return
+        const patch = buildPatch(current)
+        if (!patch) return
+        const wasLocked = current.revisionStatus === 'LOCKED'
+        const preSnapshot =
+          patch.recordHistory !== false
+            ? {
+                docId: current.id,
+                regions: cloneRegions(current.regions),
+                reviewedPages: { ...(current.reviewedPages || {}) },
+                selected: selectedByDocRef.current[current.id] ?? null,
+              }
+            : null
+        const updated = await saveReviewDecisions(current.id, {
+          expectedRevisionNo: current.revisionNo,
+          regions: patch.regions,
+          reviewedPages: patch.reviewedPages,
+        })
+        if (activeDocIdRef.current !== expectedDocId) return
+        if (preSnapshot) {
+          historyRef.current.undo = [
+            ...historyRef.current.undo.slice(-(MAX_HISTORY_STEPS - 1)),
+            preSnapshot,
+          ]
+          historyRef.current.redo = []
+          syncHistoryCounts()
+        }
+        setAdapterError(null)
+        syncActiveDoc(updated)
+        if (patch.nextSelected !== undefined) {
+          setSelectedByDoc((prev) => {
+            const next = { ...prev, [current.id]: patch.nextSelected }
+            selectedByDocRef.current = next
+            return next
+          })
+        }
+        if (wasLocked) {
+          notify('Bản khóa cũ đã hết hiệu lực vì có chỉnh sửa mới — hãy khóa lại trước khi xuất.')
+        } else if (patch.notifyText) {
+          notify(patch.notifyText)
+        }
+      })
+      .catch(handleAdapterError)
+    return commitQueueRef.current
+  }, [])
+
+  function setRegions(updater, options = {}) {
+    return enqueueMutation((current) => {
+      const nextRegions =
+        typeof updater === 'function' ? updater(current.regions) : updater
+      const nextReviewedPages = { ...(current.reviewedPages || {}) }
+      if (options.invalidateChangedPages) {
+        const skipPage = options.skipPageInvalidation
+        const prevById = new Map(current.regions.map((r) => [r.id, r]))
+        const nextIds = new Set(nextRegions.map((r) => r.id))
+        for (const region of nextRegions) {
+          const prev = prevById.get(region.id)
+          if ((!prev || prev.status !== region.status) && region.pageNumber !== skipPage) {
+            nextReviewedPages[region.pageNumber] = false
+          }
+        }
+        for (const prev of current.regions) {
+          if (!nextIds.has(prev.id) && prev.pageNumber !== skipPage) {
+            nextReviewedPages[prev.pageNumber] = false
+          }
+        }
+      }
+      if (Array.isArray(options.invalidatePages)) {
+        for (const pageNo of options.invalidatePages) {
+          nextReviewedPages[pageNo] = false
+        }
+      }
+      if (
+        JSON.stringify(nextRegions) === JSON.stringify(current.regions) &&
+        JSON.stringify(nextReviewedPages) === JSON.stringify(current.reviewedPages || {})
+      ) {
+        return null
+      }
+      return {
+        regions: nextRegions,
+        reviewedPages: nextReviewedPages,
+        notifyText: options.notifyText,
+        nextSelected: options.nextSelected,
+        recordHistory: options.recordHistory !== false,
+      }
+    })
+  }
+
+  const markPageViewed = useCallback(
+    (expectedDocId, pageNumber) =>
+      enqueueMutation((current) => {
+        if (current.id !== expectedDocId) return null
+        const targetPage = current.pages.find((p) => p.pageNumber === pageNumber)
+        if (!targetPage || targetPage.quality === 'FAILED') return null
+        if (current.reviewedPages?.[pageNumber]) return null
+        return {
+          regions: current.regions,
+          reviewedPages: { ...(current.reviewedPages || {}), [pageNumber]: true },
+          recordHistory: false,
+        }
+      }),
+    [enqueueMutation],
+  )
+
+  function stepHistory(direction) {
+    commitQueueRef.current = commitQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        const current = activeDocRef.current
+        if (!current || current.revisionStatus === 'LOCKED') return
+        const expectedDocId = current.id
+        if (activeDocIdRef.current !== expectedDocId) return
+        const sourceKey = direction === 'undo' ? 'undo' : 'redo'
+        const targetKey = direction === 'undo' ? 'redo' : 'undo'
+        const sourceStack = historyRef.current[sourceKey]
+        if (sourceStack.length === 0) return
+        const targetSnapshot = sourceStack[sourceStack.length - 1]
+        if (targetSnapshot.docId !== current.id) return
+
+        const currentSnapshot = {
+          docId: current.id,
+          regions: cloneRegions(current.regions),
+          reviewedPages: { ...(current.reviewedPages || {}) },
+          selected: selectedByDocRef.current[current.id] ?? null,
+        }
+        const updated = await saveReviewDecisions(current.id, {
+          expectedRevisionNo: current.revisionNo,
+          regions: targetSnapshot.regions,
+          reviewedPages: targetSnapshot.reviewedPages,
+        })
+        if (activeDocIdRef.current !== expectedDocId) return
+        historyRef.current[sourceKey] = sourceStack.slice(0, -1)
+        historyRef.current[targetKey] = [
+          ...historyRef.current[targetKey].slice(-(MAX_HISTORY_STEPS - 1)),
+          currentSnapshot,
+        ]
+        syncHistoryCounts()
+        setAdapterError(null)
+        syncActiveDoc(updated)
+        setSelectedByDoc((prev) => {
+          const next = { ...prev, [current.id]: targetSnapshot.selected }
+          selectedByDocRef.current = next
+          return next
+        })
+        notify(
+          direction === 'undo'
+            ? 'Đã hoàn tác thao tác trước đó.'
+            : 'Đã làm lại thao tác vừa hoàn tác.',
+        )
+      })
+      .catch(handleAdapterError)
+    return commitQueueRef.current
+  }
+
+  function undo() {
+    return stepHistory('undo')
+  }
+
+  function redo() {
+    return stepHistory('redo')
+  }
+
+  function retryPage(pageNumber) {
+    commitQueueRef.current = commitQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        const current = activeDocRef.current
+        if (!current) return
+        const expectedDocId = current.id
+        if (activeDocIdRef.current !== expectedDocId) return
+        const updated = await retryFailedPage(current.id, pageNumber)
+        if (activeDocIdRef.current !== expectedDocId) return
+        clearHistory()
+        setAdapterError(null)
+        syncActiveDoc(updated)
+        setReloadToken((t) => t + 1)
+        notify(`Đã phân tích lại trang ${pageNumber}. Vui lòng kiểm tra trực quan.`)
+      })
+      .catch(handleAdapterError)
+    return commitQueueRef.current
+  }
+
+  function lock() {
+    commitQueueRef.current = commitQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        const current = activeDocRef.current
+        if (!current) return
+        const expectedDocId = current.id
+        if (activeDocIdRef.current !== expectedDocId) return
+        const updated = await lockReviewRevision(current.id, {
+          expectedRevisionNo: current.revisionNo,
+        })
+        if (activeDocIdRef.current !== expectedDocId) return
+        clearHistory()
+        setAdapterError(null)
+        syncActiveDoc(updated)
+        location.hash = 'dlp'
+        const revLabel = updated.lockedRevision?.id ?? `#${updated.revisionNo}`
+        notify('Đã khóa bản ghi ' + revLabel + ' và chuyển sang Cổng DLP.')
+      })
+      .catch(handleAdapterError)
+    return commitQueueRef.current
+  }
+
+  const activeRegions = activeDoc?.regions || []
+  const selected = selectedByDoc[activeDocId] ?? null
+
   if (!Object.hasOwn(screens, view)) return <Landing />
   return (
     <div className="app-shell">
@@ -182,21 +545,76 @@ export default function App() {
           {...{ view, white }}
           toggleTheme={() => setWhite(!white)}
           documents={documents.length}
-          pending={entities.filter((item) => item.status === 'pending').length}
+          pending={activeRegions.filter((item) => item.status === 'pending').length}
         />
         <main id="main-content">
+          {authExpired && (
+            <div id="authExpiredBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
+              <span>Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Dữ liệu kiểm duyệt đã được xóa khỏi màn hình.</span>
+              <a href="/login/" className="btn btn--primary btn--sm">
+                Đăng nhập lại
+              </a>
+            </div>
+          )}
           {view === 'queue' && (
             <Queue
               {...{ documents, setDocuments, search, setSearch, filter, setFilter, ttl, notify }}
-              accepted={entities.filter((item) => item.status === 'accepted').length}
+              accepted={activeRegions.filter((item) => item.status === 'accepted').length}
             />
           )}
-          {view === 'studio' && (
-            <Studio
-              {...{ entities, setEntities, selected, setSelected, stamp, setStamp, lock, notify }}
+          {view === 'studio' && !authExpired && (
+            activeDoc ? (
+              <Studio
+                doc={activeDoc}
+                docList={docList}
+                activeDocId={activeDocId}
+                onSelectDoc={selectDoc}
+                entities={activeRegions}
+                setEntities={setRegions}
+                selected={selected}
+                setSelected={setSelected}
+                stamp={stamp}
+                setStamp={setStamp}
+                onMarkPageViewed={markPageViewed}
+                onRetryFailedPage={retryPage}
+                canUndo={historyCounts.undo > 0 && activeDoc.revisionStatus !== 'LOCKED'}
+                canRedo={historyCounts.redo > 0 && activeDoc.revisionStatus !== 'LOCKED'}
+                onUndo={undo}
+                onRedo={redo}
+                adapterError={adapterError}
+                onReloadLatest={() => fetchAndActivateDoc(activeDocId)}
+                reloadToken={reloadToken}
+                isMockMode={mockMode}
+                lock={lock}
+                notify={notify}
+              />
+            ) : (
+              <section id="view-studio" className="view-section" aria-busy={!docsLoaded}>
+                <div className="page-container">
+                  {adapterError && (
+                    <div id="studioErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
+                      <span>{adapterError.message}</span>
+                    </div>
+                  )}
+                  <p>
+                    {docsLoaded
+                      ? 'Chưa có hồ sơ nào cần kiểm duyệt.'
+                      : 'Đang tải hồ sơ kiểm duyệt...'}
+                  </p>
+                </div>
+              </section>
+            )
+          )}
+          {view === 'dlp' && !authExpired && (
+            <Dlp
+              revision={activeDoc?.lockedRevision || null}
+              activeDocId={activeDocId}
+              isMockMode={mockMode}
+              pass={pass}
+              setPass={setPass}
+              notify={notify}
             />
           )}
-          {view === 'dlp' && <Dlp {...{ revision, pass, setPass, notify }} />}
           {view === 'policy' && <Policy {...{ ttl, setTtl, switches, setSwitches, notify }} />}
         </main>
         <div id="toastRegion" className="toast-region" role="status" aria-live="polite">
