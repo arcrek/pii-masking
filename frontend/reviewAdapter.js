@@ -1,49 +1,83 @@
 import { MIN_RECT_H, MIN_RECT_W } from './regionHelpers.js'
+import {
+  AuthError,
+  ConflictError,
+  ForbiddenError,
+  PayloadTooLargeError,
+  ValidationError,
+  apiRequest,
+  getApiMode,
+  isMockMode,
+  readCsrfToken,
+  resolveApiMode,
+} from './apiClient.js'
 
-export class AuthError extends Error {
-  constructor(message = 'Phiên đăng nhập đã hết hạn hoặc bị thu hồi.') {
-    super(message)
-    this.name = 'AuthError'
-    this.status = 401
+export {
+  AuthError,
+  ConflictError,
+  ForbiddenError,
+  PayloadTooLargeError,
+  ValidationError,
+  getApiMode,
+  isMockMode,
+  readCsrfToken,
+  resolveApiMode,
+}
+
+export const getAdapterMode = getApiMode
+export const isMockAdapterMode = isMockMode
+
+const DOCUMENT_STATUS_MAP = {
+  PENDING_INTAKE: 'processing',
+  ANALYZED: 'review_ready',
+  REDACTED: 'dlp_verified',
+  REJECTED: 'page_error',
+}
+
+function assertSafeDocId(docId) {
+  if (typeof docId !== 'string' || !docId.trim() || docId === '.' || docId === '..') {
+    throw new ValidationError('Mã định danh tài liệu không hợp lệ.')
   }
 }
 
-export class ForbiddenError extends Error {
-  constructor(message = 'Không có quyền thực hiện hoặc thiếu mã chống giả mạo CSRF.') {
-    super(message)
-    this.name = 'ForbiddenError'
-    this.status = 403
+export function fromBackendDocumentStatus(rawStatus) {
+  const upper = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : ''
+  return DOCUMENT_STATUS_MAP[upper] ?? 'processing'
+}
+
+export function normalizeQueueDocument(raw = {}, fallbackFile = null) {
+  const processedPages = Math.max(
+    0,
+    Number(raw?.processedPages ?? raw?.processed_pages ?? 0) || 0,
+  )
+  const totalPages = Math.max(
+    1,
+    Number(raw?.totalPages ?? raw?.total_pages ?? raw?.pageCount ?? raw?.page_count ?? 1) || 1,
+  )
+  const fileSizeBytes = raw?.file_size_bytes
+  const fallbackKb = fallbackFile ? Math.max(1, Math.round(fallbackFile.size / 1024)) : 1
+  const fileSizeKb =
+    raw?.fileSizeKb ??
+    raw?.file_size_kb ??
+    (fileSizeBytes != null ? Math.max(1, Math.round(Number(fileSizeBytes) / 1024)) : fallbackKb)
+  const filename = String(raw?.filename ?? fallbackFile?.name ?? '')
+
+  return {
+    id: raw?.id ?? raw?.document_id,
+    filename,
+    title: String(raw?.title ?? (raw?.filename ?? fallbackFile?.name ?? '')),
+    uploader: String(raw?.uploader ?? 'Tài khoản phiên hiện tại'),
+    uploadedAt: raw?.uploadedAt ?? raw?.uploaded_at ?? raw?.created_at ?? 'Vừa tải lên',
+    pageType: raw?.pageType ?? raw?.page_type ?? 'MIXED',
+    processedPages,
+    totalPages,
+    pageCount: totalPages,
+    fileSizeKb,
+    status: fromBackendDocumentStatus(raw?.status),
+    jobId: raw?.jobId ?? raw?.job_id ?? null,
+    errorPage: raw?.errorPage ?? raw?.error_page ?? undefined,
+    errorReason: raw?.errorReason ?? raw?.error_reason ?? undefined,
   }
-}
-
-export class ConflictError extends Error {
-  constructor(message = 'Phiên bản tài liệu đã bị thay đổi bởi phiên khác. Vui lòng tải lại.') {
-    super(message)
-    this.name = 'ConflictError'
-    this.status = 409
-  }
-}
-
-export class ValidationError extends Error {
-  constructor(message = 'Dữ liệu kiểm duyệt không hợp lệ.') {
-    super(message)
-    this.name = 'ValidationError'
-    this.status = 422
-  }
-}
-
-export function getAdapterMode() {
-  const raw =
-    typeof import.meta !== 'undefined' && import.meta.env
-      ? import.meta.env.VITE_REVIEW_ADAPTER_MODE
-      : undefined
-  if (raw === 'http') return 'http'
-  if (raw === 'mock' || raw === undefined || raw === '') return 'mock'
-  return 'http'
-}
-
-export function isMockAdapterMode() {
-  return getAdapterMode() === 'mock'
 }
 
 export function isAllowedPreviewUrl(url) {
@@ -63,26 +97,6 @@ export function isAllowedPreviewUrl(url) {
   } catch {
     return false
   }
-}
-
-export function readCsrfToken(
-  cookieString = typeof document !== 'undefined' ? document.cookie : '',
-) {
-  if (typeof cookieString !== 'string' || !cookieString) return null
-  for (const part of cookieString.split(';')) {
-    const idx = part.indexOf('=')
-    if (idx === -1) continue
-    const key = part.slice(0, idx).trim()
-    if (key === 'csrf_token') {
-      try {
-        const value = decodeURIComponent(part.slice(idx + 1).trim())
-        return value || null
-      } catch {
-        return null
-      }
-    }
-  }
-  return null
 }
 
 export function fromBackendRegionStatus(rawStatus, rawProvenance) {
@@ -248,38 +262,8 @@ function normalizeHttpDoc(payload) {
   }
 }
 
-async function httpRequest(path, { method = 'GET', body } = {}) {
-  if (typeof path !== 'string' || !path.startsWith('/api/v1/')) {
-    throw new ForbiddenError('Chỉ cho phép gọi API cùng nguồn /api/v1/.')
-  }
-  const headers = { Accept: 'application/json' }
-  const isMutating = method === 'POST' || method === 'PATCH' || method === 'DELETE'
-  if (isMutating) {
-    const csrf = readCsrfToken()
-    if (!csrf) {
-      throw new ForbiddenError('Thiếu cookie csrf_token khi gửi yêu cầu thay đổi dữ liệu.')
-    }
-    headers['X-CSRF-Token'] = csrf
-    headers['Content-Type'] = 'application/json'
-  }
-  const res = await fetch(path, {
-    method,
-    credentials: 'include',
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
-  if (res.status === 401) throw new AuthError()
-  if (res.status === 403) throw new ForbiddenError()
-  if (res.status === 409) throw new ConflictError()
-  if (res.status === 422) throw new ValidationError()
-  if (!res.ok) {
-    throw new Error(`Yêu cầu thất bại (${res.status}).`)
-  }
-  return res.json()
-}
-
 export async function listReviewDocuments() {
-  if (isMockAdapterMode()) {
+  if (isMockMode()) {
     const store = await getMockStore()
     return Array.from(store.values()).map((doc) => ({
       id: doc.id,
@@ -288,28 +272,56 @@ export async function listReviewDocuments() {
       pageCount: doc.pages.length,
     }))
   }
-  const data = await httpRequest('/api/v1/documents')
-  return (data.documents || data || []).map((doc) => ({
-    id: doc.id ?? doc.document_id,
-    title: doc.title ?? doc.filename,
-    filename: doc.filename,
-    pageCount: doc.pageCount ?? doc.page_count ?? 1,
-  }))
+  const data = await apiRequest('/api/v1/documents')
+  const rawList = Array.isArray(data?.documents)
+    ? data.documents
+    : Array.isArray(data)
+      ? data
+      : []
+  return rawList.map((doc) => normalizeQueueDocument(doc))
+}
+
+export async function uploadReviewDocument(file) {
+  if (isMockMode()) {
+    return {
+      id: `doc_${Date.now()}`,
+      filename: file?.name ?? 'document.pdf',
+      title: file?.name ?? 'document.pdf',
+      uploader: 'Chế độ mẫu cục bộ',
+      uploadedAt: 'Vừa xong',
+      pageType: 'MIXED',
+      processedPages: 12,
+      totalPages: 12,
+      pageCount: 12,
+      fileSizeKb: Math.max(1, Math.round((file?.size || 1024) / 1024)),
+      status: 'review_ready',
+      jobId: null,
+    }
+  }
+  const formData = new FormData()
+  formData.append('file', file)
+  const data = await apiRequest('/api/v1/documents', {
+    method: 'POST',
+    formData,
+  })
+  return normalizeQueueDocument(data, file)
 }
 
 export async function loadReviewDocument(docId) {
-  if (isMockAdapterMode()) {
+  assertSafeDocId(docId)
+  if (isMockMode()) {
     const store = await getMockStore()
     const doc = store.get(docId)
     if (!doc) throw new ValidationError(`Không tìm thấy hồ sơ ${docId}.`)
     return deepClone(doc)
   }
-  const data = await httpRequest(`/api/v1/documents/${encodeURIComponent(docId)}/review`)
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/review`)
   return normalizeHttpDoc(data)
 }
 
 export async function saveReviewDecisions(docId, { expectedRevisionNo, regions, reviewedPages }) {
-  if (isMockAdapterMode()) {
+  assertSafeDocId(docId)
+  if (isMockMode()) {
     const store = await getMockStore()
     const state = store.get(docId)
     if (!state) throw new ValidationError(`Không tìm thấy hồ sơ ${docId}.`)
@@ -329,7 +341,7 @@ export async function saveReviewDecisions(docId, { expectedRevisionNo, regions, 
     state.reviewedPages = { ...(reviewedPages || {}) }
     return deepClone(state)
   }
-  const data = await httpRequest(`/api/v1/documents/${encodeURIComponent(docId)}/review`, {
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/review`, {
     method: 'PATCH',
     body: {
       expected_revision_no: expectedRevisionNo,
@@ -347,7 +359,8 @@ export async function saveReviewDecisions(docId, { expectedRevisionNo, regions, 
 }
 
 export async function lockReviewRevision(docId, { expectedRevisionNo }) {
-  if (isMockAdapterMode()) {
+  assertSafeDocId(docId)
+  if (isMockMode()) {
     const store = await getMockStore()
     const state = store.get(docId)
     if (!state) throw new ValidationError(`Không tìm thấy hồ sơ ${docId}.`)
@@ -380,7 +393,7 @@ export async function lockReviewRevision(docId, { expectedRevisionNo }) {
     }
     return deepClone(state)
   }
-  const data = await httpRequest(`/api/v1/documents/${encodeURIComponent(docId)}/review/lock`, {
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/review/lock`, {
     method: 'POST',
     body: { expected_revision_no: expectedRevisionNo },
   })
@@ -388,7 +401,8 @@ export async function lockReviewRevision(docId, { expectedRevisionNo }) {
 }
 
 export async function retryFailedPage(docId, pageNumber) {
-  if (isMockAdapterMode()) {
+  assertSafeDocId(docId)
+  if (isMockMode()) {
     const store = await getMockStore()
     const state = store.get(docId)
     if (!state) throw new ValidationError(`Không tìm thấy hồ sơ ${docId}.`)
@@ -409,7 +423,7 @@ export async function retryFailedPage(docId, pageNumber) {
     state.revisionStatus = 'DRAFT'
     return deepClone(state)
   }
-  const data = await httpRequest(
+  const data = await apiRequest(
     `/api/v1/documents/${encodeURIComponent(docId)}/pages/${encodeURIComponent(pageNumber)}/retry`,
     { method: 'POST' },
   )
