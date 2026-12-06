@@ -11,7 +11,7 @@ import {
   ConflictError,
   ForbiddenError,
   ValidationError,
-  isMockAdapterMode,
+  isMockMode,
   listReviewDocuments,
   loadReviewDocument,
   lockReviewRevision,
@@ -156,7 +156,8 @@ function Header({ view, documents, pending, white, toggleTheme }) {
 
 export default function App() {
   const view = useSyncExternalStore(subscribe, () => location.hash.slice(1))
-  const [documents, setDocuments] = useState(initialDocuments)
+  const isWorkspaceView = Object.hasOwn(screens, view)
+  const [documents, setDocuments] = useState(() => (isMockMode() ? initialDocuments : []))
   const [docList, setDocList] = useState([])
   const [activeDocId, setActiveDocId] = useState(DEFAULT_DOC_ID)
   const [activeDoc, setActiveDoc] = useState(null)
@@ -181,7 +182,8 @@ export default function App() {
   const loadSeqRef = useRef(0)
   const historyRef = useRef({ undo: [], redo: [] })
   const commitQueueRef = useRef(Promise.resolve())
-  const mockMode = isMockAdapterMode()
+  const authExpiredRef = useRef(false)
+  const mockMode = isMockMode()
 
   function syncHistoryCounts() {
     setHistoryCounts({
@@ -217,15 +219,23 @@ export default function App() {
 
   function handleAdapterError(err) {
     if (err instanceof AuthError) {
+      authExpiredRef.current = true
+      loadSeqRef.current += 1
       activeDocRef.current = null
+      activeDocIdRef.current = ''
       selectedByDocRef.current = {}
       clearHistory()
       setActiveDoc(null)
+      setActiveDocId('')
+      setDocList([])
+      setDocuments([])
       setSelectedByDoc({})
+      setMessage(null)
       setAuthExpired(true)
       setAdapterError({ kind: 'auth', message: err.message })
       return
     }
+    if (authExpiredRef.current) return
     if (err instanceof ConflictError) {
       setAdapterError({ kind: 'conflict', message: err.message })
       notify(err.message)
@@ -242,28 +252,36 @@ export default function App() {
   }
 
   async function fetchAndActivateDoc(docId) {
-    if (!docId) return
+    if (!docId || authExpiredRef.current) return
     const seq = ++loadSeqRef.current
     try {
       setAdapterError(null)
       const loaded = await loadReviewDocument(docId)
-      if (seq !== loadSeqRef.current || activeDocIdRef.current !== docId) return
+      if (authExpiredRef.current || seq !== loadSeqRef.current || activeDocIdRef.current !== docId) {
+        return
+      }
       syncActiveDoc(loaded)
       setAuthExpired(false)
       setReloadToken((t) => t + 1)
     } catch (err) {
-      if (seq !== loadSeqRef.current || activeDocIdRef.current !== docId) return
+      if (authExpiredRef.current || seq !== loadSeqRef.current || activeDocIdRef.current !== docId) {
+        return
+      }
       handleAdapterError(err)
     }
   }
 
   useEffect(() => {
+    if (!isWorkspaceView || authExpiredRef.current) return
     let cancelled = false
     async function init() {
       try {
         const list = await listReviewDocuments()
-        if (cancelled) return
+        if (cancelled || authExpiredRef.current) return
         setDocList(list)
+        if (!isMockMode()) {
+          setDocuments(list)
+        }
         const initialId =
           list.find((d) => d.id === DEFAULT_DOC_ID)?.id ?? list[0]?.id ?? null
         activeDocIdRef.current = initialId || ''
@@ -274,11 +292,11 @@ export default function App() {
           return
         }
         const loaded = await loadReviewDocument(initialId)
-        if (cancelled || activeDocIdRef.current !== initialId) return
+        if (cancelled || authExpiredRef.current || activeDocIdRef.current !== initialId) return
         syncActiveDoc(loaded)
         setDocsLoaded(true)
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !authExpiredRef.current) {
           setDocsLoaded(true)
           handleAdapterError(err)
         }
@@ -288,7 +306,20 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [isWorkspaceView])
+
+  useEffect(() => {
+    if (
+      !mockMode &&
+      view === 'studio' &&
+      !authExpiredRef.current &&
+      !activeDocRef.current &&
+      !activeDocIdRef.current &&
+      docList.length > 0
+    ) {
+      selectDoc(docList[0].id)
+    }
+  }, [view, docList, mockMode])
 
   useEffect(() => {
     if (view === 'quy-trinh') document.getElementById(view)?.scrollIntoView()
@@ -304,7 +335,34 @@ export default function App() {
   }, [message])
 
   function notify(text) {
+    if (authExpiredRef.current) return
     setMessage({ text })
+  }
+
+  function handleDocumentUploaded(created) {
+    if (authExpiredRef.current || !created) return
+    setDocuments((docs) => [created, ...docs])
+    if (!mockMode) {
+      setDocList((list) => [created, ...list.filter((item) => item.id !== created.id)])
+    }
+  }
+
+  function handleRetryQueueDocument(doc) {
+    if (authExpiredRef.current || !mockMode || !doc) return
+    const { errorPage, errorReason, ...rest } = doc
+    setDocuments((docs) =>
+      docs.map((item) =>
+        item.id === doc.id
+          ? { ...rest, status: 'review_ready', processedPages: doc.totalPages }
+          : item,
+      ),
+    )
+    notify('Đã căn chỉnh lại và hoàn tất OCR trang ' + errorPage + '.')
+  }
+
+  function handleOpenQueueDocument(doc) {
+    if (authExpiredRef.current || mockMode || !doc?.id) return
+    selectDoc(doc.id)
   }
 
   function setSelected(regionId) {
@@ -316,6 +374,7 @@ export default function App() {
   }
 
   function selectDoc(nextDocId) {
+    if (authExpiredRef.current) return
     clearHistory()
     activeDocIdRef.current = nextDocId
     setActiveDocId(nextDocId)
@@ -327,7 +386,7 @@ export default function App() {
       .catch(() => {})
       .then(async () => {
         const current = activeDocRef.current
-        if (!current) return
+        if (!current || authExpiredRef.current) return
         const expectedDocId = current.id
         if (activeDocIdRef.current !== expectedDocId) return
         const patch = buildPatch(current)
@@ -347,7 +406,7 @@ export default function App() {
           regions: patch.regions,
           reviewedPages: patch.reviewedPages,
         })
-        if (activeDocIdRef.current !== expectedDocId) return
+        if (authExpiredRef.current || activeDocIdRef.current !== expectedDocId) return
         if (preSnapshot) {
           historyRef.current.undo = [
             ...historyRef.current.undo.slice(-(MAX_HISTORY_STEPS - 1)),
@@ -438,7 +497,7 @@ export default function App() {
       .catch(() => {})
       .then(async () => {
         const current = activeDocRef.current
-        if (!current || current.revisionStatus === 'LOCKED') return
+        if (!current || current.revisionStatus === 'LOCKED' || authExpiredRef.current) return
         const expectedDocId = current.id
         if (activeDocIdRef.current !== expectedDocId) return
         const sourceKey = direction === 'undo' ? 'undo' : 'redo'
@@ -459,7 +518,7 @@ export default function App() {
           regions: targetSnapshot.regions,
           reviewedPages: targetSnapshot.reviewedPages,
         })
-        if (activeDocIdRef.current !== expectedDocId) return
+        if (authExpiredRef.current || activeDocIdRef.current !== expectedDocId) return
         historyRef.current[sourceKey] = sourceStack.slice(0, -1)
         historyRef.current[targetKey] = [
           ...historyRef.current[targetKey].slice(-(MAX_HISTORY_STEPS - 1)),
@@ -496,11 +555,11 @@ export default function App() {
       .catch(() => {})
       .then(async () => {
         const current = activeDocRef.current
-        if (!current) return
+        if (!current || authExpiredRef.current) return
         const expectedDocId = current.id
         if (activeDocIdRef.current !== expectedDocId) return
         const updated = await retryFailedPage(current.id, pageNumber)
-        if (activeDocIdRef.current !== expectedDocId) return
+        if (authExpiredRef.current || activeDocIdRef.current !== expectedDocId) return
         clearHistory()
         setAdapterError(null)
         syncActiveDoc(updated)
@@ -516,13 +575,13 @@ export default function App() {
       .catch(() => {})
       .then(async () => {
         const current = activeDocRef.current
-        if (!current) return
+        if (!current || authExpiredRef.current) return
         const expectedDocId = current.id
         if (activeDocIdRef.current !== expectedDocId) return
         const updated = await lockReviewRevision(current.id, {
           expectedRevisionNo: current.revisionNo,
         })
-        if (activeDocIdRef.current !== expectedDocId) return
+        if (authExpiredRef.current || activeDocIdRef.current !== expectedDocId) return
         clearHistory()
         setAdapterError(null)
         syncActiveDoc(updated)
@@ -556,10 +615,15 @@ export default function App() {
               </a>
             </div>
           )}
-          {view === 'queue' && (
+          {view === 'queue' && !authExpired && (
             <Queue
-              {...{ documents, setDocuments, search, setSearch, filter, setFilter, ttl, notify }}
+              {...{ documents, search, setSearch, filter, setFilter, ttl, notify }}
               accepted={activeRegions.filter((item) => item.status === 'accepted').length}
+              isMockMode={mockMode}
+              onAuthExpired={handleAdapterError}
+              onDocumentUploaded={handleDocumentUploaded}
+              onRetryDocument={handleRetryQueueDocument}
+              onOpenDocument={handleOpenQueueDocument}
             />
           )}
           {view === 'studio' && !authExpired && (
@@ -615,7 +679,9 @@ export default function App() {
               notify={notify}
             />
           )}
-          {view === 'policy' && <Policy {...{ ttl, setTtl, switches, setSwitches, notify }} />}
+          {view === 'policy' && !authExpired && (
+            <Policy {...{ ttl, setTtl, switches, setSwitches, notify }} />
+          )}
         </main>
         <div id="toastRegion" className="toast-region" role="status" aria-live="polite">
           {message && <div className="toast-card">{message.text}</div>}
