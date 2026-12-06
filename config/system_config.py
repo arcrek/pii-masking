@@ -51,6 +51,7 @@ class SystemConfig:
     jwt_secret_key: str = "change-this-insecure-secret-key-for-local-dev-only-32bytes"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
+    allow_insecure_dev_jwt: bool = False
 
     # Storage Paths & Resource Isolation
     storage_root: Path = field(default_factory=lambda: Path("./storage/private"))
@@ -102,6 +103,11 @@ class SystemConfig:
         raw_timeout = source.get("JOB_TIMEOUT_SECONDS", "300")
         raw_concurrency = source.get("WORKER_CONCURRENCY", "2")
         raw_safe_logging = source.get("SAFE_LOGGING", "true").lower() in ("true", "1", "yes")
+        raw_allow_insecure_dev_jwt = source.get("ALLOW_INSECURE_DEV_JWT", "false").strip().lower() in (
+            "true",
+            "1",
+            "yes",
+        )
         raw_ml_port = source.get("ML_SERVICE_PORT") or "8001"
         raw_ml_max_concurrency = source.get("ML_MAX_CONCURRENCY") or "2"
         raw_allow_rule_only_fallback = source.get("ALLOW_RULE_ONLY_FALLBACK", "false").lower() in (
@@ -117,11 +123,13 @@ class SystemConfig:
             system_version=source.get("SYSTEM_VERSION", SYSTEM_VERSION),
             api_version=source.get("API_VERSION", API_VERSION),
             pipeline_version=source.get("PIPELINE_VERSION", PIPELINE_VERSION),
-            jwt_secret_key=source.get(
-                "JWT_SECRET_KEY", "change-this-insecure-secret-key-for-local-dev-only-32bytes"
+            jwt_secret_key=(
+                source.get("JWT_SECRET_KEY")
+                or "change-this-insecure-secret-key-for-local-dev-only-32bytes"
             ),
             jwt_algorithm=source.get("JWT_ALGORITHM", "HS256"),
             access_token_expire_minutes=int(raw_token_expire),
+            allow_insecure_dev_jwt=raw_allow_insecure_dev_jwt,
             storage_root=Path(storage_root_str),
             temp_storage_dir=Path(temp_storage_str),
             checkpoints_dir=Path(checkpoints_str),
@@ -141,14 +149,47 @@ class SystemConfig:
             allow_rule_only_fallback=raw_allow_rule_only_fallback,
         )
 
-    def validate_security(self) -> List[str]:
-        """Validate security posture; returns list of violation messages."""
-        violations = []
-        if self.app_env in ("production", "staging"):
-            if "change-this" in self.jwt_secret_key or len(self.jwt_secret_key) < 32:
-                violations.append(
-                    f"{self.app_env.capitalize()} requires a robust, non-default JWT_SECRET_KEY of at least 32 characters."
+    def _validate_jwt_secret(self, *, strict_jwt: bool) -> Optional[str]:
+        """Validate JWT secret strength without ever echoing the raw secret."""
+        env_normalized = self.app_env.strip().lower()
+        is_prod_like = env_normalized in ("production", "staging")
+        secret = self.jwt_secret_key
+        if not secret or not secret.strip():
+            return "JWT_SECRET_KEY must be configured and non-empty."
+        lowered = secret.lower()
+        has_whitespace = any(ch.isspace() for ch in secret)
+        is_weak = (
+            len(secret) < 32
+            or has_whitespace
+            or "change-this" in lowered
+            or "placeholder" in lowered
+        )
+        if is_prod_like:
+            if is_weak:
+                return (
+                    f"{env_normalized.capitalize()} requires a robust, non-default "
+                    "JWT_SECRET_KEY of at least 32 characters without whitespace."
                 )
+            return None
+        if strict_jwt and not self.allow_insecure_dev_jwt and is_weak:
+            return (
+                "JWT_SECRET_KEY must be a robust, non-default secret of at least 32 characters "
+                "without whitespace (or explicitly set ALLOW_INSECURE_DEV_JWT=true for local development)."
+            )
+        return None
+
+    def validate_security(
+        self,
+        *,
+        strict_jwt: bool = False,
+        check_jwt: bool = True,
+    ) -> List[str]:
+        """Validate security posture; returns list of sanitized violation messages."""
+        violations: List[str] = []
+        if check_jwt:
+            jwt_violation = self._validate_jwt_secret(strict_jwt=strict_jwt)
+            if jwt_violation is not None:
+                violations.append(jwt_violation)
         if self.max_file_size_mb <= 0 or self.max_file_size_mb > 100:
             violations.append("MAX_FILE_SIZE_MB must be between 1 and 100 MB.")
         if self.max_pdf_pages <= 0 or self.max_pdf_pages > 500:
@@ -157,6 +198,25 @@ class SystemConfig:
             violations.append("ML_MAX_CONCURRENCY must be at least 1.")
         return violations
 
+    def validate_startup_security(
+        self,
+        *,
+        require_jwt: bool = True,
+        require_ml_token: bool = False,
+    ) -> None:
+        """Fail closed at startup if required security configuration is invalid.
+
+        Raises RuntimeError with a sanitized summary that never echoes raw secret values.
+        """
+        violations = self.validate_security(strict_jwt=require_jwt, check_jwt=require_jwt)
+        if require_ml_token:
+            token_err = self.validate_ml_service_token()
+            if token_err is not None:
+                violations.append(token_err)
+        if violations:
+            summary = "; ".join(violations)
+            raise RuntimeError(f"Startup security validation failed: {summary}")
+
     def validate_ml_service_token(self) -> Optional[str]:
         """Validate internal ML service bearer token strength and presence."""
         token = self.ml_service_token.strip()
@@ -164,11 +224,12 @@ class SystemConfig:
             return "ML_SERVICE_TOKEN must be configured and non-empty."
         if any(ch.isspace() for ch in token):
             return "ML_SERVICE_TOKEN must not contain whitespace or control characters."
-        if self.app_env in ("production", "staging"):
+        env_normalized = self.app_env.strip().lower()
+        if env_normalized in ("production", "staging"):
             lowered = token.lower()
             if len(token) < 32 or "change-this" in lowered or "placeholder" in lowered:
                 return (
-                    f"{self.app_env.capitalize()} requires a robust, non-default "
+                    f"{env_normalized.capitalize()} requires a robust, non-default "
                     "ML_SERVICE_TOKEN of at least 32 characters."
                 )
         return None

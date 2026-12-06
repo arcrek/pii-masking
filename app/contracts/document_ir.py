@@ -11,9 +11,9 @@ Standardizes data models across Native, Scanned, and Mixed pages:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import List, Optional, Dict, Any
+from typing import Any, Dict, List, Optional
 
 
 class PageClassification(str, Enum):

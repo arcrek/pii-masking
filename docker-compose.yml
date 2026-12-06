@@ -15,6 +15,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      target: api
     container_name: pii-masking-api
     restart: unless-stopped
     networks:
@@ -23,9 +24,11 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - APP_ENV=development
+      - APP_ENV=${APP_ENV:-development}
       - SYSTEM_VERSION=0.1.0
-      - API_PORT=8000
+      - APP_PORT=8000
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}
+      - ALLOW_INSECURE_DEV_JWT=${ALLOW_INSECURE_DEV_JWT:-false}
       - STORAGE_ROOT=/app/storage/private
       - TEMP_STORAGE_DIR=/app/storage/temp
       - SAFE_LOGGING=true
@@ -49,12 +52,13 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      target: worker
     container_name: pii-masking-worker
     restart: unless-stopped
     networks:
       - backend_internal
     environment:
-      - APP_ENV=development
+      - APP_ENV=${APP_ENV:-development}
       - WORKER_CONCURRENCY=2
       - STORAGE_ROOT=/app/storage/private
       - TEMP_STORAGE_DIR=/app/storage/temp
@@ -75,6 +79,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      target: ml-service
     container_name: pii-masking-ml-service
     restart: unless-stopped
     networks:

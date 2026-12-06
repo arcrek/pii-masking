@@ -14,43 +14,43 @@ except ImportError:  # pragma: no cover - optional until Phase 2 runtime deps
     cv2 = None
     np = None
 
-from app.contracts.pii_taxonomy import (
-    TAXONOMY_VERSION,
-    CanonicalGroup,
-    EXCLUDED_LABELS,
-    map_raw_label,
-)
-from app.contracts.geometry import (
-    AffineMatrix2D,
-    VisualRect,
-    UnrotRect,
-    build_page_transforms,
-    visual_to_unrot_rect,
-    unrot_to_visual_rect,
-    ocr_quad_to_visual_rect,
-    ocr_bbox_to_visual_rect,
-    unrot_to_pdf_user_rect,
-    pdf_user_to_unrot_rect,
-    merge_line_rects,
-    clamp_and_pad_rect,
-)
-from app.contracts.document_ir import (
-    PageClassification,
-    PageQuality,
-    TokenIR,
-    CanonicalEntity,
-    RegionPayload,
-    PageIR,
-)
 from app.contracts.api import (
     ApiErrorResponse,
     DocumentUploadResponse,
     ExportResponse,
     JobStatusResponse,
 )
+from app.contracts.document_ir import (
+    CanonicalEntity,
+    PageClassification,
+    PageIR,
+    PageQuality,
+    RegionPayload,
+    TokenIR,
+)
+from app.contracts.geometry import (
+    AffineMatrix2D,
+    UnrotRect,
+    VisualRect,
+    build_page_transforms,
+    clamp_and_pad_rect,
+    merge_line_rects,
+    ocr_bbox_to_visual_rect,
+    ocr_quad_to_visual_rect,
+    pdf_user_to_unrot_rect,
+    unrot_to_pdf_user_rect,
+    unrot_to_visual_rect,
+    visual_to_unrot_rect,
+)
+from app.contracts.pii_taxonomy import (
+    EXCLUDED_LABELS,
+    TAXONOMY_VERSION,
+    CanonicalGroup,
+    map_raw_label,
+)
 from app.db.models import SQL_SCHEMA_DDL
-from evaluation.prepare_vn_data import OPENPII_19_LABELS
 from evaluation.metrics import GRAVITEE_25_LABELS
+from evaluation.prepare_vn_data import OPENPII_19_LABELS
 
 
 class TestPhase01Contracts(unittest.TestCase):
@@ -88,7 +88,7 @@ class TestPhase01Contracts(unittest.TestCase):
 
     def test_core02_geometry_corner_coordinates(self) -> None:
         """Verify concrete corner-coordinate mappings for 0, 90, 180, 270 clockwise rotations.
-        
+
         Cross-checks PyMuPDF coordinate convention on page (W=612, H=792):
         - 0 deg:   Identity mapping
         - 90 deg:  vx = H - uy, vy = ux

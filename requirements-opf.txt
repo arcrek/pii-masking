@@ -1,0 +1,8 @@
+# ==============================================================================
+# Optional Heavy OPF / Evaluation Dependencies
+# Install on top of requirements.txt when running the `opf_high_ram` profile
+# or offline evaluation benchmarks:
+#   pip install -r requirements.txt -r requirements-opf.txt
+# ==============================================================================
+
+torch>=2.2.0,<3.0.0

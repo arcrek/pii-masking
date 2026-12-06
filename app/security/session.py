@@ -10,11 +10,12 @@ Implements:
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
-import threading
-from dataclasses import dataclass, asdict
-from typing import Dict, Optional, Tuple, Any
+from dataclasses import asdict, dataclass
+from typing import Any, Dict, Optional, Tuple
+
 import jwt
 
 from config.system_config import SystemConfig, get_config

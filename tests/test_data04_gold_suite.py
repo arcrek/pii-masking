@@ -13,8 +13,8 @@ Verifies:
 
 import hashlib
 import json
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 import numpy as np
 import pymupdf

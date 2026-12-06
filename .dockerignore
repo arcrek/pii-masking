@@ -1,11 +1,12 @@
 # ==============================================================================
 # Docker Ignore Rules - PII Detection & Secure PDF Redaction MVP
-# Prevents leaking local secrets, development virtualenvs, and test caches into images
+# Prevents leaking local secrets, development virtualenvs, and non-runtime clutter into images
 # ==============================================================================
 
-# Git repository
+# Git repository & CI metadata
 .git
 .gitignore
+.github/
 
 # Environment files and secrets (CRITICAL)
 .env
@@ -34,6 +35,20 @@ __pycache__
 htmlcov
 .ruff_cache
 .mypy_cache
+
+# Non-runtime repository directories & docs
+plans/
+docs/
+evaluation/
+tests/
+tuan*.md
+*.md
+
+# Frontend build artifacts & test output (keep frontend/ source for frontend-builder stage)
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
 
 # Storage and logs
 storage/private/*

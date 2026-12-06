@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import random
+from pathlib import Path
+
 import pytest
 
 from app.ml_service.hybrid import (

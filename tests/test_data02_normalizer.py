@@ -1,7 +1,8 @@
 """Tests for DATA-02: Annotation normalization, offset integrity, and CORE-01 label mapping."""
 
-from pathlib import Path
 import json
+from pathlib import Path
+
 import pytest
 
 from engine.data.normalizer import (

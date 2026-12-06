@@ -32,7 +32,12 @@ from app.contracts.ml_service import (
     ReadyResponse,
 )
 from app.ml_service.inference import PiiInferenceEngine
-from config.logger import PII_LOG_PATTERNS, SECRET_PATTERNS, get_logger
+from config.logger import (
+    PII_LOG_PATTERNS,
+    SECRET_PATTERNS,
+    configure_global_logging,
+    get_logger,
+)
 from config.system_config import SYSTEM_VERSION, SystemConfig
 
 EngineFactory = Callable[[SystemConfig], PiiInferenceEngine]
@@ -177,6 +182,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         cfg = config if config is not None else SystemConfig.from_env()
+        configure_global_logging(scrub_pii=cfg.safe_logging)
+        cfg.validate_startup_security(require_jwt=False)
         logger = get_logger("app.ml_service.main", scrub_pii=cfg.safe_logging)
 
         engine = factory(cfg)

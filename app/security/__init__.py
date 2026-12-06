@@ -1,9 +1,9 @@
 """Security, Authentication and Session Management package (BE-01, BE-02)."""
 
 from app.security.auth import (
+    LoginRateLimiter,
     hash_password,
     verify_password,
-    LoginRateLimiter,
 )
 from app.security.session import (
     SessionManager,
