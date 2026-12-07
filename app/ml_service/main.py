@@ -33,10 +33,9 @@ from app.contracts.ml_service import (
 )
 from app.ml_service.inference import PiiInferenceEngine
 from config.logger import (
-    PII_LOG_PATTERNS,
-    SECRET_PATTERNS,
     configure_global_logging,
     get_logger,
+    scrub_log_text,
 )
 from config.system_config import SYSTEM_VERSION, SystemConfig
 
@@ -47,13 +46,8 @@ _ABS_PATH_RE = re.compile(r"(?<!\w)(?:/[A-Za-z0-9_.\-]+){2,}|[A-Za-z]:\\[^\s,;]+
 
 def _scrub_text(value: str) -> str:
     """Scrub secrets, raw PII patterns, and host filesystem paths from a message."""
-    sanitized = value
-    for pattern, replacement in SECRET_PATTERNS:
-        sanitized = pattern.sub(replacement, sanitized)
-    for pattern, replacement in PII_LOG_PATTERNS:
-        sanitized = pattern.sub(replacement, sanitized)
-    sanitized = _ABS_PATH_RE.sub("[REDACTED_PATH]", sanitized)
-    return sanitized
+    sanitized = scrub_log_text(value, scrub_pii=True)
+    return _ABS_PATH_RE.sub("[REDACTED_PATH]", sanitized)
 
 
 def _sanitize_reason(reason: Optional[str]) -> Optional[str]:
@@ -293,13 +287,13 @@ def create_app(
         sanitized_errors: List[Dict[str, Any]] = []
         for err in exc.errors():
             sanitized_loc = [
-                part if isinstance(part, int) else _scrub_text(str(part))
+                part if isinstance(part, int) else _scrub_text(str(part)[:256])
                 for part in err.get("loc", [])
             ]
             sanitized_errors.append(
                 {
                     "loc": sanitized_loc,
-                    "msg": _scrub_text(str(err.get("msg", "Invalid input"))),
+                    "msg": _scrub_text(str(err.get("msg", "Invalid input"))[:512]),
                     "type": str(err.get("type", "value_error")),
                 }
             )

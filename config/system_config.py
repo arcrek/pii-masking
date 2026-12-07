@@ -9,10 +9,12 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import unquote, urlsplit
 
 SYSTEM_VERSION = "0.1.0"
 API_VERSION = "v1"
 PIPELINE_VERSION = "1.0.0"
+_LOCAL_DEV_ENVS: tuple[str, ...] = ("development", "dev", "local", "test")
 
 
 def _parse_dotenv(path: Path) -> dict[str, str]:
@@ -105,7 +107,7 @@ class SystemConfig:
         raw_max_pages = source.get("MAX_PDF_PAGES", "100")
         raw_timeout = source.get("JOB_TIMEOUT_SECONDS", "300")
         raw_concurrency = source.get("WORKER_CONCURRENCY", "2")
-        raw_safe_logging = source.get("SAFE_LOGGING", "true").lower() in ("true", "1", "yes")
+        raw_safe_logging = source.get("SAFE_LOGGING", "true").strip().lower() in ("true", "1", "yes")
         raw_allow_insecure_dev_jwt = source.get("ALLOW_INSECURE_DEV_JWT", "false").strip().lower() in (
             "true",
             "1",
@@ -113,7 +115,7 @@ class SystemConfig:
         )
         raw_ml_port = source.get("ML_SERVICE_PORT") or "8001"
         raw_ml_max_concurrency = source.get("ML_MAX_CONCURRENCY") or "2"
-        raw_allow_rule_only_fallback = source.get("ALLOW_RULE_ONLY_FALLBACK", "false").lower() in (
+        raw_allow_rule_only_fallback = source.get("ALLOW_RULE_ONLY_FALLBACK", "false").strip().lower() in (
             "true",
             "1",
             "yes",
@@ -153,25 +155,30 @@ class SystemConfig:
             allow_rule_only_fallback=raw_allow_rule_only_fallback,
         )
 
+    def is_local_dev_env(self) -> bool:
+        """Return True only for explicitly allowlisted local development/test environments."""
+        return self.app_env.strip().lower() in _LOCAL_DEV_ENVS
+
     def _validate_jwt_secret(self, *, strict_jwt: bool) -> Optional[str]:
         """Validate JWT secret strength without ever echoing the raw secret."""
         env_normalized = self.app_env.strip().lower()
-        is_prod_like = env_normalized in ("production", "staging")
+        is_prod_like = not self.is_local_dev_env()
         secret = self.jwt_secret_key
         if not secret or not secret.strip():
             return "JWT_SECRET_KEY must be configured and non-empty."
         lowered = secret.lower()
-        has_whitespace = any(ch.isspace() for ch in secret)
+        has_whitespace_or_ctl = any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in secret)
         is_weak = (
             len(secret) < 32
-            or has_whitespace
+            or has_whitespace_or_ctl
             or "change-this" in lowered
             or "placeholder" in lowered
         )
         if is_prod_like:
             if is_weak:
+                env_label = env_normalized.capitalize() if env_normalized else "Non-development environment"
                 return (
-                    f"{env_normalized.capitalize()} requires a robust, non-default "
+                    f"{env_label} requires a robust, non-default "
                     "JWT_SECRET_KEY of at least 32 characters without whitespace."
                 )
             return None
@@ -179,6 +186,47 @@ class SystemConfig:
             return (
                 "JWT_SECRET_KEY must be a robust, non-default secret of at least 32 characters "
                 "without whitespace (or explicitly set ALLOW_INSECURE_DEV_JWT=true for local development)."
+            )
+        return None
+
+    def validate_database_url(self, *, require_present: bool = False) -> Optional[str]:
+        """Validate DATABASE_URL structure and reject placeholder credentials without echoing secrets."""
+        raw_url = self.database_url
+        if not raw_url or not raw_url.strip():
+            if require_present:
+                return "DATABASE_URL must be configured and non-empty."
+            return None
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw_url):
+            return "DATABASE_URL must not contain whitespace or control characters."
+        try:
+            parsed = urlsplit(raw_url)
+            hostname = parsed.hostname
+        except ValueError:
+            return "DATABASE_URL is not a valid URL."
+        scheme = parsed.scheme.lower()
+        valid_scheme = scheme == "postgresql" or (
+            scheme.startswith("postgresql+") and len(scheme) > len("postgresql+")
+        )
+        if not valid_scheme:
+            return "DATABASE_URL must use a postgresql:// or postgresql+<driver>:// scheme."
+        if not hostname:
+            return "DATABASE_URL must specify a valid database hostname."
+        raw_password = parsed.password or ""
+        decoded_password = unquote(raw_password)
+        is_placeholder = any(
+            marker in candidate.lower()
+            for candidate in (raw_password, decoded_password)
+            for marker in ("change-this", "placeholder")
+        )
+        if not self.is_local_dev_env():
+            if not decoded_password or is_placeholder:
+                env_normalized = self.app_env.strip().lower()
+                env_label = env_normalized.capitalize() if env_normalized else "Non-development environment"
+                return f"{env_label} requires a non-default PostgreSQL password in DATABASE_URL."
+        elif require_present and not self.allow_insecure_dev_jwt and is_placeholder:
+            return (
+                "DATABASE_URL must not use a placeholder password "
+                "(or explicitly set ALLOW_INSECURE_DEV_JWT=true for local development)."
             )
         return None
 
@@ -194,6 +242,10 @@ class SystemConfig:
             jwt_violation = self._validate_jwt_secret(strict_jwt=strict_jwt)
             if jwt_violation is not None:
                 violations.append(jwt_violation)
+        if self.database_url.strip() and not self.is_local_dev_env():
+            db_violation = self.validate_database_url(require_present=False)
+            if db_violation is not None:
+                violations.append(db_violation)
         if self.max_file_size_mb <= 0 or self.max_file_size_mb > 100:
             violations.append("MAX_FILE_SIZE_MB must be between 1 and 100 MB.")
         if self.max_pdf_pages <= 0 or self.max_pdf_pages > 500:
@@ -207,6 +259,7 @@ class SystemConfig:
         *,
         require_jwt: bool = True,
         require_ml_token: bool = False,
+        require_database_url: bool = False,
     ) -> None:
         """Fail closed at startup if required security configuration is invalid.
 
@@ -217,6 +270,10 @@ class SystemConfig:
             token_err = self.validate_ml_service_token()
             if token_err is not None:
                 violations.append(token_err)
+        if require_database_url:
+            db_err = self.validate_database_url(require_present=True)
+            if db_err is not None and db_err not in violations:
+                violations.append(db_err)
         if violations:
             summary = "; ".join(violations)
             raise RuntimeError(f"Startup security validation failed: {summary}")
@@ -226,14 +283,15 @@ class SystemConfig:
         token = self.ml_service_token.strip()
         if not token:
             return "ML_SERVICE_TOKEN must be configured and non-empty."
-        if any(ch.isspace() for ch in token):
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in token):
             return "ML_SERVICE_TOKEN must not contain whitespace or control characters."
-        env_normalized = self.app_env.strip().lower()
-        if env_normalized in ("production", "staging"):
+        if not self.is_local_dev_env():
             lowered = token.lower()
             if len(token) < 32 or "change-this" in lowered or "placeholder" in lowered:
+                env_normalized = self.app_env.strip().lower()
+                env_label = env_normalized.capitalize() if env_normalized else "Non-development environment"
                 return (
-                    f"{env_normalized.capitalize()} requires a robust, non-default "
+                    f"{env_label} requires a robust, non-default "
                     "ML_SERVICE_TOKEN of at least 32 characters."
                 )
         return None

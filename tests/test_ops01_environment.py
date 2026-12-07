@@ -14,6 +14,7 @@ import io
 import logging
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,7 @@ from config.logger import (
     MANAGED_GLOBAL_LOGGERS,
     SafeFormatter,
     configure_global_logging,
+    get_logger,
     scrub_log_text,
 )
 from config.model_registry import get_model_registry
@@ -204,6 +206,80 @@ class TestSystemConfig(unittest.TestCase):
         finally:
             root_logger.handlers[:] = saved_root_handlers
             root_logger.setLevel(saved_root_level)
+
+    def test_app_env_allowlist_treats_unknown_envs_as_prod_like(self) -> None:
+        for env_name in ("prod", "stage", "uat", "live", ""):
+            cfg = SystemConfig(
+                app_env=env_name,
+                jwt_secret_key="change-this-insecure-secret-key-for-local-dev-only-32bytes",
+                ml_service_token="short-tok",
+                allow_insecure_dev_jwt=True,
+            )
+            self.assertFalse(cfg.is_local_dev_env(), f"Expected {env_name!r} to be prod-like")
+            self.assertTrue(any("JWT_SECRET_KEY" in v for v in cfg.validate_security()))
+            self.assertIsNotNone(cfg.validate_ml_service_token())
+            with self.assertRaises(RuntimeError):
+                cfg.validate_startup_security(require_jwt=True)
+
+        for local_env in ("development", "dev", "local", "test", " DEV "):
+            cfg = SystemConfig(app_env=local_env)
+            self.assertTrue(cfg.is_local_dev_env())
+
+    def test_database_url_validation_and_startup_enforcement(self) -> None:
+        # Production rejects placeholder password even without require_database_url=True when URL is set
+        prod_placeholder = SystemConfig(
+            app_env="production",
+            jwt_secret_key="x" * 40,
+            database_url="postgresql+psycopg://pii_user:change-this-postgres-password-local-dev@postgres:5432/pii",
+        )
+        self.assertIsNotNone(prod_placeholder.validate_database_url())
+        self.assertTrue(any("DATABASE_URL" in v for v in prod_placeholder.validate_security()))
+        with self.assertRaises(RuntimeError) as ctx:
+            prod_placeholder.validate_startup_security(require_jwt=True, require_database_url=True)
+        self.assertIn("DATABASE_URL", str(ctx.exception))
+        self.assertNotIn("change-this-postgres-password-local-dev", str(ctx.exception))
+
+        # Empty URL fails when require_database_url=True
+        missing_db = SystemConfig(app_env="development", allow_insecure_dev_jwt=True, database_url="")
+        with self.assertRaises(RuntimeError):
+            missing_db.validate_startup_security(require_jwt=True, require_database_url=True)
+
+        # Invalid scheme, empty driver, malformed IPv6, and percent-encoded placeholder rejected
+        bad_scheme = SystemConfig(app_env="development", database_url="sqlite:///tmp/test.db")
+        self.assertIsNotNone(bad_scheme.validate_database_url(require_present=True))
+        empty_driver = SystemConfig(app_env="development", database_url="postgresql+://user:pw@db:5432/app")
+        self.assertIsNotNone(empty_driver.validate_database_url(require_present=True))
+        malformed_ipv6 = SystemConfig(app_env="production", database_url="postgresql://user:secret@[::1/db")
+        self.assertIsNotNone(malformed_ipv6.validate_database_url(require_present=True))
+        encoded_placeholder = SystemConfig(
+            app_env="production",
+            database_url="postgresql+psycopg://pii_user:change%2Dthis-pw@postgres:5432/pii",
+        )
+        self.assertIsNotNone(encoded_placeholder.validate_database_url(require_present=True))
+
+        # Valid PostgreSQL URL passes in production
+        prod_valid = SystemConfig(
+            app_env="production",
+            jwt_secret_key="x" * 40,
+            database_url="postgresql+psycopg://pii_user:strong_prod_pw_987654321@postgres:5432/pii",
+        )
+        self.assertIsNone(prod_valid.validate_database_url(require_present=True))
+        prod_valid.validate_startup_security(require_jwt=True, require_database_url=True)
+
+    def test_boolean_env_parsing_strips_whitespace_and_ml_token_rejects_control_chars(self) -> None:
+        cfg = SystemConfig.from_env(
+            {
+                "SAFE_LOGGING": " true ",
+                "ALLOW_RULE_ONLY_FALLBACK": " yes ",
+            }
+        )
+        self.assertTrue(cfg.safe_logging)
+        self.assertTrue(cfg.allow_rule_only_fallback)
+
+        ctl_cfg = SystemConfig(app_env="development", ml_service_token="valid_tok\x00evil")
+        self.assertIsNotNone(ctl_cfg.validate_ml_service_token())
+        internal_space_cfg = SystemConfig(app_env="development", ml_service_token="valid tok")
+        self.assertIsNotNone(internal_space_cfg.validate_ml_service_token())
 
 
 class TestModelRegistry(unittest.TestCase):
@@ -477,6 +553,127 @@ class TestGlobalSafeLogging(unittest.TestCase):
             self.assertIn("[REDACTED_SECRET]", sanitized)
             self.assertNotIn(leaked, sanitized)
 
+    def test_passport_regex_no_redos_and_json_quoted_scrubbed(self) -> None:
+        adversarial_cases = [
+            "passport" + (" " * 20_000) + "X",
+            ("-----BEGIN " + "RSA PRIVATE KEY-----") * 1000,
+            "eyJ" * 4000,
+            "a." * 4000,
+            "a@" + ("a." * 4000) + "1",
+        ]
+        for payload in adversarial_cases:
+            t0 = time.perf_counter()
+            scrub_log_text(payload, scrub_pii=True)
+            elapsed = time.perf_counter() - t0
+            self.assertLess(elapsed, 0.25, f"Regex exhibited slow backtracking: {elapsed:.3f}s")
+
+        for payload, leaked in (
+            ('{"passport": "A12345678"}', "A12345678"),
+            ('passport="543219876"', "543219876"),
+            ("passport#B9876543", "B9876543"),
+        ):
+            sanitized = scrub_log_text(payload, scrub_pii=True)
+            self.assertIn("[REDACTED_PASSPORT]", sanitized)
+            self.assertNotIn(leaked, sanitized)
+
+    def test_hardened_scrubbing_bytes_tuples_escaped_quotes_headers_db_at_and_pem(self) -> None:
+        # httpcore/httpx/ASGI bytes-tuple headers
+        tuple_log = (
+            "headers=[(b'authorization', b'Basic dXNlcjpwYXNz'), "
+            "(b'cookie', b'sid=secret_cookie_999'), "
+            "(b'x-api-key', b'dummy_tuple_api_key_777')]"
+        )
+        tuple_sanitized = scrub_log_text(tuple_log, scrub_pii=True)
+        self.assertIn("[REDACTED_AUTH]", tuple_sanitized)
+        self.assertIn("[REDACTED_COOKIE]", tuple_sanitized)
+        self.assertIn("[REDACTED_SECRET]", tuple_sanitized)
+        for leaked in ("dXNlcjpwYXNz", "secret_cookie_999", "dummy_tuple_api_key_777"):
+            self.assertNotIn(leaked, tuple_sanitized)
+
+        # Escaped quote inside JSON string must not leak tail
+        escaped_json = r'{"password": "abc\"real_secret_tail_999"}'
+        escaped_sanitized = scrub_log_text(escaped_json, scrub_pii=True)
+        self.assertIn("[REDACTED_SECRET]", escaped_sanitized)
+        self.assertNotIn("real_secret_tail_999", escaped_sanitized)
+
+        # Hyphenated X-API-Key header and base64 Bearer token with +, /, =
+        api_hdr = scrub_log_text("X-API-Key: my_super_secret_api_key_999", scrub_pii=True)
+        self.assertIn("[REDACTED_SECRET]", api_hdr)
+        self.assertNotIn("my_super_secret_api_key_999", api_hdr)
+
+        bearer_b64 = scrub_log_text("Auth failed for Bearer abc+def/ghi=12345678", scrub_pii=True)
+        self.assertIn("[REDACTED_TOKEN]", bearer_b64)
+        self.assertNotIn("abc+def/ghi=12345678", bearer_b64)
+
+        # DB password containing '@' and Unix-socket empty-host DB URL
+        db_at = scrub_log_text("postgresql://app:p@ssword123@db:5432/app", scrub_pii=True)
+        self.assertIn("postgresql://app:[REDACTED_DB_PASS]@db:5432/app", db_at)
+        self.assertNotIn("ssword123", db_at)
+        db_sock = scrub_log_text("postgresql://app:sock_pw_999@/mydb?host=/var/run/postgresql", scrub_pii=True)
+        self.assertIn("postgresql://app:[REDACTED_DB_PASS]@/mydb", db_sock)
+        self.assertNotIn("sock_pw_999", db_sock)
+
+        # International Vietnamese phone (+84...) at start-of-string and after delimiters
+        for phone_msg in ("+84912345678", "phone=+84912345678", "call +84912345678 now"):
+            phone_sanitized = scrub_log_text(phone_msg, scrub_pii=True)
+            self.assertIn("[REDACTED_PHONE]", phone_sanitized)
+            self.assertNotIn("84912345678", phone_sanitized)
+
+        # Encrypted RSA PEM and standard PKCS#8 PEM private keys
+        pem_block = (
+            "-----BEGIN " + "RSA PRIVATE KEY-----\n"
+            "Proc-Type: 4,ENCRYPTED\n"
+            "DEK-Info: AES-128-CBC,0123456789ABCDEF\n\n"
+            "MIIE_DUMMY_ENCRYPTED_KEY_BODY\n"
+            "-----END " + "RSA PRIVATE KEY-----"
+        )
+        pem_sanitized = scrub_log_text(pem_block, scrub_pii=True)
+        self.assertEqual(pem_sanitized, "[REDACTED_PRIVATE_KEY]")
+        self.assertNotIn("MIIE_DUMMY_ENCRYPTED_KEY_BODY", pem_sanitized)
+
+        pkcs8_block = (
+            "-----BEGIN " + "PRIVATE KEY-----\n"
+            "MIIEvQ_DUMMY_PKCS8_BODY\n"
+            "-----END " + "PRIVATE KEY-----"
+        )
+        pkcs8_sanitized = scrub_log_text(pkcs8_block, scrub_pii=True)
+        self.assertEqual(pkcs8_sanitized, "[REDACTED_PRIVATE_KEY]")
+        self.assertNotIn("MIIEvQ_DUMMY_PKCS8_BODY", pkcs8_sanitized)
+
+    def test_wrap_brace_style_formatter_sqlalchemy_engine_and_get_logger_existing_handler(self) -> None:
+        # Pre-existing '{' style formatter with literal '%' must not raise ValueError
+        brace_stream = io.StringIO()
+        brace_handler = logging.StreamHandler(brace_stream)
+        brace_handler.setFormatter(logging.Formatter("{levelname}|100%|{message}", style="{"))
+        sql_engine_logger = logging.getLogger("sqlalchemy.engine.Engine")
+        sql_engine_logger.addHandler(brace_handler)
+        sql_engine_logger.propagate = False
+
+        configure_global_logging(level=logging.INFO, scrub_pii=True)
+        self.assertIsInstance(brace_handler.formatter, SafeFormatter)
+        sql_engine_logger.info("connect password=brace_dummy_pw")
+        brace_out = brace_stream.getvalue()
+        self.assertIn("INFO|100%|connect password=[REDACTED_SECRET]", brace_out)
+        self.assertNotIn("brace_dummy_pw", brace_out)
+
+        # get_logger() must wrap a pre-existing unformatted StreamHandler on a named logger
+        custom_name = "pii_masking.test_existing_handler"
+        custom_logger = logging.getLogger(custom_name)
+        custom_logger.handlers.clear()
+        custom_stream = io.StringIO()
+        raw_handler = logging.StreamHandler(custom_stream)
+        raw_handler.setFormatter(logging.Formatter("RAW|{message}", style="{"))
+        custom_logger.addHandler(raw_handler)
+        custom_logger.propagate = False
+        try:
+            safe_logger = get_logger(custom_name, level=logging.INFO, scrub_pii=True)
+            self.assertIsInstance(raw_handler.formatter, SafeFormatter)
+            safe_logger.info("leak token=existing_handler_tok")
+            self.assertIn("[REDACTED_SECRET]", custom_stream.getvalue())
+            self.assertNotIn("existing_handler_tok", custom_stream.getvalue())
+        finally:
+            custom_logger.handlers.clear()
+
 
 class TestSecretScanner(unittest.TestCase):
     """Test suite for the secret scanning script (scripts/check_secrets.py)."""
@@ -547,9 +744,14 @@ class TestHygieneAndDocker(unittest.TestCase):
 
         content = dockerignore.read_text(encoding="utf-8")
         self.assertIn(".git", content)
-        self.assertIn(".env", content)
+        self.assertIn("**/.env", content)
+        self.assertIn("**/.env.*", content)
+        self.assertIn("!**/.env.example", content)
+        self.assertIn("**/*.key", content)
+        self.assertIn("**/*.pem", content)
         self.assertIn(".venv", content)
         self.assertIn(".pytest_cache", content)
+        self.assertNotIn("tuan*.md", content)
 
 
 if __name__ == "__main__":

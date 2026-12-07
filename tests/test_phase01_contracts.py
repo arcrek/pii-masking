@@ -23,6 +23,7 @@ from app.contracts.api import (
     ExportResponse,
     JobStatusResponse,
     RegionUpdatePayload,
+    ReviewLockRequest,
     ReviewRevisionCreateRequest,
     ReviewRevisionResponse,
 )
@@ -781,6 +782,8 @@ class TestPhase01Contracts(unittest.TestCase):
         invalid_rect_cases = [
             ("too_short", [[10.0, 20.0, 30.0]]),
             ("too_long", [[10.0, 20.0, 30.0, 40.0, 50.0]]),
+            ("negative_x0", [[-1.0, 10.0, 50.0, 40.0]]),
+            ("negative_y0", [[10.0, -0.5, 50.0, 40.0]]),
             ("x1_equals_x0", [[50.0, 10.0, 50.0, 40.0]]),
             ("x1_less_than_x0", [[100.0, 10.0, 50.0, 40.0]]),
             ("y1_equals_y0", [[10.0, 40.0, 50.0, 40.0]]),
@@ -799,13 +802,49 @@ class TestPhase01Contracts(unittest.TestCase):
                         visual_rects=bad_rects,
                     )
 
-        # Integer coordinates remain valid, while JSON booleans in rects or ints fail
+        # MANUAL region cannot specify an explicit empty visual_rects list
+        with self.assertRaises(ValidationError):
+            RegionUpdatePayload(region_id="r-manual-empty", status="MANUAL", visual_rects=[])
+
+        # Integer coordinates remain valid in both Python and JSON, while JSON booleans fail
         int_coord_region = RegionUpdatePayload(
             region_id="r-int-coords",
             status="ACCEPTED",
             visual_rects=[[0, 0, 10, 20]],
         )
         self.assertEqual(int_coord_region.visual_rects, [[0.0, 0.0, 10.0, 20.0]])
+        int_coord_json = RegionUpdatePayload.model_validate_json(
+            '{"region_id":"r-int-json","page_number":1,"status":"ACCEPTED","canonical_group":"PERSON","visual_rects":[[0,0,10,20]]}'
+        )
+        self.assertEqual(int_coord_json.visual_rects, [[0.0, 0.0, 10.0, 20.0]])
+        self.assertEqual(int_coord_json.page_number, 1)
+
+        # Frontend reviewAdapter PATCH /review & POST /review/lock payload parity
+        fe_patch = ReviewRevisionCreateRequest.model_validate_json(
+            '{"expected_revision_no":2,"reviewed_pages":{"1":true,"2":false},'
+            '"regions":[{"region_id":"reg-1","page_number":1,"status":"ACCEPTED",'
+            '"canonical_group":"ID_NUMBER","visual_rects":[[12,24,120,44]]}]}'
+        )
+        self.assertEqual(fe_patch.expected_revision_no, 2)
+        self.assertEqual(fe_patch.reviewed_pages, {"1": True, "2": False})
+        self.assertEqual(fe_patch.regions[0].page_number, 1)
+
+        lock_req = ReviewLockRequest.model_validate_json('{"expected_revision_no": 3}')
+        self.assertEqual(lock_req.expected_revision_no, 3)
+
+        # Reject invalid canonical_group, invalid reviewed_pages keys/bools, oversized idempotency_key
+        with self.assertRaises(ValidationError):
+            RegionUpdatePayload(region_id="r-grp", status="ACCEPTED", canonical_group="UNKNOWN")  # type: ignore[arg-type]
+        for bad_page_key in ("0", "01", "abc", "\u0661", "501"):
+            with self.subTest(bad_page_key=bad_page_key):
+                with self.assertRaises(ValidationError):
+                    ReviewRevisionCreateRequest(regions=[], reviewed_pages={bad_page_key: True})
+        with self.assertRaises(ValidationError):
+            ReviewRevisionCreateRequest.model_validate_json('{"regions":[],"reviewed_pages":{"1":1}}')
+        with self.assertRaises(ValidationError):
+            ReviewLockRequest(expected_revision_no=0)
+        with self.assertRaises(ValidationError):
+            ExportRequest(revision_no=1, idempotency_key="k" * 129)
 
         with self.assertRaises(ValidationError):
             RegionUpdatePayload.model_validate_json(
