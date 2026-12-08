@@ -222,7 +222,16 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
             outside_file = Path(tmp_dir) / "do_not_delete_outside.txt"
             outside_file.write_text("must survive purge", encoding="utf-8")
 
+            # Actively exercise managed-root containment & non-following symlink purge:
+            # 1) symlink inside previews/<doc_id>/ pointing to outside_file
+            evil_symlink = storage_root / "previews" / doc_id / "evil_link.png"
+            evil_symlink.symlink_to(outside_file)
+
             with create_session_factory(engine)() as db:
+                # 2) out-of-root path stored in DB preview_path (passed via extra_paths)
+                page_row = db.get(DocumentPageORM, f"pg-{doc_id}-1")
+                assert page_row is not None
+                page_row.preview_path = str(outside_file)
                 db.add_all(
                     [
                         JobORM(
@@ -324,15 +333,21 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 self.assertEqual(len(del_audits), 1)
                 self.assertEqual(del_audits[0].resource_id, doc_id)
 
-            # Verify disk purge + managed-root containment
+            # Verify disk purge + non-following symlink removal + managed-root containment
             self.assertFalse((storage_root / "originals" / f"{doc_id}.pdf").exists())
             self.assertFalse((storage_root / "previews" / doc_id).exists())
+            self.assertFalse(evil_symlink.exists() or evil_symlink.is_symlink())
             self.assertFalse((temp_dir / f"quarantine_{doc_id}.pdf").exists())
             self.assertFalse(export_path.exists())
             self.assertFalse(staging_dir.exists())
             self.assertTrue(outside_file.is_file())
+            self.assertEqual(outside_file.read_text(encoding="utf-8"), "must survive purge")
 
     def test_02_be11_retention_ttl_purge_and_expired_sessions_cleanup(self) -> None:
+        from unittest import mock
+
+        from app.services import retention_service
+
         with tempfile.TemporaryDirectory() as tmp_dir:
             _, engine, storage_root, temp_dir = _setup_app(tmp_dir)
             now = datetime.datetime.now(datetime.timezone.utc)
@@ -347,14 +362,46 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 engine,
                 storage_root,
                 temp_dir,
-                doc_id="doc-fresh-002",
+                doc_id="doc-old-002",
+                created_at=now - datetime.timedelta(days=9),
+            )
+            fresh_rev_id, _ = _seed_locked_doc(
+                engine,
+                storage_root,
+                temp_dir,
+                doc_id="doc-fresh-003",
                 created_at=now - datetime.timedelta(days=1),
             )
 
-            # Seed an expired session and an active session
+            # Seed an aged orphaned flat export PDF (post-commit crash), a brand-new in-flight export
+            # (within 60s grace window), and an active DB-referenced export
+            import os
+
+            exports_dir = storage_root / "exports"
+            exports_dir.mkdir(parents=True, exist_ok=True)
+            orphaned_export = exports_dir / "orphaned-crash.pdf"
+            orphaned_export.write_bytes(MINIMAL_PDF_BYTES)
+            stale_ts = (now - datetime.timedelta(minutes=5)).timestamp()
+            os.utime(orphaned_export, (stale_ts, stale_ts))
+
+            inflight_export = exports_dir / "inflight-commit.pdf"
+            inflight_export.write_bytes(MINIMAL_PDF_BYTES)
+
+            active_export = exports_dir / "active-keep.pdf"
+            active_export.write_bytes(MINIMAL_PDF_BYTES)
+
+            # Seed an expired session, an active session, and an active ExportArtifactORM
             with create_session_factory(engine)() as db:
                 db.add_all(
                     [
+                        ExportArtifactORM(
+                            id="exp-fresh-keep",
+                            document_id="doc-fresh-003",
+                            revision_id=fresh_rev_id,
+                            storage_path=str(active_export),
+                            sha256_checksum=hashlib.sha256(MINIMAL_PDF_BYTES).hexdigest(),
+                            file_size_bytes=len(MINIMAL_PDF_BYTES),
+                        ),
                         SessionORM(
                             id="sess-expired",
                             user_id="u-alice-001",
@@ -375,20 +422,50 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 )
                 db.commit()
 
+            # Simulate concurrent user deletion of doc-old-001 right before the retention loop reaches it
+            real_delete = retention_service.delete_document_tombstone
+
+            def racing_delete(db_sess, *, doc, store, actor_user_id, reason="user_delete"):
+                if doc.id == "doc-old-001":
+                    doc.deleted_at = now
+                    db_sess.commit()
+                return real_delete(
+                    db_sess,
+                    doc=doc,
+                    store=store,
+                    actor_user_id=actor_user_id,
+                    reason=reason,
+                )
+
             store = LocalDocumentStore(storage_root=storage_root, temp_storage_dir=temp_dir)
-            with create_session_factory(engine)() as db:
-                summary = purge_expired_documents(db, store=store, retention_days=7, now=now)
+            with (
+                create_session_factory(engine)() as db,
+                mock.patch.object(
+                    retention_service, "delete_document_tombstone", side_effect=racing_delete
+                ),
+            ):
+                summary = purge_expired_documents(
+                    db, store=store, retention_days=7, now=now, batch_size=1
+                )
 
+            self.assertEqual(summary["concurrently_deleted_skipped"], 1)
             self.assertEqual(summary["expired_documents_deleted"], 1)
+            self.assertEqual(summary["orphaned_exports_purged"], 1)
             self.assertEqual(summary["expired_sessions_pruned"], 1)
+            # Concurrent tombstone's disk files were still swept in phase 2, and doc-old-002 purged
             self.assertFalse((storage_root / "originals" / "doc-old-001.pdf").exists())
-            self.assertTrue((storage_root / "originals" / "doc-fresh-002.pdf").is_file())
+            self.assertFalse((storage_root / "originals" / "doc-old-002.pdf").exists())
+            self.assertFalse(orphaned_export.exists())
+            # Fresh document, active export, and in-flight (<60s) export remain intact
+            self.assertTrue((storage_root / "originals" / "doc-fresh-003.pdf").is_file())
+            self.assertTrue(active_export.is_file())
+            self.assertTrue(inflight_export.is_file())
 
             with create_session_factory(engine)() as db:
-                old_doc = db.get(DocumentORM, "doc-old-001")
-                fresh_doc = db.get(DocumentORM, "doc-fresh-002")
-                assert old_doc is not None and fresh_doc is not None
-                self.assertIsNotNone(old_doc.deleted_at)
+                old_doc2 = db.get(DocumentORM, "doc-old-002")
+                fresh_doc = db.get(DocumentORM, "doc-fresh-003")
+                assert old_doc2 is not None and fresh_doc is not None
+                self.assertIsNotNone(old_doc2.deleted_at)
                 self.assertIsNone(fresh_doc.deleted_at)
                 remaining_sessions = [s.id for s in db.execute(select(SessionORM)).scalars().all()]
                 self.assertEqual(remaining_sessions, ["sess-active"])
@@ -500,6 +577,60 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                     client_bob.get("/api/v1/documents/doc-alice-lock/jobs").status_code, 403
                 )
 
+                # 8. Negative preconditions on request_export: active ANALYZE (409), FAILED page (422), PROPOSED region (422)
+                _seed_locked_doc(engine, storage_root, temp_dir, doc_id="doc-precond-check")
+                with create_session_factory(engine)() as db:
+                    db.add(
+                        JobORM(
+                            id="job-analyze-active",
+                            document_id="doc-precond-check",
+                            job_type="ANALYZE",
+                            status="QUEUED",
+                        )
+                    )
+                    db.commit()
+                active_analyze_res = client_alice.post(
+                    "/api/v1/documents/doc-precond-check/exports",
+                    headers={CSRF_HEADER_NAME: csrf_alice},
+                    json={"revision_no": 1},
+                )
+                self.assertEqual(active_analyze_res.status_code, 409)
+                self.assertEqual(
+                    active_analyze_res.json()["error_code"], "ANALYSIS_ALREADY_IN_PROGRESS"
+                )
+
+                with create_session_factory(engine)() as db:
+                    aj = db.get(JobORM, "job-analyze-active")
+                    pg = db.get(DocumentPageORM, "pg-doc-precond-check-1")
+                    assert aj is not None and pg is not None
+                    aj.status = "SUCCEEDED"
+                    pg.quality = "FAILED"
+                    db.commit()
+                failed_pg_res = client_alice.post(
+                    "/api/v1/documents/doc-precond-check/exports",
+                    headers={CSRF_HEADER_NAME: csrf_alice},
+                    json={"revision_no": 1},
+                )
+                self.assertEqual(failed_pg_res.status_code, 422)
+                self.assertEqual(failed_pg_res.json()["error_code"], "EXPORT_PRECONDITION_FAILED")
+
+                with create_session_factory(engine)() as db:
+                    pg = db.get(DocumentPageORM, "pg-doc-precond-check-1")
+                    rg = db.get(ReviewRegionORM, "reg-doc-precond-check-1")
+                    assert pg is not None and rg is not None
+                    pg.quality = "OK"
+                    rg.status = "PROPOSED"
+                    db.commit()
+                proposed_reg_res = client_alice.post(
+                    "/api/v1/documents/doc-precond-check/exports",
+                    headers={CSRF_HEADER_NAME: csrf_alice},
+                    json={"revision_no": 1},
+                )
+                self.assertEqual(proposed_reg_res.status_code, 422)
+                self.assertEqual(
+                    proposed_reg_res.json()["error_code"], "EXPORT_PRECONDITION_FAILED"
+                )
+
     def test_04_be10_export_download_fail_closed_gates_and_verification_report(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             app, engine, storage_root, temp_dir = _setup_app(tmp_dir)
@@ -575,7 +706,41 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 self.assertEqual(tampered.status_code, 500)
                 self.assertEqual(tampered.json()["error_code"], "ARTIFACT_INTEGRITY_ERROR")
 
-                # Restore authentic bytes -> 200 PDF download
+                # Non-PDF magic bytes fails closed with 500 CORRUPT_EXPORT_ARTIFACT
+                artifact_path.write_bytes(b"NOT_A_PDF_AT_ALL")
+                corrupt = client_alice.get(f"/api/v1/documents/{doc_id}/exports/exp-001/download")
+                self.assertEqual(corrupt.status_code, 500)
+                self.assertEqual(corrupt.json()["error_code"], "CORRUPT_EXPORT_ARTIFACT")
+
+                # Symlink and path-traversal export paths rejected with 404 EXPORT_ARTIFACT_MISSING
+                outside_pdf = Path(tmp_dir) / "outside_secret.pdf"
+                outside_pdf.write_bytes(pdf_bytes)
+                sym_export = exports_dir / "exp-sym.pdf"
+                sym_export.symlink_to(outside_pdf)
+                with create_session_factory(engine)() as db:
+                    art_row = db.get(ExportArtifactORM, "exp-001")
+                    assert art_row is not None
+                    art_row.storage_path = str(sym_export)
+                    db.commit()
+                sym_res = client_alice.get(f"/api/v1/documents/{doc_id}/exports/exp-001/download")
+                self.assertEqual(sym_res.status_code, 404)
+                self.assertEqual(sym_res.json()["error_code"], "EXPORT_ARTIFACT_MISSING")
+
+                with create_session_factory(engine)() as db:
+                    art_row = db.get(ExportArtifactORM, "exp-001")
+                    assert art_row is not None
+                    art_row.storage_path = str(outside_pdf)
+                    db.commit()
+                trav_res = client_alice.get(f"/api/v1/documents/{doc_id}/exports/exp-001/download")
+                self.assertEqual(trav_res.status_code, 404)
+                self.assertEqual(trav_res.json()["error_code"], "EXPORT_ARTIFACT_MISSING")
+
+                # Restore authentic path + bytes -> 200 PDF download
+                with create_session_factory(engine)() as db:
+                    art_row = db.get(ExportArtifactORM, "exp-001")
+                    assert art_row is not None
+                    art_row.storage_path = str(artifact_path)
+                    db.commit()
                 artifact_path.write_bytes(pdf_bytes)
                 ok_dl = client_alice.get(f"/api/v1/documents/{doc_id}/exports/exp-001/download")
                 self.assertEqual(ok_dl.status_code, 200)
@@ -654,7 +819,7 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 self.assertEqual(rev_met.status_code, 403)
                 self.assertEqual(rev_met.json()["error_code"], "FORBIDDEN")
 
-                # Admin receives PII-free operational metrics -> 200
+                # Admin receives PII-free operational metrics -> 200 (degraded due to active failed job)
                 _login(admin_client, "admin", "AdminStrongPass!2026")
                 met = admin_client.get("/metrics")
                 self.assertEqual(met.status_code, 200)
@@ -662,11 +827,32 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 data = met.json()
                 self.assertEqual(data["status"], "degraded")
                 self.assertEqual(data["jobs"]["FAILED"], 1)
+                self.assertEqual(data["jobs"]["active_failed"], 1)
                 self.assertEqual(data["documents"]["active"], 1)
                 self.assertIn("FAILED_JOBS_PRESENT", data["alerts"])
                 self.assertGreater(data["storage"]["total_bytes"], 0)
                 # Strictly PII-free: no filenames or user emails
                 self.assertNotIn("secret_hr_pii.pdf", met.text)
+
+                # Once a newer retry SUCCEEDS for that (doc, job_type), alert clears automatically
+                with create_session_factory(engine)() as db:
+                    db.add(
+                        JobORM(
+                            id="job-met-retry-ok",
+                            document_id="doc-met-001",
+                            job_type="ANALYZE",
+                            status="SUCCEEDED",
+                            created_at=datetime.datetime.now(datetime.timezone.utc)
+                            + datetime.timedelta(seconds=5),
+                        )
+                    )
+                    db.commit()
+                met_recovered = admin_client.get("/metrics")
+                self.assertEqual(met_recovered.status_code, 200)
+                rec_data = met_recovered.json()
+                self.assertEqual(rec_data["status"], "ok")
+                self.assertEqual(rec_data["jobs"]["active_failed"], 0)
+                self.assertNotIn("FAILED_JOBS_PRESENT", rec_data["alerts"])
 
         repo_root = Path(__file__).resolve().parent.parent
         caddyfile = (repo_root / "docker" / "Caddyfile").read_text(encoding="utf-8")
@@ -688,6 +874,7 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
 
         # AST guard: zero PyMuPDF/fitz imports in API, services, or storage
         for py_file in (
+            repo_root / "app" / "services" / "common.py",
             repo_root / "app" / "services" / "retention_service.py",
             repo_root / "app" / "services" / "export_service.py",
             repo_root / "app" / "api" / "routes" / "exports.py",

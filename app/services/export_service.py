@@ -8,7 +8,7 @@ import hmac
 import re
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple, cast
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -19,7 +19,6 @@ from app.contracts.api import (
     ExportRequest,
     ExportResponse,
     ExportTriggerResponse,
-    JobStatus,
     VerificationReportResponse,
     VerificationStatus,
 )
@@ -35,9 +34,9 @@ from app.db.models import (
 from app.security.audit import record_audit_event
 from app.security.errors import ApiException
 from app.security.rbac import AuthenticatedContext
+from app.services.common import lock_document_row, normalize_job_status
 from app.storage.local_store import LocalDocumentStore
 
-_VALID_JOB_STATUSES = frozenset({"QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"})
 _VALID_VERIF_STATUSES = frozenset({"PASS", "FAIL", "INCONCLUSIVE"})
 _SAFE_DOWNLOAD_STEM_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -54,26 +53,11 @@ def _to_iso_utc(dt: Optional[datetime.datetime]) -> str:
     return dt.astimezone(datetime.timezone.utc).isoformat()
 
 
-def _normalize_job_status(raw: str) -> JobStatus:
-    upper = (raw or "").upper()
-    if upper in _VALID_JOB_STATUSES:
-        return cast(JobStatus, upper)
-    return cast(Literal["QUEUED"], "QUEUED")
-
-
 def _normalize_verification_status(raw: Optional[str]) -> VerificationStatus:
     upper = (raw or "").upper()
     if upper in _VALID_VERIF_STATUSES:
         return cast(VerificationStatus, upper)
     return "INCONCLUSIVE"
-
-
-def _lock_document_row(db: Session, doc_id: str) -> None:
-    bind = db.get_bind()
-    if bind is not None and bind.dialect.name == "postgresql":
-        db.execute(
-            select(DocumentORM.id).where(DocumentORM.id == doc_id).with_for_update()
-        ).one_or_none()
 
 
 def _load_latest_revision(db: Session, doc_id: str) -> Optional[ReviewRevisionORM]:
@@ -117,11 +101,10 @@ def _safe_download_filename(original_filename: str, artifact_id: str) -> str:
 
 
 def _serialize_export(
-    db: Session,
     artifact: ExportArtifactORM,
     revision_no: int,
+    report: Optional[VerificationReportORM],
 ) -> ExportResponse:
-    report = _latest_report_for_export(db, artifact.id)
     verif_status = (
         _normalize_verification_status(report.overall_status)
         if report is not None
@@ -148,7 +131,7 @@ def request_export(
     current: AuthenticatedContext,
 ) -> ExportTriggerResponse:
     """Validate LOCKED revision preconditions and enqueue an idempotent EXPORT job (BE-10)."""
-    _lock_document_row(db, doc.id)
+    lock_document_row(db, doc.id)
     db.refresh(doc)
     if doc.deleted_at is not None:
         raise ApiException(
@@ -244,7 +227,7 @@ def request_export(
             job_id=existing_job.id,
             document_id=doc.id,
             revision_no=int(latest_rev.revision_no),
-            status=_normalize_job_status(existing_job.status),
+            status=normalize_job_status(existing_job.status),
             idempotency_key=scoped_key,
             reused=True,
         )
@@ -309,7 +292,7 @@ def request_export(
                 job_id=raced_job.id,
                 document_id=doc.id,
                 revision_no=int(latest_rev.revision_no),
-                status=_normalize_job_status(raced_job.status),
+                status=normalize_job_status(raced_job.status),
                 idempotency_key=scoped_key,
                 reused=True,
             )
@@ -350,8 +333,27 @@ def list_document_exports(db: Session, *, doc: DocumentORM) -> ExportListRespons
         .all()
     )
     rev_no_by_id = {r.id: int(r.revision_no) for r in revs}
+
+    export_ids = [a.id for a in artifacts]
+    reports = (
+        db.execute(
+            select(VerificationReportORM)
+            .where(VerificationReportORM.export_id.in_(export_ids))
+            .order_by(VerificationReportORM.created_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    latest_report_by_export: Dict[str, VerificationReportORM] = {}
+    for rep in reports:
+        latest_report_by_export.setdefault(rep.export_id, rep)
+
     items: List[ExportResponse] = [
-        _serialize_export(db, artifact, rev_no_by_id.get(artifact.revision_id, 1))
+        _serialize_export(
+            artifact,
+            rev_no_by_id.get(artifact.revision_id, 1),
+            latest_report_by_export.get(artifact.id),
+        )
         for artifact in artifacts
     ]
     return ExportListResponse(exports=items)
@@ -378,7 +380,8 @@ def get_document_export(
         )
     rev = db.get(ReviewRevisionORM, artifact.revision_id)
     rev_no = int(rev.revision_no) if rev is not None else 1
-    return _serialize_export(db, artifact, rev_no)
+    report = _latest_report_for_export(db, artifact.id)
+    return _serialize_export(artifact, rev_no, report)
 
 
 def get_latest_verification_report(

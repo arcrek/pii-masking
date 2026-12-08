@@ -19,7 +19,6 @@ from app.contracts.api import (
     DocumentStatus,
     DocumentUploadResponse,
     JobListResponse,
-    JobStatus,
     JobStatusResponse,
     JobType,
 )
@@ -29,6 +28,7 @@ from app.security.audit import record_audit_event
 from app.security.csrf import verify_csrf
 from app.security.errors import ApiException
 from app.security.rbac import AuthenticatedContext, get_current_user, require_document_owner
+from app.services.common import normalize_job_status
 from app.services.retention_service import delete_document_tombstone
 from app.storage.local_store import LocalDocumentStore, sanitize_filename
 from config.system_config import SystemConfig
@@ -37,7 +37,6 @@ router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
 
 _VALID_DOC_STATUSES = frozenset({"PENDING_INTAKE", "ANALYZED", "REJECTED", "REDACTED"})
 _VALID_JOB_TYPES = frozenset({"ANALYZE", "EXPORT"})
-_VALID_JOB_STATUSES = frozenset({"QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"})
 
 
 def _to_iso_utc(dt: Optional[datetime.datetime]) -> str:
@@ -62,19 +61,12 @@ def _normalize_job_type(raw: str) -> JobType:
     return cast(Literal["ANALYZE"], "ANALYZE")
 
 
-def _normalize_job_status(raw: str) -> JobStatus:
-    upper = (raw or "").upper()
-    if upper in _VALID_JOB_STATUSES:
-        return cast(JobStatus, upper)
-    return cast(Literal["QUEUED"], "QUEUED")
-
-
 def _serialize_job(job: JobORM) -> JobStatusResponse:
     return JobStatusResponse(
         job_id=job.id,
         document_id=job.document_id,
         job_type=_normalize_job_type(job.job_type),
-        status=_normalize_job_status(job.status),
+        status=normalize_job_status(job.status),
         attempt=max(0, int(job.attempt)),
         max_attempts=max(1, int(job.max_attempts)),
         error_message=job.error_message,

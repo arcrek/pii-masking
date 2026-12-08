@@ -111,11 +111,34 @@ def metrics(
         or 0
     )
 
+    ranked_jobs = (
+        select(
+            JobORM.status.label("status"),
+            func.row_number()
+            .over(
+                partition_by=(JobORM.document_id, JobORM.job_type),
+                order_by=(JobORM.created_at.desc(), JobORM.id.desc()),
+            )
+            .label("rn"),
+        )
+        .join(DocumentORM, DocumentORM.id == JobORM.document_id)
+        .where(DocumentORM.deleted_at.is_(None))
+        .subquery()
+    )
+    active_failed_jobs = int(
+        db.execute(
+            select(func.count())
+            .select_from(ranked_jobs)
+            .where(ranked_jobs.c.rn == 1, ranked_jobs.c.status == "FAILED")
+        ).scalar_one()
+        or 0
+    )
+
     usage = shutil.disk_usage(_resolve_disk_probe_path(cfg.storage_root))
     free_percent = round((usage.free / usage.total) * 100.0, 2) if usage.total > 0 else 0.0
 
     alerts: List[str] = []
-    if job_counts["FAILED"] > 0:
+    if active_failed_jobs > 0:
         alerts.append("FAILED_JOBS_PRESENT")
     if job_counts["QUEUED"] >= _QUEUE_BACKLOG_ALERT_THRESHOLD:
         alerts.append("QUEUE_BACKLOG_HIGH")
@@ -126,7 +149,7 @@ def metrics(
         "status": "degraded" if alerts else "ok",
         "version": cfg.system_version,
         "pipeline_version": cfg.pipeline_version,
-        "jobs": job_counts,
+        "jobs": {**job_counts, "active_failed": active_failed_jobs},
         "documents": {
             "active": active_docs,
             "tombstoned": tombstoned_docs,

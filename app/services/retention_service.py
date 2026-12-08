@@ -2,18 +2,20 @@
 
 Guarantees:
 - Atomic PostgreSQL row lock (`SELECT ... FOR UPDATE`) before setting `deleted_at`.
-- Immediate cancellation of active (`QUEUED`/`RUNNING`) jobs for the deleted document.
+- Immediate cancellation of active (`QUEUED`/`RUNNING`) jobs and scrubbing of `error_message`.
 - Complete purge of PII-bearing DB child tables (`verification_reports`, `export_artifacts`,
   `review_regions`, `review_revisions`, `detected_entities`, `document_pages`) and scrubbing
   of `documents.original_filename` + `documents.storage_path` while preserving the tombstone
   record and PII-free `audit_logs`.
-- Post-commit removal of all disk artifacts (quarantine, originals, previews, exports, temp).
+- Post-commit removal of all disk artifacts (quarantine, originals, previews, exports, temp)
+  plus orphan export reclamation in `purge_expired_documents()` so a post-commit crash cannot
+  permanently strand export PDFs past TTL.
 """
 
 from __future__ import annotations
 
 import datetime
-from typing import Dict, Iterable, List, Optional, cast
+from typing import Dict, List, Optional, cast
 
 from sqlalchemy import CursorResult, delete, select, update
 from sqlalchemy.orm import Session
@@ -32,9 +34,11 @@ from app.db.models import (
 )
 from app.security.audit import record_audit_event
 from app.security.errors import ApiException
+from app.services.common import lock_document_row
 from app.storage.local_store import LocalDocumentStore
 
 _TOMBSTONE_FILENAME = "[DELETED]"
+_DEFAULT_PURGE_BATCH_SIZE = 500
 
 
 def _utc_now() -> datetime.datetime:
@@ -49,12 +53,13 @@ def _ensure_utc(dt: Optional[datetime.datetime]) -> Optional[datetime.datetime]:
     return dt.astimezone(datetime.timezone.utc)
 
 
-def _lock_document_row(db: Session, doc_id: str) -> None:
+def _dialect_timestamp(db: Session, dt: datetime.datetime) -> datetime.datetime:
+    """Adapt UTC datetime to naive UTC for SQLite comparisons and aware UTC for PostgreSQL."""
+    utc_dt = dt.astimezone(datetime.timezone.utc) if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
     bind = db.get_bind()
-    if bind is not None and bind.dialect.name == "postgresql":
-        db.execute(
-            select(DocumentORM.id).where(DocumentORM.id == doc_id).with_for_update()
-        ).one_or_none()
+    if bind is not None and bind.dialect.name == "sqlite":
+        return utc_dt.replace(tzinfo=None)
+    return utc_dt
 
 
 def delete_document_tombstone(
@@ -66,7 +71,7 @@ def delete_document_tombstone(
     reason: str = "user_delete",
 ) -> DocumentDeleteResponse:
     """Tombstone a document, cancel active jobs, purge PII DB rows, and wipe disk artifacts."""
-    _lock_document_row(db, doc.id)
+    lock_document_row(db, doc.id)
     db.refresh(doc)
     if doc.deleted_at is not None:
         raise ApiException(
@@ -187,74 +192,122 @@ def purge_expired_documents(
     store: LocalDocumentStore,
     retention_days: int = 7,
     now: Optional[datetime.datetime] = None,
+    batch_size: int = _DEFAULT_PURGE_BATCH_SIZE,
 ) -> Dict[str, int]:
-    """Enforce retention TTL across documents, sweep tombstoned files, and prune expired sessions."""
+    """Enforce retention TTL in bounded SQL batches, sweep orphaned files, and prune expired sessions."""
     if retention_days < 1:
         raise ValueError("retention_days must be >= 1.")
+    if batch_size < 1:
+        raise ValueError("batch_size must be >= 1.")
 
     ref_now = _ensure_utc(now) or _utc_now()
     cutoff = ref_now - datetime.timedelta(days=retention_days)
-
-    active_docs = (
-        db.execute(select(DocumentORM).where(DocumentORM.deleted_at.is_(None)))
-        .scalars()
-        .all()
-    )
+    cutoff_sql = _dialect_timestamp(db, cutoff)
+    ref_now_sql = _dialect_timestamp(db, ref_now)
 
     expired_docs_purged = 0
+    concurrently_deleted_skipped = 0
     cancelled_jobs_total = 0
     purged_files_total = 0
 
-    for doc in active_docs:
-        created_utc = _ensure_utc(doc.created_at)
-        if created_utc is not None and created_utc < cutoff:
-            res = delete_document_tombstone(
-                db,
-                doc=doc,
-                store=store,
-                actor_user_id=None,
-                reason="retention_ttl",
+    # 1. Bounded keyset-paginated SQL scan of expired active documents
+    last_expired_id: Optional[str] = None
+    while True:
+        stmt = (
+            select(DocumentORM)
+            .where(
+                DocumentORM.deleted_at.is_(None),
+                DocumentORM.created_at < cutoff_sql,
             )
+            .order_by(DocumentORM.id.asc())
+            .limit(batch_size)
+        )
+        if last_expired_id is not None:
+            stmt = stmt.where(DocumentORM.id > last_expired_id)
+
+        batch = db.execute(stmt).scalars().all()
+        if not batch:
+            break
+        last_expired_id = batch[-1].id
+
+        for doc in batch:
+            try:
+                res = delete_document_tombstone(
+                    db,
+                    doc=doc,
+                    store=store,
+                    actor_user_id=None,
+                    reason="retention_ttl",
+                )
+            except ApiException as exc:
+                if exc.error_code == "DOCUMENT_NOT_FOUND":
+                    db.rollback()
+                    concurrently_deleted_skipped += 1
+                    continue
+                raise
             expired_docs_purged += 1
             cancelled_jobs_total += res.cancelled_jobs
             purged_files_total += res.purged_files
 
-    # Sweep any residual disk artifacts for already-tombstoned documents
-    tombstoned_docs = (
-        db.execute(select(DocumentORM).where(DocumentORM.deleted_at.is_not(None)))
-        .scalars()
-        .all()
-    )
+    # 2. Bounded keyset-paginated tombstone disk sweep (1 batched JobORM query per batch)
     tombstoned_swept = 0
-    for doc in tombstoned_docs:
-        job_ids: Iterable[str] = (
-            db.execute(select(JobORM.id).where(JobORM.document_id == doc.id)).scalars().all()
+    last_tomb_id: Optional[str] = None
+    while True:
+        tomb_stmt = (
+            select(DocumentORM.id)
+            .where(DocumentORM.deleted_at.is_not(None))
+            .order_by(DocumentORM.id.asc())
+            .limit(batch_size)
         )
-        removed = store.purge_document_artifacts(doc_id=doc.id, job_ids=job_ids)
-        if removed > 0:
-            tombstoned_swept += 1
-            purged_files_total += removed
+        if last_tomb_id is not None:
+            tomb_stmt = tomb_stmt.where(DocumentORM.id > last_tomb_id)
 
-    # Prune expired sessions to prevent unbounded session table growth
-    expired_sessions = 0
-    all_sessions = db.execute(select(SessionORM)).scalars().all()
-    expired_session_ids = [
-        s.id
-        for s in all_sessions
-        if (exp := _ensure_utc(s.expires_at)) is not None and exp <= ref_now
-    ]
-    if expired_session_ids:
-        del_res = cast(
-            CursorResult[object],
-            db.execute(delete(SessionORM).where(SessionORM.id.in_(expired_session_ids))),
-        )
-        expired_sessions = int(del_res.rowcount or 0)
-        db.commit()
+        tomb_doc_ids = list(db.execute(tomb_stmt).scalars().all())
+        if not tomb_doc_ids:
+            break
+        last_tomb_id = tomb_doc_ids[-1]
+
+        jobs_by_doc: Dict[str, List[str]] = {}
+        for doc_id_val, job_id_val in db.execute(
+            select(JobORM.document_id, JobORM.id).where(JobORM.document_id.in_(tomb_doc_ids))
+        ).all():
+            jobs_by_doc.setdefault(str(doc_id_val), []).append(str(job_id_val))
+
+        for tomb_id in tomb_doc_ids:
+            removed = store.purge_document_artifacts(
+                doc_id=tomb_id,
+                job_ids=jobs_by_doc.get(tomb_id, ()),
+            )
+            if removed > 0:
+                tombstoned_swept += 1
+                purged_files_total += removed
+
+    # 3. Reclaim any orphaned export PDFs left on disk after a post-commit crash
+    # (60s grace window protects concurrent in-flight export commits)
+    referenced_export_paths = list(
+        db.execute(select(ExportArtifactORM.storage_path)).scalars().all()
+    )
+    orphaned_exports_purged = store.purge_unreferenced_exports(
+        referenced_paths=referenced_export_paths,
+        min_age_seconds=60,
+        now_timestamp=ref_now.timestamp(),
+    )
+    purged_files_total += orphaned_exports_purged
+
+    # 4. Direct SQL delete of expired sessions (no full-table load or IN (...) bind limit)
+    del_res = cast(
+        CursorResult[object],
+        db.execute(delete(SessionORM).where(SessionORM.expires_at <= ref_now_sql)),
+    )
+    expired_sessions = int(del_res.rowcount or 0)
+    db.commit()
 
     return {
         "expired_documents_deleted": expired_docs_purged,
+        "concurrently_deleted_skipped": concurrently_deleted_skipped,
         "cancelled_jobs": cancelled_jobs_total,
         "purged_files": purged_files_total,
         "tombstones_swept": tombstoned_swept,
+        "orphaned_exports_purged": orphaned_exports_purged,
         "expired_sessions_pruned": expired_sessions,
     }

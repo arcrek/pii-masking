@@ -220,35 +220,6 @@ class LocalDocumentStore:
                 hasher.update(chunk)
         return hasher.hexdigest()
 
-    def promote_staged_artifact(
-        self,
-        *,
-        staged_path: Path,
-        dest_subdir: str,
-        filename: str,
-    ) -> Path:
-        """Atomically promote a staged temp file into storage_root/<dest_subdir>/<filename>."""
-        if dest_subdir not in ("originals", "previews", "exports"):
-            raise ValueError(f"Unsupported storage destination subdirectory: {dest_subdir}")
-        if staged_path.is_symlink():
-            raise ValueError("Refusing to promote symlinked staged artifact.")
-        resolved_src = staged_path.resolve()
-        if not resolved_src.is_relative_to(self.temp_storage_dir) or not resolved_src.is_file():
-            raise ValueError("Staged artifact must be a regular file inside temp_storage_dir.")
-
-        dest_dir = (self.storage_root / dest_subdir).resolve()
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = (dest_dir / filename).resolve()
-        if not dest_path.is_relative_to(dest_dir):
-            raise ValueError("Target filename escapes storage destination directory.")
-
-        os.replace(resolved_src, dest_path)
-        try:
-            os.chmod(dest_path, 0o640)
-        except OSError:
-            pass
-        return dest_path
-
     def _is_within_managed_roots(self, candidate: Path) -> bool:
         return candidate.is_relative_to(self.storage_root) or candidate.is_relative_to(
             self.temp_storage_dir
@@ -332,6 +303,7 @@ class LocalDocumentStore:
                     pass
 
         removed += self._purge_tree_safe(self.storage_root / "previews" / safe_id)
+        removed += self._purge_tree_safe(self.storage_root / "exports" / safe_id)
 
         for raw_job_id in job_ids:
             if not raw_job_id or not _SAFE_ID_RE.fullmatch(raw_job_id):
@@ -339,6 +311,62 @@ class LocalDocumentStore:
             removed += self._purge_tree_safe(self.temp_storage_dir / raw_job_id)
             removed += self._purge_tree_safe(self.temp_storage_dir / f"export_{raw_job_id}")
 
+        return removed
+
+    def purge_unreferenced_exports(
+        self,
+        *,
+        referenced_paths: Iterable[str],
+        min_age_seconds: int = 60,
+        now_timestamp: float | None = None,
+    ) -> int:
+        """Remove unreferenced export files older than min_age_seconds under storage_root/exports."""
+        import time
+
+        exports_root = (self.storage_root / "exports").resolve()
+        if not exports_root.is_dir():
+            return 0
+
+        keep: set[Path] = set()
+        for raw_path in referenced_paths:
+            if not raw_path or not raw_path.strip():
+                continue
+            p = Path(raw_path)
+            if p.is_symlink():
+                continue
+            resolved = p.resolve()
+            if resolved.is_relative_to(exports_root):
+                keep.add(resolved)
+
+        cutoff_ts = (now_timestamp if now_timestamp is not None else time.time()) - max(
+            0, min_age_seconds
+        )
+        removed = 0
+        for current, dirs, files in os.walk(exports_root, topdown=False, followlinks=False):
+            current_path = Path(current)
+            for fname in files:
+                fpath = current_path / fname
+                try:
+                    if fpath.is_symlink():
+                        fpath.unlink()
+                        removed += 1
+                    elif fpath.resolve() not in keep:
+                        if min_age_seconds > 0 and fpath.stat().st_mtime > cutoff_ts:
+                            continue
+                        fpath.unlink()
+                        removed += 1
+                except OSError:
+                    pass
+            for dname in dirs:
+                dpath = current_path / dname
+                try:
+                    if dpath.is_symlink():
+                        dpath.unlink()
+                        removed += 1
+                    elif not any(dpath.iterdir()):
+                        dpath.rmdir()
+                except OSError:
+                    pass
         return removed
 
     @staticmethod

@@ -74,7 +74,7 @@ Follow this sequence to roll back a faulty release or model checkpoint:
 3. **Checkout target release tag / commit and verify pinned models:**
    ```bash
    git checkout <known-good-tag-or-sha>
-   python3 scripts/hf_models.py verify
+   python3 scripts/hf_models.py status
    ```
 4. **Rebuild and restart services:**
    ```bash
