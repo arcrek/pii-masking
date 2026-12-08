@@ -232,6 +232,41 @@ class ReviewRevisionResponse(_CoreApiModel):
     regions_count: StrictInt = Field(default=0, ge=0)
 
 
+class DocumentDeleteResponse(_CoreApiModel):
+    document_id: str = Field(..., min_length=1, max_length=64)
+    status: Literal["DELETED"] = "DELETED"
+    deleted_at: str
+    cancelled_jobs: StrictInt = Field(default=0, ge=0)
+    purged_files: StrictInt = Field(default=0, ge=0)
+
+
+class ExportTriggerResponse(_CoreApiModel):
+    job_id: str = Field(..., min_length=1, max_length=64)
+    document_id: str = Field(..., min_length=1, max_length=64)
+    revision_no: StrictInt = Field(..., ge=1)
+    status: JobStatus
+    idempotency_key: str = Field(..., min_length=1, max_length=128)
+    reused: StrictBool = False
+
+
+class ExportListResponse(_CoreApiModel):
+    exports: List[ExportResponse]
+
+
+class VerificationReportResponse(_CoreApiModel):
+    report_id: str = Field(..., min_length=1, max_length=64)
+    export_id: str = Field(..., min_length=1, max_length=64)
+    document_id: str = Field(..., min_length=1, max_length=64)
+    revision_no: StrictInt = Field(..., ge=1)
+    overall_status: VerificationStatus
+    details: Dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class JobListResponse(_CoreApiModel):
+    jobs: List[JobStatusResponse]
+
+
 class ExportRequest(_CoreApiModel):
     revision_no: StrictInt = Field(..., ge=1)
     idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=128)
@@ -278,6 +313,7 @@ __all__ = [
     "DocumentUploadResponse",
     "DocumentListItemResponse",
     "DocumentListResponse",
+    "DocumentDeleteResponse",
     "ReviewPageDTO",
     "ReviewRegionDTO",
     "LockedRevisionDTO",
@@ -287,6 +323,10 @@ __all__ = [
     "ReviewLockRequest",
     "ReviewRevisionResponse",
     "ExportRequest",
+    "ExportTriggerResponse",
     "ExportResponse",
+    "ExportListResponse",
+    "VerificationReportResponse",
     "JobStatusResponse",
+    "JobListResponse",
 ]

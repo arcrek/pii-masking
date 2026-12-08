@@ -10,7 +10,7 @@ import hashlib
 import os
 import re
 from pathlib import Path
-from typing import BinaryIO, Tuple
+from typing import BinaryIO, Iterable, Tuple
 
 from app.security.errors import ApiException
 
@@ -167,6 +167,179 @@ class LocalDocumentStore:
                 message="Page preview artifact is invalid.",
             )
         return candidate
+
+    def resolve_export_pdf(self, *, export_storage_path: str) -> Path:
+        """Resolve and validate a verified export PDF strictly inside storage_root/exports."""
+        if not export_storage_path or not export_storage_path.strip():
+            raise ApiException(
+                status_code=404,
+                error_code="EXPORT_ARTIFACT_MISSING",
+                message="Export artifact file is not available.",
+            )
+        exports_root = (self.storage_root / "exports").resolve()
+        raw_path = Path(export_storage_path)
+        if raw_path.is_symlink():
+            raise ApiException(
+                status_code=404,
+                error_code="EXPORT_ARTIFACT_MISSING",
+                message="Export artifact file is not available.",
+            )
+        candidate = raw_path.resolve()
+        if not candidate.is_relative_to(exports_root) or not candidate.is_file():
+            raise ApiException(
+                status_code=404,
+                error_code="EXPORT_ARTIFACT_MISSING",
+                message="Export artifact file is not available.",
+            )
+        try:
+            with open(candidate, "rb") as fh:
+                sig = fh.read(len(_PDF_MAGIC))
+        except OSError as exc:
+            raise ApiException(
+                status_code=404,
+                error_code="EXPORT_ARTIFACT_MISSING",
+                message="Export artifact could not be read.",
+            ) from exc
+        if sig != _PDF_MAGIC:
+            raise ApiException(
+                status_code=500,
+                error_code="CORRUPT_EXPORT_ARTIFACT",
+                message="Export artifact failed integrity checks.",
+            )
+        return candidate
+
+    @staticmethod
+    def compute_sha256(path: Path) -> str:
+        """Compute hex SHA-256 checksum of an on-disk file in bounded chunks."""
+        hasher = hashlib.sha256()
+        with open(path, "rb") as fh:
+            while True:
+                chunk = fh.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+        return hasher.hexdigest()
+
+    def promote_staged_artifact(
+        self,
+        *,
+        staged_path: Path,
+        dest_subdir: str,
+        filename: str,
+    ) -> Path:
+        """Atomically promote a staged temp file into storage_root/<dest_subdir>/<filename>."""
+        if dest_subdir not in ("originals", "previews", "exports"):
+            raise ValueError(f"Unsupported storage destination subdirectory: {dest_subdir}")
+        if staged_path.is_symlink():
+            raise ValueError("Refusing to promote symlinked staged artifact.")
+        resolved_src = staged_path.resolve()
+        if not resolved_src.is_relative_to(self.temp_storage_dir) or not resolved_src.is_file():
+            raise ValueError("Staged artifact must be a regular file inside temp_storage_dir.")
+
+        dest_dir = (self.storage_root / dest_subdir).resolve()
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = (dest_dir / filename).resolve()
+        if not dest_path.is_relative_to(dest_dir):
+            raise ValueError("Target filename escapes storage destination directory.")
+
+        os.replace(resolved_src, dest_path)
+        try:
+            os.chmod(dest_path, 0o640)
+        except OSError:
+            pass
+        return dest_path
+
+    def _is_within_managed_roots(self, candidate: Path) -> bool:
+        return candidate.is_relative_to(self.storage_root) or candidate.is_relative_to(
+            self.temp_storage_dir
+        )
+
+    def _purge_tree_safe(self, root_dir: Path) -> int:
+        """Recursively delete files under root_dir without ever following symlinks."""
+        if not root_dir.exists() and not root_dir.is_symlink():
+            return 0
+        if root_dir.is_symlink():
+            self.delete_file_quiet(root_dir)
+            return 1
+        resolved_root = root_dir.resolve()
+        if not self._is_within_managed_roots(resolved_root):
+            return 0
+
+        removed = 0
+        for current, dirs, files in os.walk(resolved_root, topdown=False, followlinks=False):
+            current_path = Path(current)
+            for fname in files:
+                fpath = current_path / fname
+                try:
+                    fpath.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+            for dname in dirs:
+                dpath = current_path / dname
+                try:
+                    if dpath.is_symlink():
+                        dpath.unlink()
+                        removed += 1
+                    else:
+                        dpath.rmdir()
+                except OSError:
+                    pass
+        try:
+            resolved_root.rmdir()
+        except OSError:
+            pass
+        return removed
+
+    def purge_document_artifacts(
+        self,
+        *,
+        doc_id: str,
+        extra_paths: Iterable[str] = (),
+        job_ids: Iterable[str] = (),
+    ) -> int:
+        """Purge all quarantine, original, preview, export, and temp staging files for doc_id."""
+        safe_id = _assert_safe_doc_id(doc_id)
+        removed = 0
+
+        candidate_files = [
+            self.temp_storage_dir / f"quarantine_{safe_id}.pdf",
+            self.storage_root / "originals" / f"{safe_id}.pdf",
+        ]
+        for raw_extra in extra_paths:
+            if not raw_extra or not raw_extra.strip():
+                continue
+            extra_path = Path(raw_extra)
+            if extra_path.is_symlink():
+                # Only unlink symlink itself if its parent sits inside managed roots
+                if self._is_within_managed_roots(extra_path.parent.resolve()):
+                    candidate_files.append(extra_path)
+            else:
+                resolved_extra = extra_path.resolve()
+                if self._is_within_managed_roots(resolved_extra):
+                    candidate_files.append(resolved_extra)
+
+        seen_files: set[Path] = set()
+        for fpath in candidate_files:
+            if fpath in seen_files:
+                continue
+            seen_files.add(fpath)
+            if fpath.is_symlink() or fpath.is_file():
+                try:
+                    fpath.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+
+        removed += self._purge_tree_safe(self.storage_root / "previews" / safe_id)
+
+        for raw_job_id in job_ids:
+            if not raw_job_id or not _SAFE_ID_RE.fullmatch(raw_job_id):
+                continue
+            removed += self._purge_tree_safe(self.temp_storage_dir / raw_job_id)
+            removed += self._purge_tree_safe(self.temp_storage_dir / f"export_{raw_job_id}")
+
+        return removed
 
     @staticmethod
     def delete_file_quiet(path: Path) -> None:
