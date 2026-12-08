@@ -15,13 +15,14 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from unittest import mock
 
-try:
-    import cv2
-except ImportError:  # pragma: no cover - optional in minimal CI environments
-    cv2 = None  # type: ignore[assignment]
 import numpy as np
 import pymupdf
 from PIL import Image, ImageDraw, ImageFont
+
+try:
+    import cv2  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - optional in minimal CI environments
+    cv2 = None  # type: ignore[assignment]
 
 from app.contracts.document_ir import CanonicalEntity, PageQuality, TokenIR
 from app.contracts.geometry import VisualRect, ocr_bbox_to_visual_rect

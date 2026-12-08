@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field
 import logging
 import math
-from typing import Any, DefaultDict, Dict, List, Optional, Sequence, Tuple
 import unicodedata
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from typing import Any, DefaultDict, Dict, List, Optional, Tuple
 
 import pymupdf
 

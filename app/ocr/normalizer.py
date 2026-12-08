@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import math
 import re
-from typing import List, Optional, Sequence, Tuple
 import unicodedata
+from dataclasses import dataclass, field
+from typing import List, Optional, Sequence, Tuple
 
 from app.contracts.document_ir import TokenIR
 from app.contracts.geometry import (

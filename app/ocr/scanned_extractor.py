@@ -4,23 +4,24 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-try:
-    import cv2
-except ImportError:  # pragma: no cover - optional in minimal CI environments
-    cv2 = None  # type: ignore[assignment]
 import numpy as np
 import pymupdf
 from PIL import Image
 
+try:
+    import cv2  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - optional in minimal CI environments
+    cv2 = None  # type: ignore[assignment]
+
 from app.contracts.document_ir import PageQuality, TokenIR
 from app.contracts.geometry import PageTransforms, build_page_transforms, ocr_bbox_to_visual_rect
+from app.ocr.tesseract_engine import OcrEngineResult, TesseractOcrEngine
 
 _LOGGER = logging.getLogger(__name__)
 _SKEW_DEADBAND_DEG = 0.05
-from app.ocr.tesseract_engine import OcrEngineResult, TesseractOcrEngine
 
 
 @dataclass

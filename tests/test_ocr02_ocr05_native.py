@@ -3,30 +3,25 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import re
 import unittest
+from pathlib import Path
 
 import numpy as np
 import pymupdf
 
 from app.contracts.document_ir import CanonicalEntity, PageQuality, TokenIR
-from app.contracts.geometry import VisualRect, build_page_transforms, merge_line_rects
-from app.ocr.region_mapper import map_entities_to_regions
+from app.contracts.geometry import VisualRect, build_page_transforms
 from app.ocr.native_extractor import (
     NativeExtractionResult,
     extract_native_page,
     extract_native_tokens,
 )
 from app.ocr.normalizer import (
-    NormalizedPageText,
     normalize_bbox_to_visual,
     normalize_tokens_to_page_text,
 )
-
-
-def _rotated_rawdict_smoke_unused_helper_note() -> None:
-    """Placeholder removed: rotated pages flow directly through normalizer + region_mapper."""
+from app.ocr.region_mapper import map_entities_to_regions
 
 
 class _MockCharFlagsPage:
