@@ -12,6 +12,9 @@ networks:
 
 volumes:
   postgres_data:
+  pii_storage:
+  caddy_data:
+  caddy_config:
 
 services:
   postgres:
@@ -52,7 +55,7 @@ services:
       - frontend_net
       - backend_internal
     ports:
-      - "8000:8000"
+      - "${API_BIND_HOST:-127.0.0.1}:8000:8000"
     environment:
       - APP_ENV=${APP_ENV:-development}
       - SYSTEM_VERSION=0.1.0
@@ -65,12 +68,20 @@ services:
       - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-pii_masking}:${POSTGRES_PASSWORD:-change-this-postgres-password-local-dev}@postgres:5432/${POSTGRES_DB:-pii_masking}}
       - STORAGE_ROOT=/app/storage/private
       - TEMP_STORAGE_DIR=/app/storage/temp
+      - RETENTION_DAYS=${RETENTION_DAYS:-7}
       - SAFE_LOGGING=true
       - ML_SERVICE_URL=http://ml-service:8001
       - ML_SERVICE_TOKEN=${ML_SERVICE_TOKEN:-}
     volumes:
       - ./checkpoints:/app/checkpoints:ro
-      - ./storage:/app/storage
+      - pii_storage:/app/storage
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
@@ -100,12 +111,20 @@ services:
       - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-pii_masking}:${POSTGRES_PASSWORD:-change-this-postgres-password-local-dev}@postgres:5432/${POSTGRES_DB:-pii_masking}}
       - STORAGE_ROOT=/app/storage/private
       - TEMP_STORAGE_DIR=/app/storage/temp
+      - RETENTION_DAYS=${RETENTION_DAYS:-7}
       - SAFE_LOGGING=true
       - ML_SERVICE_URL=http://ml-service:8001
       - ML_SERVICE_TOKEN=${ML_SERVICE_TOKEN:-}
     volumes:
       - ./checkpoints:/app/checkpoints:ro
-      - ./storage:/app/storage
+      - pii_storage:/app/storage
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     command: ["python", "-c", "import time; print('Worker running...'); time.sleep(3600)"]
     deploy:
       resources:
@@ -127,6 +146,7 @@ services:
       - APP_ENV=${APP_ENV:-development}
       - ML_SERVICE_PORT=8001
       - ML_SERVICE_TOKEN=${ML_SERVICE_TOKEN:-}
+      - ML_MODEL_PROFILE=${ML_MODEL_PROFILE:-lightweight_cpu}
       - ML_MAX_CONCURRENCY=2
       - ALLOW_RULE_ONLY_FALLBACK=${ALLOW_RULE_ONLY_FALLBACK:-false}
       - CHECKPOINTS_DIR=/app/checkpoints
@@ -151,3 +171,31 @@ services:
         limits:
           cpus: '2.0'
           memory: 2048M
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: pii-masking-caddy
+    profiles:
+      - https
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - frontend_net
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - PII_DOMAIN=${PII_DOMAIN:-localhost}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true

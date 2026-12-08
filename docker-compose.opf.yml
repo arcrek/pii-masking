@@ -1,0 +1,16 @@
+# ==============================================================================
+# Optional High-RAM OPF Model Profile Override (>= 16 GB RAM hosts, OPS-02/R2.1)
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.opf.yml up -d
+# ==============================================================================
+
+services:
+  ml-service:
+    environment:
+      - ML_MODEL_PROFILE=opf_high_ram
+      - ML_MAX_CONCURRENCY=${ML_MAX_CONCURRENCY:-1}
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 12288M
