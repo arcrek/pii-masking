@@ -10,7 +10,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-import cv2
 import numpy as np
 from PIL import Image
 
@@ -109,18 +108,22 @@ def _save_png_for_ocr(image: Union[np.ndarray, Image.Image, str, Path], dst_path
         arr = image
         if arr.dtype != np.uint8:
             arr = np.clip(arr, 0, 255).astype(np.uint8)
-        if arr.ndim == 3:
+        arr = np.ascontiguousarray(arr)
+        if arr.ndim == 2:
+            pil_img = Image.fromarray(arr, mode="L")
+        else:
             channels = arr.shape[2]
             if channels == 1:
-                arr = arr[:, :, 0]
+                pil_img = Image.fromarray(arr[:, :, 0], mode="L")
+            elif channels == 3:
+                # OpenCV/PyMuPDF raster convention is BGR; convert to RGB cleanly without cv2.
+                pil_img = Image.fromarray(np.ascontiguousarray(arr[:, :, ::-1]), mode="RGB")
             elif channels == 4:
-                arr = cv2.cvtColor(arr, cv2.COLOR_BGRA2BGR)
-            elif channels != 3:
+                # Convert BGRA -> RGBA so _write_pil_png composites onto white cleanly.
+                pil_img = Image.fromarray(np.ascontiguousarray(arr[:, :, [2, 1, 0, 3]]), mode="RGBA")
+            else:
                 raise ValueError(f"Unsupported channel count {channels} for OCR image array.")
-        ok, encoded = cv2.imencode(".png", np.ascontiguousarray(arr))
-        if not ok:
-            raise OSError("Failed to encode numpy image array to PNG.")
-        dst_path.write_bytes(encoded.tobytes())
+        _write_pil_png(pil_img, dst_path)
         return
 
     raise TypeError(f"Unsupported OCR image type: {type(image).__name__}")
@@ -180,7 +183,7 @@ def _parse_tesseract_tsv(tsv_text: str) -> List[OcrWord]:
         except ValueError:
             continue
 
-        if conf < 0.0:
+        if conf < 0.0 or width <= 0.0 or height <= 0.0:
             continue
 
         raw_text = "\t".join(parts[text_idx:]) if len(parts) > len(header_cols) else parts[text_idx]
@@ -238,6 +241,14 @@ class TesseractOcrEngine:
         timeout_sec: Optional[float] = None,
     ) -> OcrEngineResult:
         """Run Tesseract TSV OCR on an image array, PIL image, or file path."""
+        use_lang = self.lang if lang is None else lang.strip()
+        if not use_lang:
+            raise ValueError("lang must be a non-empty string when provided.")
+        use_psm = self.psm if psm is None else int(psm)
+        use_timeout = self.timeout_sec if timeout_sec is None else float(timeout_sec)
+        if use_timeout <= 0.0:
+            raise ValueError("timeout_sec must be positive when provided.")
+
         if not self.tesseract_cmd:
             missing_desc = self.configured_tesseract_cmd or "tesseract"
             return OcrEngineResult(
@@ -247,10 +258,6 @@ class TesseractOcrEngine:
                 warnings=["OCR_ENGINE_ERROR"],
                 error_message=f"Tesseract binary not found: {missing_desc}",
             )
-
-        use_lang = (lang or self.lang).strip()
-        use_psm = self.psm if psm is None else int(psm)
-        use_timeout = self.timeout_sec if timeout_sec is None else float(timeout_sec)
 
         try:
             with tempfile.TemporaryDirectory() as tmpdir:

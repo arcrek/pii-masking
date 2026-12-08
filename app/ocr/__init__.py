@@ -55,5 +55,7 @@ def __getattr__(name: str) -> Any:
         from importlib import import_module
 
         module = import_module(f"app.ocr.{module_name}")
-        return getattr(module, name)
+        attr = getattr(module, name)
+        globals()[name] = attr
+        return attr
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

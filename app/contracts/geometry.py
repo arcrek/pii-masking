@@ -332,38 +332,91 @@ def pdf_user_to_unrot_rect(
     return UnrotRect(ux0, uy0, ux1, uy1)
 
 
+def axis_unrotate_bounds(
+    rect: Tuple[float, float, float, float],
+    rotation_deg: int,
+) -> Tuple[float, float, float, float]:
+    """Project a visual-frame rect into reading-axis order/clustering coords (translation-invariant)."""
+    rot = int(rotation_deg) % 360
+    x0, y0, x1, y1 = float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])
+    vx0, vx1 = min(x0, x1), max(x0, x1)
+    vy0, vy1 = min(y0, y1), max(y0, y1)
+    if rot == 0:
+        return (vx0, vy0, vx1, vy1)
+    if rot == 90:
+        return (vy0, -vx1, vy1, -vx0)
+    if rot == 180:
+        return (-vx1, -vy1, -vx0, -vy0)
+    if rot == 270:
+        return (-vy1, vx0, -vy0, vx1)
+    raise ValueError(f"Unsupported rotation angle: {rotation_deg}. Must be 0, 90, 180, or 270.")
+
+
+def cluster_rects_by_line(
+    rects: Sequence[VisualRect],
+    y_tolerance: float = 3.0,
+) -> List[List[int]]:
+    """Cluster rects into horizontal reading lines and return index groups sorted T->B, L->R."""
+    if not rects:
+        return []
+
+    indexed = sorted(
+        enumerate(rects),
+        key=lambda pair: (0.5 * (pair[1].y0 + pair[1].y1), pair[1].x0, pair[0]),
+    )
+    line_clusters: List[List[Tuple[int, VisualRect]]] = []
+
+    for idx, rect in indexed:
+        curr_cy = 0.5 * (rect.y0 + rect.y1)
+        placed = False
+        for cluster in line_clusters:
+            anchor_cy = sum(0.5 * (r.y0 + r.y1) for _, r in cluster) / len(cluster)
+            min_h = min(min(r.height for _, r in cluster), rect.height)
+            y_band = max(y_tolerance, 0.45 * min_h)
+            overlap_y = min(max(r.y1 for _, r in cluster), rect.y1) - max(min(r.y0 for _, r in cluster), rect.y0)
+            if abs(anchor_cy - curr_cy) <= y_band or (min_h > 0.0 and overlap_y >= 0.35 * min_h):
+                cluster.append((idx, rect))
+                placed = True
+                break
+        if not placed:
+            line_clusters.append([(idx, rect)])
+
+    line_clusters.sort(
+        key=lambda cluster: (
+            sum(0.5 * (r.y0 + r.y1) for _, r in cluster) / len(cluster),
+            min(r.x0 for _, r in cluster),
+        )
+    )
+    out: List[List[int]] = []
+    for cluster in line_clusters:
+        cluster.sort(key=lambda pair: (pair[1].x0, pair[1].x1, pair[0]))
+        out.append([idx for idx, _ in cluster])
+    return out
+
+
 def merge_line_rects(
     rects: Sequence[VisualRect],
     y_tolerance: float = 3.0,
     x_gap_tolerance: float = 12.0,
+    vertical_lines: bool = False,
 ) -> List[VisualRect]:
-    """Merge token boxes sitting on the same visual line."""
+    """Merge token boxes sitting on the same visual line (horizontal, or vertical for 90/270)."""
     if not rects:
         return []
 
-    by_y = sorted(rects, key=lambda r: (0.5 * (r.y0 + r.y1), r.x0))
-    line_clusters: List[List[VisualRect]] = []
-
-    for rect in by_y:
-        curr_cy = 0.5 * (rect.y0 + rect.y1)
-        placed = False
-        for cluster in line_clusters:
-            anchor_cy = sum(0.5 * (r.y0 + r.y1) for r in cluster) / len(cluster)
-            min_h = min(min(r.height for r in cluster), rect.height)
-            y_band = max(y_tolerance, 0.45 * min_h)
-            overlap_y = min(max(r.y1 for r in cluster), rect.y1) - max(min(r.y0 for r in cluster), rect.y0)
-            if abs(anchor_cy - curr_cy) <= y_band or (min_h > 0 and overlap_y >= 0.35 * min_h):
-                cluster.append(rect)
-                placed = True
-                break
-        if not placed:
-            line_clusters.append([rect])
+    work_rects = (
+        [VisualRect(r.y0, r.x0, r.y1, r.x1) for r in rects]
+        if vertical_lines
+        else list(rects)
+    )
+    clusters = cluster_rects_by_line(work_rects, y_tolerance=y_tolerance)
 
     merged: List[VisualRect] = []
-    for cluster in line_clusters:
-        cluster.sort(key=lambda r: (r.x0, r.x1))
-        merged.append(cluster[0])
-        for rect in cluster[1:]:
+    for cluster_indices in clusters:
+        first = work_rects[cluster_indices[0]]
+        merged.append(first)
+        for idx in cluster_indices[1:]:
+            rect = work_rects[idx]
             prev = merged[-1]
             if rect.x0 <= prev.x1 + x_gap_tolerance:
                 merged[-1] = VisualRect(
@@ -374,4 +427,7 @@ def merge_line_rects(
                 )
             else:
                 merged.append(rect)
+
+    if vertical_lines:
+        return [VisualRect(r.y0, r.x0, r.y1, r.x1) for r in merged]
     return merged

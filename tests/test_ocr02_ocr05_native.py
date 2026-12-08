@@ -10,8 +10,9 @@ import unittest
 import numpy as np
 import pymupdf
 
-from app.contracts.document_ir import PageQuality, TokenIR
+from app.contracts.document_ir import CanonicalEntity, PageQuality, TokenIR
 from app.contracts.geometry import VisualRect, build_page_transforms, merge_line_rects
+from app.ocr.region_mapper import map_entities_to_regions
 from app.ocr.native_extractor import (
     NativeExtractionResult,
     extract_native_page,
@@ -24,48 +25,8 @@ from app.ocr.normalizer import (
 )
 
 
-def _tokens_to_flat_page_text(tokens: list[TokenIR]) -> NormalizedPageText:
-    """Reconstruct single-space-joined page text preserving TokenIR char offsets."""
-    if not tokens:
-        return NormalizedPageText(text="", tokens=[], warnings=[])
-    chars: list[str] = [" "] * tokens[-1].char_end
-    for tok in tokens:
-        chars[tok.char_start : tok.char_end] = list(tok.text)
-    return NormalizedPageText(text="".join(chars), tokens=tokens, warnings=[])
-
-
-def _merge_boxes_same_reading_line(
-    rects: list[VisualRect],
-    rotation_deg: int,
-    tol: float = 3.0,
-) -> list[VisualRect]:
-    if not rects:
-        return []
-    if rotation_deg in (0, 180):
-        return merge_line_rects(rects, y_tolerance=tol, x_gap_tolerance=24.0)
-
-    # For 90/270 rotated native lines, words on one text line share visual x bounds.
-    clusters: list[list[VisualRect]] = []
-    for r in rects:
-        cx = 0.5 * (r.x0 + r.x1)
-        placed = False
-        for cluster in clusters:
-            anchor_cx = sum(0.5 * (c.x0 + c.x1) for c in cluster) / len(cluster)
-            if abs(anchor_cx - cx) <= tol:
-                cluster.append(r)
-                placed = True
-                break
-        if not placed:
-            clusters.append([r])
-    return [
-        VisualRect(
-            x0=min(c.x0 for c in cluster),
-            y0=min(c.y0 for c in cluster),
-            x1=max(c.x1 for c in cluster),
-            y1=max(c.y1 for c in cluster),
-        )
-        for cluster in clusters
-    ]
+def _rotated_rawdict_smoke_unused_helper_note() -> None:
+    """Placeholder removed: rotated pages flow directly through normalizer + region_mapper."""
 
 
 class _MockCharFlagsPage:
@@ -438,17 +399,15 @@ class TestOCR02NativeExtractorAndNormalizer(unittest.TestCase):
                     self.assertLessEqual(x1, res.visual_width + 1e-6)
                     self.assertLessEqual(y1, res.visual_height + 1e-6)
 
-                flat_ir = _tokens_to_flat_page_text(res.tokens)
                 norm = normalize_tokens_to_page_text(res.tokens)
                 self.assertEqual([t.token_id for t in norm.tokens], list(range(len(norm.tokens))))
                 for tok in norm.tokens:
                     self.assertEqual(norm.text[tok.char_start : tok.char_end], tok.text)
 
-                page_ir = _tokens_to_flat_page_text(norm.tokens) if res.rotation_deg == 0 else flat_ir
-
-                for ent in annot["entities"]:
+                for idx, ent in enumerate(annot["entities"]):
                     ent_text = " ".join(ent["text"].split())
-                    matches = [m.span() for m in re.finditer(re.escape(ent_text), page_ir.text)]
+                    ent_pat = re.sub(r"\\\s+", r"\\s+", re.escape(ent_text))
+                    matches = [m.span() for m in re.finditer(ent_pat, norm.text)]
                     self.assertTrue(matches, msg=f"Missing entity {ent_text!r} in {doc_id}")
 
                     gt_rects = [
@@ -456,14 +415,31 @@ class TestOCR02NativeExtractorAndNormalizer(unittest.TestCase):
                         for b in ent["bounding_boxes"]
                     ]
                     matched_any_gt = False
-                    for m_start, m_end in matches:
-                        span_toks = page_ir.tokens_for_span(m_start, m_end)
+                    for occ_idx, (m_start, m_end) in enumerate(matches):
+                        span_toks = norm.tokens_for_span(m_start, m_end)
                         self.assertGreater(len(span_toks), 0)
                         exact_word_match = " ".join(t.text for t in span_toks) == ent_text
-                        merged = _merge_boxes_same_reading_line(
-                            [VisualRect(*t.visual_bbox) for t in span_toks],
-                            res.rotation_deg,
+                        ce = CanonicalEntity(
+                            entity_id=f"{doc_id}-e{idx}-{occ_idx}",
+                            raw_label=ent["label"],
+                            canonical_group="PERSON",
+                            text=ent_text,
+                            char_start=m_start,
+                            char_end=m_end,
+                            score=1.0,
+                            source="rule",
+                            model_version="gold-check",
                         )
+                        mapped = map_entities_to_regions(
+                            [ce],
+                            norm.tokens,
+                            page_number=1,
+                            visual_width=res.visual_width,
+                            visual_height=res.visual_height,
+                            reading_rotation_deg=res.rotation_deg,
+                        )
+                        self.assertEqual(mapped.unmapped_entity_ids, [])
+                        merged = [VisualRect(*vr) for vr in mapped.regions[0].visual_rects]
                         all_close = True
                         for m_rect in merged:
                             if exact_word_match:
@@ -478,10 +454,10 @@ class TestOCR02NativeExtractorAndNormalizer(unittest.TestCase):
                                 # Boundary token includes adjacent punctuation (e.g. ',' or '(').
                                 has_gt_partner = any(
                                     m_rect.intersects(gt)
-                                    and abs(m_rect.y0 - gt.y0) <= (1.5 if res.rotation_deg == 0 else 8.0)
-                                    and abs(m_rect.y1 - gt.y1) <= (1.5 if res.rotation_deg == 0 else 8.0)
-                                    and abs(m_rect.x0 - gt.x0) <= (8.0 if res.rotation_deg == 0 else 1.5)
-                                    and abs(m_rect.x1 - gt.x1) <= (8.0 if res.rotation_deg == 0 else 1.5)
+                                    and abs(m_rect.y0 - gt.y0) <= (1.5 if res.rotation_deg in (0, 180) else 8.0)
+                                    and abs(m_rect.y1 - gt.y1) <= (1.5 if res.rotation_deg in (0, 180) else 8.0)
+                                    and abs(m_rect.x0 - gt.x0) <= (8.0 if res.rotation_deg in (0, 180) else 1.5)
+                                    and abs(m_rect.x1 - gt.x1) <= (8.0 if res.rotation_deg in (0, 180) else 1.5)
                                     for gt in gt_rects
                                 )
                             if not has_gt_partner:
@@ -495,6 +471,37 @@ class TestOCR02NativeExtractorAndNormalizer(unittest.TestCase):
                         matched_any_gt,
                         msg=f"Entity {ent_text!r} bboxes mismatch in {doc_id}",
                     )
+
+    def test_tj_spacing_soft_hyphen_nan_validation_and_180_reading_order(self) -> None:
+        # 1. TJ kerning without explicit space glyphs must split separate words
+        doc = pymupdf.open()
+        page = doc.new_page(width=595.0, height=842.0)
+        page.insert_text((72.0, 100.0), "X", fontsize=12)
+        xref = page.get_contents()[0]
+        doc.update_stream(xref, b"BT /Helv 12 Tf 72 742 Td [(John) -500 (Doe) -1200 (john@example.com)] TJ ET")
+        res = extract_native_page(page)
+        doc.close()
+        self.assertEqual([t.text for t in res.tokens], ["John", "Doe", "john@example.com"])
+
+        # 2. Soft hyphen U+00AD normalizes to ASCII hyphen and NaN coordinates raise ValueError
+        norm_hyp = normalize_tokens_to_page_text(
+            [TokenIR(0, "529\u00ad44\u00ad1872", 0, 11, [10.0, 20.0, 80.0, 32.0], "native")]
+        )
+        self.assertEqual(norm_hyp.text, "529-44-1872")
+
+        with self.assertRaises(ValueError):
+            normalize_tokens_to_page_text(
+                [TokenIR(0, "Bad", 0, 3, [float("nan"), 10.0, 20.0, 22.0], "native")]
+            )
+
+        # 3. Explicit 180-deg native reading-frame unrotation preserves unrotated reading order
+        rot180_tokens = [
+            TokenIR(0, "FirstLine", 0, 9, [420.0, 700.0, 490.0, 712.0], "native"),
+            TokenIR(1, "SecondWord", 10, 20, [310.0, 700.0, 405.0, 712.0], "native"),
+            TokenIR(2, "LineTwo", 21, 28, [420.0, 670.0, 480.0, 682.0], "native"),
+        ]
+        norm_180 = normalize_tokens_to_page_text(rot180_tokens, reading_rotation_deg=180)
+        self.assertEqual(norm_180.text, "FirstLine SecondWord\nLineTwo")
 
 
 if __name__ == "__main__":

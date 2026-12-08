@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from app.contracts.document_ir import CanonicalEntity, RegionPayload, TokenIR
@@ -42,6 +43,19 @@ def _extract_entity_span(entity: Union[CanonicalEntity, DetectedSpanDTO]) -> Tup
     )
 
 
+def _page_has_vertical_native_lines(tokens: Sequence[Tuple[int, int, TokenIR, VisualRect]]) -> bool:
+    vert = 0
+    horiz = 0
+    for _, _, tok, rect in tokens:
+        if tok.source != "native" or len(tok.text.strip()) < 2:
+            continue
+        if rect.height > 1.15 * rect.width:
+            vert += 1
+        elif rect.width > 1.15 * rect.height:
+            horiz += 1
+    return vert > 0 and vert > horiz
+
+
 def map_entities_to_regions(
     entities: Sequence[Union[CanonicalEntity, DetectedSpanDTO]],
     tokens: Sequence[TokenIR],
@@ -51,30 +65,45 @@ def map_entities_to_regions(
     y_tolerance: float = 3.0,
     x_gap_tolerance: float = 12.0,
     padding: float = 0.0,
+    reading_rotation_deg: Optional[int] = None,
+    vertical_lines: Optional[bool] = None,
 ) -> RegionMappingResult:
     """Map PII entity character spans strictly onto overlapping visual TokenIR boxes.
 
     Never matches by raw text; repeated identical strings at distinct offsets resolve
     strictly to their respective token bounding boxes.
     """
-    if visual_width is not None and visual_width <= 0.0:
-        raise ValueError(f"visual_width must be positive when provided, got {visual_width}.")
-    if visual_height is not None and visual_height <= 0.0:
-        raise ValueError(f"visual_height must be positive when provided, got {visual_height}.")
+    if (visual_width is None) != (visual_height is None):
+        raise ValueError("visual_width and visual_height must both be provided or both be None.")
+    if visual_width is not None and (not math.isfinite(visual_width) or visual_width <= 0.0):
+        raise ValueError(f"visual_width must be positive and finite when provided, got {visual_width}.")
+    if visual_height is not None and (not math.isfinite(visual_height) or visual_height <= 0.0):
+        raise ValueError(f"visual_height must be positive and finite when provided, got {visual_height}.")
+    if not math.isfinite(padding) or padding < 0.0:
+        raise ValueError(f"padding must be finite and non-negative, got {padding}.")
 
-    token_rects: List[Tuple[int, int, VisualRect]] = []
+    explicit_vertical: Optional[bool] = vertical_lines
+    if explicit_vertical is None and reading_rotation_deg is not None:
+        rot = int(reading_rotation_deg) % 360
+        if rot not in (0, 90, 180, 270):
+            raise ValueError(f"Unsupported reading_rotation_deg: {reading_rotation_deg}")
+        explicit_vertical = rot in (90, 270)
+
+    token_rects: List[Tuple[int, int, TokenIR, VisualRect]] = []
     for tok in tokens:
         if tok.char_end <= tok.char_start:
             continue
         if len(tok.visual_bbox) != 4:
             raise ValueError(f"Token {tok.token_id} has malformed visual_bbox: {tok.visual_bbox}")
-        rect = VisualRect(
-            x0=float(tok.visual_bbox[0]),
-            y0=float(tok.visual_bbox[1]),
-            x1=float(tok.visual_bbox[2]),
-            y1=float(tok.visual_bbox[3]),
-        )
-        token_rects.append((int(tok.char_start), int(tok.char_end), rect))
+        coords = tuple(float(v) for v in tok.visual_bbox)
+        if not all(math.isfinite(c) for c in coords):
+            raise ValueError(f"Token {tok.token_id} has non-finite visual_bbox: {tok.visual_bbox}")
+        rect = VisualRect(x0=coords[0], y0=coords[1], x1=coords[2], y1=coords[3])
+        if rect.width <= 0.0 or rect.height <= 0.0:
+            continue
+        token_rects.append((int(tok.char_start), int(tok.char_end), tok, rect))
+
+    inferred_vertical = False if explicit_vertical is not None else _page_has_vertical_native_lines(token_rects)
 
     regions: List[RegionPayload] = []
     unmapped_entity_ids: List[str] = []
@@ -88,20 +117,27 @@ def map_entities_to_regions(
             warnings.append(f"UNMAPPED_ENTITY_SPAN:{entity_id}")
             continue
 
-        matched = [
-            rect
-            for tok_start, tok_end, rect in token_rects
+        matched_pairs = [
+            (tok, rect)
+            for tok_start, tok_end, tok, rect in token_rects
             if tok_end > start and tok_start < end
         ]
-        if not matched:
+        if not matched_pairs:
             unmapped_entity_ids.append(entity_id)
             warnings.append(f"UNMAPPED_ENTITY_SPAN:{entity_id}")
             continue
 
+        has_native_match = any(tok.source == "native" for tok, _ in matched_pairs)
+        use_vertical = (
+            explicit_vertical
+            if (explicit_vertical is not None and (has_native_match or vertical_lines is not None))
+            else (inferred_vertical and has_native_match)
+        )
         merged = merge_line_rects(
-            matched,
+            [rect for _, rect in matched_pairs],
             y_tolerance=y_tolerance,
             x_gap_tolerance=x_gap_tolerance,
+            vertical_lines=bool(use_vertical),
         )
 
         final_rects: List[VisualRect]
@@ -123,6 +159,12 @@ def map_entities_to_regions(
             ]
         else:
             final_rects = merged
+
+        final_rects = [r for r in final_rects if r.width > 0.0 and r.height > 0.0]
+        if not final_rects:
+            unmapped_entity_ids.append(entity_id)
+            warnings.append(f"UNMAPPED_ENTITY_SPAN:{entity_id}")
+            continue
 
         regions.append(
             RegionPayload(

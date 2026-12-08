@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+import logging
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, DefaultDict, Dict, List, Optional, Sequence, Tuple
 import unicodedata
 
 import pymupdf
@@ -14,6 +15,19 @@ from app.contracts.document_ir import PageQuality, TokenIR
 from app.contracts.geometry import clamp_and_pad_rect, unrot_to_visual_rect
 
 _BBox = Tuple[float, float, float, float]
+_LOGGER = logging.getLogger(__name__)
+_GRID_CELL_PT = 16.0
+
+
+def _norm_native_text(raw: str) -> str:
+    return unicodedata.normalize("NFKC", raw).replace("\u00ad", "-")
+
+
+@dataclass(frozen=True)
+class _TraceGlyph:
+    bbox: _BBox
+    origin: Optional[Tuple[float, float]]
+    norm_char: str
 
 
 @dataclass
@@ -31,16 +45,65 @@ class NativeExtractionResult:
     warnings: List[str] = field(default_factory=list)
 
 
-@dataclass(frozen=True)
-class _InvisibleTraceData:
-    glyph_bboxes: List[_BBox]
-    span_bboxes: List[_BBox]
-    origins: List[Tuple[float, float]]
-    visible_origin_counts: Counter[Tuple[float, float, str]]
+class _SpatialTraceIndex:
+    """O(1)-amortized spatial hash grid over trace glyph and span bounding boxes."""
 
-    @property
-    def has_invisible(self) -> bool:
-        return bool(self.glyph_bboxes or self.span_bboxes or self.origins)
+    def __init__(self, cell_size: float = _GRID_CELL_PT) -> None:
+        self.cell_size = cell_size
+        self.inv_glyph_cells: DefaultDict[Tuple[int, int], List[_TraceGlyph]] = defaultdict(list)
+        self.inv_span_cells: DefaultDict[Tuple[int, int], List[_BBox]] = defaultdict(list)
+        self.inv_origin_cells: DefaultDict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
+        self.vis_glyph_cells: DefaultDict[Tuple[int, int], List[_TraceGlyph]] = defaultdict(list)
+        self.tied_visible_counts: Counter[Tuple[float, float, float, float, float, float, str]] = Counter()
+        self.span_vis_entries: DefaultDict[Tuple[str, float, float], List[Tuple[float, float]]] = defaultdict(list)
+        self.span_inv_entries: DefaultDict[Tuple[str, float, float], List[Tuple[float, float]]] = defaultdict(list)
+        self.has_invisible = False
+
+    def _cells_for_bbox(self, bbox: _BBox, pad: float = 1.0) -> List[Tuple[int, int]]:
+        cs = self.cell_size
+        gx0 = int(math.floor((bbox[0] - pad) / cs))
+        gy0 = int(math.floor((bbox[1] - pad) / cs))
+        gx1 = int(math.floor((bbox[2] + pad) / cs))
+        gy1 = int(math.floor((bbox[3] + pad) / cs))
+        return [(gx, gy) for gx in range(gx0, gx1 + 1) for gy in range(gy0, gy1 + 1)]
+
+    def add_invisible_glyph(self, glyph: _TraceGlyph) -> None:
+        self.has_invisible = True
+        for cell in self._cells_for_bbox(glyph.bbox):
+            self.inv_glyph_cells[cell].append(glyph)
+        if glyph.origin is not None:
+            ox, oy = glyph.origin
+            self.add_invisible_origin(ox, oy)
+
+    def add_invisible_origin(self, ox: float, oy: float) -> None:
+        self.has_invisible = True
+        cs = self.cell_size
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                self.inv_origin_cells[(int(math.floor(ox / cs)) + dx, int(math.floor(oy / cs)) + dy)].append(
+                    (ox, oy)
+                )
+
+    def add_invisible_span(self, bbox: _BBox) -> None:
+        self.has_invisible = True
+        for cell in self._cells_for_bbox(bbox):
+            self.inv_span_cells[cell].append(bbox)
+
+    def add_visible_glyph(self, glyph: _TraceGlyph) -> None:
+        for cell in self._cells_for_bbox(glyph.bbox):
+            self.vis_glyph_cells[cell].append(glyph)
+        if glyph.origin is not None:
+            self.tied_visible_counts[
+                (
+                    round(glyph.bbox[0], 1),
+                    round(glyph.bbox[1], 1),
+                    round(glyph.bbox[2], 1),
+                    round(glyph.bbox[3], 1),
+                    round(glyph.origin[0], 1),
+                    round(glyph.origin[1], 1),
+                    glyph.norm_char,
+                )
+            ] += 1
 
 
 def _norm_bbox(raw_bbox: Any) -> Optional[_BBox]:
@@ -63,15 +126,15 @@ def _is_invisible_trace(trace: Dict[str, Any]) -> bool:
     return trace.get("type") == 3 or opacity <= 0.0
 
 
-def _collect_invisible_trace_data(page: pymupdf.Page) -> _InvisibleTraceData:
-    glyph_bboxes: List[_BBox] = []
-    span_bboxes: List[_BBox] = []
-    origins: List[Tuple[float, float]] = []
-    visible_origin_counts: Counter[Tuple[float, float, str]] = Counter()
+def _collect_invisible_trace_data(page: pymupdf.Page) -> _SpatialTraceIndex:
+    index = _SpatialTraceIndex()
 
     for trace in page.get_texttrace():
         chars = trace.get("chars") or ()
-        if _is_invisible_trace(trace):
+        is_inv = _is_invisible_trace(trace)
+        trace_chars: List[str] = []
+        first_origin: Optional[Tuple[float, float]] = None
+        if is_inv:
             added_glyph = False
             for ch in chars:
                 if not ch or not isinstance(ch[0], int):
@@ -79,20 +142,31 @@ def _collect_invisible_trace_data(page: pymupdf.Page) -> _InvisibleTraceData:
                 codepoint = ch[0]
                 if not (0 <= codepoint <= 0x10FFFF):
                     continue
-                ch_norm = unicodedata.normalize("NFKC", chr(codepoint))
+                ch_norm = _norm_native_text(chr(codepoint))
                 if not ch_norm or ch_norm.isspace():
                     continue
+                trace_chars.append(ch_norm)
+                origin: Optional[Tuple[float, float]] = None
                 if len(ch) >= 3 and ch[2] and len(ch[2]) == 2:
-                    origins.append((float(ch[2][0]), float(ch[2][1])))
-                if len(ch) >= 4:
-                    cb = _norm_bbox(ch[3])
-                    if cb is not None:
-                        glyph_bboxes.append(cb)
-                        added_glyph = True
+                    origin = (float(ch[2][0]), float(ch[2][1]))
+                    if first_origin is None:
+                        first_origin = origin
+                cb = _norm_bbox(ch[3]) if len(ch) >= 4 else None
+                if cb is not None:
+                    index.add_invisible_glyph(_TraceGlyph(bbox=cb, origin=origin, norm_char=ch_norm))
+                    added_glyph = True
+                elif origin is not None:
+                    index.add_invisible_origin(origin[0], origin[1])
             if not added_glyph:
                 sb = _norm_bbox(trace.get("bbox"))
                 if sb is not None:
-                    span_bboxes.append(sb)
+                    index.add_invisible_span(sb)
+            if trace_chars and first_origin is not None:
+                tb = _norm_bbox(trace.get("bbox"))
+                tb_dims = (tb[2] - tb[0], tb[3] - tb[1]) if tb is not None else (0.0, 0.0)
+                index.span_inv_entries[
+                    ("".join(trace_chars), round(first_origin[0], 1), round(first_origin[1], 1))
+                ].append(tb_dims)
         else:
             for ch in chars:
                 if not ch or not isinstance(ch[0], int):
@@ -100,19 +174,45 @@ def _collect_invisible_trace_data(page: pymupdf.Page) -> _InvisibleTraceData:
                 codepoint = ch[0]
                 if not (0 <= codepoint <= 0x10FFFF):
                     continue
-                ch_norm = unicodedata.normalize("NFKC", chr(codepoint))
+                ch_norm = _norm_native_text(chr(codepoint))
                 if not ch_norm or ch_norm.isspace():
                     continue
-                if len(ch) >= 3 and ch[2] and len(ch[2]) == 2:
-                    key = (round(float(ch[2][0]), 1), round(float(ch[2][1]), 1), ch_norm)
-                    visible_origin_counts[key] += 1
+                trace_chars.append(ch_norm)
+                origin = (
+                    (float(ch[2][0]), float(ch[2][1]))
+                    if len(ch) >= 3 and ch[2] and len(ch[2]) == 2
+                    else None
+                )
+                if origin is not None and first_origin is None:
+                    first_origin = origin
+                cb = _norm_bbox(ch[3]) if len(ch) >= 4 else None
+                if cb is None and origin is not None:
+                    ox, oy = origin
+                    cb = (ox - 1.0, oy - 1.0, ox + 1.0, oy + 1.0)
+                if cb is not None:
+                    index.add_visible_glyph(_TraceGlyph(bbox=cb, origin=origin, norm_char=ch_norm))
+            if trace_chars and first_origin is not None:
+                tb = _norm_bbox(trace.get("bbox"))
+                tb_dims = (tb[2] - tb[0], tb[3] - tb[1]) if tb is not None else (0.0, 0.0)
+                index.span_vis_entries[
+                    ("".join(trace_chars), round(first_origin[0], 1), round(first_origin[1], 1))
+                ].append(tb_dims)
 
-    return _InvisibleTraceData(
-        glyph_bboxes=glyph_bboxes,
-        span_bboxes=span_bboxes,
-        origins=origins,
-        visible_origin_counts=visible_origin_counts,
-    )
+    return index
+
+
+def _bbox_iou(a: _BBox, b: _BBox) -> float:
+    ix0 = max(a[0], b[0])
+    iy0 = max(a[1], b[1])
+    ix1 = min(a[2], b[2])
+    iy1 = min(a[3], b[3])
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    area_a = max((a[2] - a[0]) * (a[3] - a[1]), 0.0)
+    area_b = max((b[2] - b[0]) * (b[3] - b[1]), 0.0)
+    union = area_a + area_b - inter
+    return inter / union if union > 0.0 else 0.0
 
 
 def _char_overlaps_bbox(char_bbox: _BBox, target: _BBox, tol: float = 0.5) -> bool:
@@ -134,11 +234,48 @@ def _char_overlaps_bbox(char_bbox: _BBox, target: _BBox, tol: float = 0.5) -> bo
     return (inter_area / char_area) >= 0.35
 
 
+def _best_glyph_score(
+    char_bbox: _BBox,
+    ox: Optional[float],
+    oy: Optional[float],
+    norm_char: str,
+    candidates: List[_TraceGlyph],
+) -> Optional[Tuple[float, _TraceGlyph]]:
+    best_iou = -1.0
+    best_glyph: Optional[_TraceGlyph] = None
+    for g in candidates:
+        if g.norm_char != norm_char and not _char_overlaps_bbox(char_bbox, g.bbox):
+            continue
+        iou = _bbox_iou(char_bbox, g.bbox)
+        origin_match = (
+            ox is not None
+            and oy is not None
+            and g.origin is not None
+            and abs(ox - g.origin[0]) <= 0.5
+            and abs(oy - g.origin[1]) <= 0.5
+        )
+        overlap = _char_overlaps_bbox(char_bbox, g.bbox)
+        if not overlap and not origin_match:
+            continue
+        if overlap and origin_match and g.norm_char == norm_char:
+            score = iou + 1.0
+        elif g.norm_char == norm_char:
+            score = iou + (0.25 if origin_match else 0.0)
+        else:
+            score = iou
+        if score > best_iou:
+            best_iou = score
+            best_glyph = g
+    if best_glyph is None:
+        return None
+    return (best_iou, best_glyph)
+
+
 def _is_invisible_raw_char(
     char_dict: Dict[str, Any],
     char_bbox: _BBox,
     norm_char: str,
-    trace_data: _InvisibleTraceData,
+    trace_data: _SpatialTraceIndex,
 ) -> bool:
     char_flags = char_dict.get("char_flags")
     if char_flags is not None and (int(char_flags) & 24) == 0:
@@ -147,30 +284,71 @@ def _is_invisible_raw_char(
     if not trace_data.has_invisible:
         return False
 
-    overlaps_invisible = any(_char_overlaps_bbox(char_bbox, gb) for gb in trace_data.glyph_bboxes)
-    if not overlaps_invisible:
-        overlaps_invisible = any(_char_overlaps_bbox(char_bbox, sb) for sb in trace_data.span_bboxes)
-
     raw_origin = char_dict.get("origin")
     ox: Optional[float] = None
     oy: Optional[float] = None
     if raw_origin and len(raw_origin) == 2:
         ox, oy = float(raw_origin[0]), float(raw_origin[1])
-        if not overlaps_invisible:
-            overlaps_invisible = any(
-                abs(ox - tox) <= 0.5 and abs(oy - toy) <= 0.5
-                for tox, toy in trace_data.origins
-            )
 
-    if not overlaps_invisible:
+    query_cells = trace_data._cells_for_bbox(char_bbox)
+    inv_glyphs: List[_TraceGlyph] = []
+    inv_spans: List[_BBox] = []
+    vis_glyphs: List[_TraceGlyph] = []
+    for cell in query_cells:
+        inv_glyphs.extend(trace_data.inv_glyph_cells.get(cell, ()))
+        inv_spans.extend(trace_data.inv_span_cells.get(cell, ()))
+        vis_glyphs.extend(trace_data.vis_glyph_cells.get(cell, ()))
+
+    inv_match = _best_glyph_score(char_bbox, ox, oy, norm_char, inv_glyphs)
+    inv_origin_hit = False
+    if inv_match is None and ox is not None and oy is not None:
+        cs = trace_data.cell_size
+        oc = (int(math.floor(ox / cs)), int(math.floor(oy / cs)))
+        inv_origin_hit = any(
+            abs(ox - tox) <= 0.5 and abs(oy - toy) <= 0.5
+            for tox, toy in trace_data.inv_origin_cells.get(oc, ())
+        )
+    inv_span_hit = inv_match is None and not inv_origin_hit and any(
+        _char_overlaps_bbox(char_bbox, sb) for sb in inv_spans
+    )
+
+    if inv_match is None and not inv_origin_hit and not inv_span_hit:
         return False
 
-    # Preserve visible glyphs when an invisible OCR layer shares the exact same origin.
-    if ox is not None and oy is not None:
-        key = (round(ox, 1), round(oy, 1), norm_char)
-        if trace_data.visible_origin_counts.get(key, 0) > 0:
-            trace_data.visible_origin_counts[key] -= 1
+    vis_match = _best_glyph_score(char_bbox, ox, oy, norm_char, vis_glyphs)
+    if vis_match is None:
+        return True
+
+    vis_score, vis_g = vis_match
+    if inv_match is not None:
+        inv_score, inv_g = inv_match
+        vis_iou = _bbox_iou(char_bbox, vis_g.bbox)
+        inv_iou = _bbox_iou(char_bbox, inv_g.bbox)
+        if vis_iou > inv_iou + 0.05:
             return False
+        if inv_iou > vis_iou + 0.05:
+            return True
+        if vis_score > inv_score + 0.05:
+            return False
+        if inv_score > vis_score + 0.05:
+            return True
+
+    # Identical bbox & origin tie: use visible glyph's own bbox/origin key.
+    if vis_g.origin is not None:
+        tied_key = (
+            round(vis_g.bbox[0], 1),
+            round(vis_g.bbox[1], 1),
+            round(vis_g.bbox[2], 1),
+            round(vis_g.bbox[3], 1),
+            round(vis_g.origin[0], 1),
+            round(vis_g.origin[1], 1),
+            norm_char,
+        )
+        if trace_data.tied_visible_counts.get(tied_key, 0) > 0:
+            trace_data.tied_visible_counts[tied_key] -= 1
+            return False
+    elif inv_span_hit and _bbox_iou(char_bbox, vis_g.bbox) >= 0.7:
+        return False
 
     return True
 
@@ -210,7 +388,7 @@ def _flush_word(
         word_chars.clear()
         return
 
-    text = unicodedata.normalize("NFKC", "".join(word_chars)).strip()
+    text = _norm_native_text("".join(word_chars)).strip()
     word_chars.clear()
     if not text:
         return
@@ -283,9 +461,59 @@ def extract_native_page(page: pymupdf.Page) -> NativeExtractionResult:
 
                 for span_idx, span in enumerate(line.get("spans", ())):
                     span_size = float(span.get("size", 12.0) or 12.0)
-                    for ch_dict in span.get("chars", ()):
+                    span_chars_list = span.get("chars", ())
+                    span_forced_visible = False
+                    if trace_data.has_invisible and span_chars_list:
+                        s_norm_chars: List[str] = []
+                        s_first_origin: Optional[Tuple[float, float]] = None
+                        for ch_dict in span_chars_list:
+                            nc = _norm_native_text(str(ch_dict.get("c", "")))
+                            if not nc or nc.isspace():
+                                continue
+                            s_norm_chars.append(nc)
+                            if s_first_origin is None:
+                                ro = ch_dict.get("origin")
+                                if ro and len(ro) == 2:
+                                    s_first_origin = (float(ro[0]), float(ro[1]))
+                        if s_norm_chars and s_first_origin is not None:
+                            s_key = (
+                                "".join(s_norm_chars),
+                                round(s_first_origin[0], 1),
+                                round(s_first_origin[1], 1),
+                            )
+                            raw_sb = _norm_bbox(span.get("bbox"))
+                            raw_w = (raw_sb[2] - raw_sb[0]) if raw_sb is not None else 0.0
+                            raw_h = (raw_sb[3] - raw_sb[1]) if raw_sb is not None else 0.0
+
+                            def _dims_match(dims: Tuple[float, float]) -> bool:
+                                return abs(dims[0] - raw_w) <= 2.5 and abs(dims[1] - raw_h) <= 6.0
+
+                            vis_entries = trace_data.span_vis_entries.get(s_key, [])
+                            inv_entries = trace_data.span_inv_entries.get(s_key, [])
+                            vis_match_idx = next((i for i, d in enumerate(vis_entries) if _dims_match(d)), None)
+                            has_inv_match = any(_dims_match(d) for d in inv_entries)
+                            if has_inv_match and vis_match_idx is None:
+                                filtered_invisible_chars += len(s_norm_chars)
+                                _flush_word(
+                                    word_chars,
+                                    word_bbox,
+                                    unrot_w,
+                                    unrot_h,
+                                    visual_w,
+                                    visual_h,
+                                    rotation_deg,
+                                    line_tokens,
+                                )
+                                word_bbox = None
+                                prev_char_bbox = None
+                                continue
+                            if vis_match_idx is not None:
+                                vis_entries.pop(vis_match_idx)
+                                span_forced_visible = True
+
+                    for ch_dict in span_chars_list:
                         raw_c = str(ch_dict.get("c", ""))
-                        norm_c = unicodedata.normalize("NFKC", raw_c)
+                        norm_c = _norm_native_text(raw_c)
                         if not norm_c or norm_c.isspace():
                             _flush_word(
                                 word_chars,
@@ -305,7 +533,7 @@ def extract_native_page(page: pymupdf.Page) -> NativeExtractionResult:
                         if cbbox is None:
                             continue
 
-                        if _is_invisible_raw_char(ch_dict, cbbox, norm_c, trace_data):
+                        if not span_forced_visible and _is_invisible_raw_char(ch_dict, cbbox, norm_c, trace_data):
                             filtered_invisible_chars += 1
                             _flush_word(
                                 word_chars,
@@ -326,9 +554,9 @@ def extract_native_page(page: pymupdf.Page) -> NativeExtractionResult:
                             curr_min, _ = _proj_interval(cbbox, dx, dy)
                             gap = curr_min - prev_max
                             gap_limit = (
-                                0.5 * max(prev_span_size, span_size, 1.0)
+                                0.22 * max(prev_span_size, span_size, 1.0)
                                 if span_idx != prev_span_idx
-                                else 1.5 * max(span_size, 1.0)
+                                else 0.28 * max(span_size, 1.0)
                             )
                             if gap > gap_limit:
                                 _flush_word(
@@ -432,7 +660,8 @@ def extract_native_page(page: pymupdf.Page) -> NativeExtractionResult:
             filtered_invisible_chars=filtered_invisible_chars,
             warnings=[],
         )
-    except Exception:
+    except Exception as exc:
+        _LOGGER.warning("Native extraction failed with %s", type(exc).__name__)
         return NativeExtractionResult(
             tokens=[],
             quality=PageQuality.FAILED,

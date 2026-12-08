@@ -129,7 +129,9 @@ def classify_page(
         if char_count == 0:
             continue
         # Treat render mode 3 or zero opacity as an untrusted scanner OCR layer.
-        if trace.get("type") == 3 or float(trace.get("opacity", 1.0)) <= 0.0:
+        raw_opacity = trace.get("opacity", 1.0)
+        opacity = 1.0 if raw_opacity is None else float(raw_opacity)
+        if trace.get("type") == 3 or opacity <= 0.0:
             invisible_chars += char_count
         else:
             visible_chars += char_count
