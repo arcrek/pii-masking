@@ -26,6 +26,7 @@ VerificationStatus = Literal["PASS", "FAIL", "INCONCLUSIVE"]
 
 MAX_REGIONS_PER_REVIEW = 5000
 MAX_RECTS_PER_REGION = 256
+MAX_TOTAL_RECTS_PER_REVIEW = 10000
 MAX_REVIEWED_PAGES = 500
 _POSITIVE_PAGE_KEY_RE = re.compile(r"^[1-9]\d{0,3}$")
 
@@ -46,6 +47,24 @@ class ApiErrorResponse(_CoreApiModel):
     details: Optional[Dict[str, Any]] = None
 
 
+class LoginRequest(_CoreApiModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=1024)
+
+
+class UserInfoResponse(_CoreApiModel):
+    user_id: str = Field(..., min_length=1, max_length=36)
+    username: str = Field(..., min_length=1, max_length=64)
+    role: str = Field(..., min_length=1, max_length=32)
+    is_active: StrictBool
+
+
+class AuthSessionResponse(_CoreApiModel):
+    user: UserInfoResponse
+    expires_in: StrictInt = Field(..., ge=1)
+    csrf_token: str = Field(..., min_length=16, max_length=256)
+
+
 class DocumentUploadResponse(_CoreApiModel):
     document_id: str = Field(..., min_length=1, max_length=64)
     filename: str = Field(..., min_length=1, max_length=255)
@@ -53,6 +72,75 @@ class DocumentUploadResponse(_CoreApiModel):
     status: DocumentStatus
     created_at: str
     job_id: str = Field(..., min_length=1, max_length=64)
+
+
+class DocumentListItemResponse(_CoreApiModel):
+    document_id: str = Field(..., min_length=1, max_length=64)
+    filename: str = Field(..., min_length=1, max_length=255)
+    title: str = Field(..., min_length=1, max_length=255)
+    uploader: str = Field(..., min_length=1, max_length=64)
+    uploaded_at: str
+    page_type: str = "MIXED"
+    processed_pages: StrictInt = Field(default=0, ge=0)
+    total_pages: StrictInt = Field(default=0, ge=0)
+    file_size_bytes: StrictInt = Field(..., ge=0)
+    status: DocumentStatus
+    job_id: Optional[str] = None
+    error_page: Optional[StrictInt] = Field(default=None, ge=1)
+    error_reason: Optional[str] = None
+
+
+class DocumentListResponse(_CoreApiModel):
+    documents: List[DocumentListItemResponse]
+
+
+class ReviewPageDTO(_CoreApiModel):
+    page_number: StrictInt = Field(..., ge=1)
+    preview_url: str
+    visual_width: StrictFloat = Field(..., gt=0)
+    visual_height: StrictFloat = Field(..., gt=0)
+    rotation_deg: StrictInt = 0
+    classification: str = "NATIVE"
+    quality: str = "OK"
+    has_untrusted_ocr_layer: StrictBool = False
+    warnings: List[str] = Field(default_factory=list)
+
+
+class ReviewRegionDTO(_CoreApiModel):
+    region_id: str = Field(..., min_length=1, max_length=64)
+    page_number: StrictInt = Field(..., ge=1)
+    canonical_group: CanonicalGroupName
+    visual_rects: List[List[StrictFloat]]
+    status: RegionUpdateStatus
+    provenance: str = "auto"
+    score: Optional[StrictFloat] = None
+    source: str = "model"
+    model_version: Optional[str] = None
+    resolution_reason: Optional[str] = None
+
+
+class LockedRevisionDTO(_CoreApiModel):
+    revision_id: str = Field(..., min_length=1, max_length=64)
+    revision_no: StrictInt = Field(..., ge=1)
+    document_id: str = Field(..., min_length=1, max_length=64)
+    filename: str = Field(..., min_length=1, max_length=255)
+    status: RevisionStatus = "LOCKED"
+    verification_status: VerificationStatus = "INCONCLUSIVE"
+    locked_at: Optional[str] = None
+    regions: List[ReviewRegionDTO] = Field(default_factory=list)
+
+
+class ReviewDocumentResponse(_CoreApiModel):
+    document_id: str = Field(..., min_length=1, max_length=64)
+    filename: str = Field(..., min_length=1, max_length=255)
+    title: str = Field(..., min_length=1, max_length=255)
+    status: DocumentStatus
+    pages: List[ReviewPageDTO] = Field(default_factory=list)
+    regions: List[ReviewRegionDTO] = Field(default_factory=list)
+    reviewed_pages: Dict[str, StrictBool] = Field(default_factory=dict)
+    revision_no: StrictInt = Field(..., ge=1)
+    revision_status: RevisionStatus = "DRAFT"
+    locked_revision: Optional[LockedRevisionDTO] = None
 
 
 class RegionUpdatePayload(_CoreApiModel):
@@ -119,6 +207,17 @@ class ReviewRevisionCreateRequest(_CoreApiModel):
                 )
         return value
 
+    @model_validator(mode="after")
+    def _validate_total_rects_budget(self) -> ReviewRevisionCreateRequest:
+        total_rects = sum(
+            len(region.visual_rects) for region in self.regions if region.visual_rects is not None
+        )
+        if total_rects > MAX_TOTAL_RECTS_PER_REVIEW:
+            raise ValueError(
+                f"Total visual_rects across all regions cannot exceed {MAX_TOTAL_RECTS_PER_REVIEW}."
+            )
+        return self
+
 
 class ReviewLockRequest(_CoreApiModel):
     expected_revision_no: StrictInt = Field(..., ge=1)
@@ -170,9 +269,19 @@ __all__ = [
     "VerificationStatus",
     "MAX_REGIONS_PER_REVIEW",
     "MAX_RECTS_PER_REGION",
+    "MAX_TOTAL_RECTS_PER_REVIEW",
     "MAX_REVIEWED_PAGES",
     "ApiErrorResponse",
+    "LoginRequest",
+    "UserInfoResponse",
+    "AuthSessionResponse",
     "DocumentUploadResponse",
+    "DocumentListItemResponse",
+    "DocumentListResponse",
+    "ReviewPageDTO",
+    "ReviewRegionDTO",
+    "LockedRevisionDTO",
+    "ReviewDocumentResponse",
     "RegionUpdatePayload",
     "ReviewRevisionCreateRequest",
     "ReviewLockRequest",

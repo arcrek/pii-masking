@@ -6,7 +6,7 @@ No plaintext credentials are hardcoded or committed to version control.
 Plaintext passwords are never echoed to stdout (preventing CI/Docker log leaks).
 
 Usage:
-  python3 scripts/seed_demo_users.py [--json] [--show-generated]
+  python3 scripts/seed_demo_users.py [--json] [--show-generated] [--apply-db]
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import os
 import secrets
 import sys
 from pathlib import Path
+from typing import Any
 
 # Add repo root to sys.path
 repo_root = Path(__file__).resolve().parent.parent
@@ -79,8 +80,55 @@ def generate_seed_data() -> tuple[list[dict], dict[str, str], dict[str, bool]]:
     return seeded_records, plain_passwords, is_generated
 
 
+def seed_users_to_db(seed_records: list[dict[str, Any]], database_url: str) -> int:
+    """Upsert seeded demo users into PostgreSQL/SQLite using UserORM."""
+    from sqlalchemy import select
+
+    from app.db.models import UserORM
+    from app.db.session import create_db_engine, create_session_factory
+
+    engine = create_db_engine(database_url)
+    session_factory = create_session_factory(engine)
+    upserted = 0
+    try:
+        with session_factory() as db:
+            for rec in seed_records:
+                existing = db.execute(
+                    select(UserORM).where(UserORM.username == rec["username"])
+                ).scalar_one_or_none()
+                if existing is None:
+                    db.add(
+                        UserORM(
+                            id=rec["id"],
+                            username=rec["username"],
+                            password_hash=rec["password_hash"],
+                            role=rec["role"],
+                            is_active=rec["is_active"],
+                        )
+                    )
+                else:
+                    existing.password_hash = rec["password_hash"]
+                    existing.role = rec["role"]
+                    existing.is_active = rec["is_active"]
+                upserted += 1
+            db.commit()
+    finally:
+        engine.dispose()
+    return upserted
+
+
 def main() -> None:
     seed_records, plain_passwords, is_generated = generate_seed_data()
+
+    if "--apply-db" in sys.argv:
+        from config.system_config import get_config
+
+        cfg = get_config()
+        if not cfg.database_url.strip():
+            sys.stderr.write("ERROR: DATABASE_URL must be configured when using --apply-db.\n")
+            sys.exit(1)
+        count = seed_users_to_db(seed_records, cfg.database_url)
+        print(f"Upserted {count} demo user(s) into database.")
 
     if "--json" in sys.argv:
         # Structured JSON containing only safe hash records
