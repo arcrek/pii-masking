@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Request
 
+from app.security.auth_db import is_trusted_proxy
 from app.security.errors import ApiException
 from config.system_config import SystemConfig
 
@@ -24,19 +25,55 @@ def generate_csrf_token() -> str:
 
 
 def _normalize_origin(raw: str) -> str:
-    parsed = urlsplit(raw.strip())
-    if not parsed.scheme or not parsed.netloc:
+    stripped = raw.strip()
+    if not stripped:
         return ""
-    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    try:
+        parsed = urlsplit(stripped)
+        port = parsed.port
+    except ValueError:
+        return ""
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower()
+    if (
+        scheme not in ("http", "https")
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        return ""
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    host_display = f"[{hostname}]" if ":" in hostname else hostname
+    if port is not None:
+        return f"{scheme}://{host_display}:{port}"
+    return f"{scheme}://{host_display}"
 
 
-def _is_same_origin(request: Request, origin: str) -> bool:
-    req_scheme = request.url.scheme.lower()
+def _resolve_request_scheme(request: Request, config: SystemConfig) -> str:
+    scheme = request.url.scheme.lower()
+    peer_host = request.client.host if request.client and request.client.host else ""
+    if config.trusted_proxy_cidrs and peer_host and is_trusted_proxy(peer_host, config.trusted_proxy_cidrs):
+        xfp_values = request.headers.getlist("x-forwarded-proto")
+        raw_xfp = ",".join(xfp_values)
+        if raw_xfp:
+            # Prefer the rightmost proxy-appended proto so client-injected leading values cannot spoof scheme
+            parts = [part.strip().lower() for part in raw_xfp.split(",") if part.strip()]
+            if parts and parts[-1] in ("http", "https"):
+                return parts[-1]
+    return scheme
+
+
+def _is_same_origin(request: Request, origin: str, config: SystemConfig) -> bool:
+    req_scheme = _resolve_request_scheme(request, config)
     host_header = request.headers.get("host", "").strip().lower()
     if not host_header:
         host_header = request.url.netloc.lower()
-    expected = f"{req_scheme}://{host_header}"
-    return origin == expected
+    expected = _normalize_origin(f"{req_scheme}://{host_header}")
+    return bool(expected) and origin == expected
 
 
 def verify_request_origin(request: Request, config: SystemConfig) -> None:
@@ -47,8 +84,12 @@ def verify_request_origin(request: Request, config: SystemConfig) -> None:
     origin_header = request.headers.get("origin")
     if origin_header is not None:
         normalized = _normalize_origin(origin_header)
-        allowed = {_normalize_origin(item) for item in config.allowed_origins}
-        if not normalized or (not _is_same_origin(request, normalized) and normalized not in allowed):
+        allowed = {
+            norm for item in config.allowed_origins if (norm := _normalize_origin(item))
+        }
+        if not normalized or (
+            not _is_same_origin(request, normalized, config) and normalized not in allowed
+        ):
             raise ApiException(
                 status_code=403,
                 error_code="CSRF_ORIGIN_REJECTED",

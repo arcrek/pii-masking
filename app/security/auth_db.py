@@ -45,7 +45,8 @@ def _ensure_utc(dt: Optional[datetime.datetime]) -> Optional[datetime.datetime]:
     return dt.astimezone(datetime.timezone.utc)
 
 
-def _is_trusted_proxy(ip_str: str, trusted_cidrs: Iterable[str]) -> bool:
+def is_trusted_proxy(ip_str: str, trusted_cidrs: Iterable[str]) -> bool:
+    """Return True when ip_str falls inside any configured trusted proxy CIDR."""
     try:
         ip_obj = ipaddress.ip_address(ip_str)
     except ValueError:
@@ -58,6 +59,9 @@ def _is_trusted_proxy(ip_str: str, trusted_cidrs: Iterable[str]) -> bool:
         if ip_obj in network:
             return True
     return False
+
+
+_is_trusted_proxy = is_trusted_proxy
 
 
 def extract_client_ip(request: Request, trusted_proxy_cidrs: Iterable[str] = ()) -> str:

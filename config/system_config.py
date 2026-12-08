@@ -132,7 +132,8 @@ class SystemConfig:
         )
         raw_app_env = source.get("APP_ENV", "development")
         default_cookie_secure = "false" if raw_app_env.strip().lower() in _LOCAL_DEV_ENVS else "true"
-        raw_cookie_secure = source.get("COOKIE_SECURE", default_cookie_secure).strip().lower() in (
+        raw_cookie_secure_str = (source.get("COOKIE_SECURE") or "").strip()
+        raw_cookie_secure = (raw_cookie_secure_str or default_cookie_secure).lower() in (
             "true",
             "1",
             "yes",
@@ -143,7 +144,7 @@ class SystemConfig:
             if item.strip()
         ]
         raw_allowed_origins_str = source.get("ALLOWED_ORIGINS")
-        if raw_allowed_origins_str is not None:
+        if raw_allowed_origins_str is not None and raw_allowed_origins_str.strip():
             raw_allowed_origins = [
                 item.strip().rstrip("/")
                 for item in raw_allowed_origins_str.split(",")

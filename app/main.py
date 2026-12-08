@@ -10,17 +10,20 @@ Strictly native-PDF-parser-free (zero PyMuPDF/fitz imports in `api` container):
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
+import jwt
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy.engine import Engine
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.routes.auth import router as auth_router
@@ -30,7 +33,7 @@ from app.api.routes.review import router as review_router
 from app.contracts.api import ApiErrorResponse
 from app.db.session import create_db_engine, create_session_factory
 from app.security.auth_db import DbLoginRateLimiter, DbSessionService
-from app.security.csrf import SESSION_COOKIE_NAME
+from app.security.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME, SESSION_COOKIE_NAME
 from app.security.errors import ApiException
 from app.storage.local_store import LocalDocumentStore
 from config.logger import configure_global_logging, get_logger, scrub_log_text
@@ -41,25 +44,25 @@ _MULTIPART_FRAMING_OVERHEAD_BYTES = 1024 * 1024  # 1 MiB headroom for multipart 
 _DEFAULT_API_BODY_LIMIT_BYTES = 4 * 1024 * 1024  # 4 MiB hard ceiling for non-upload JSON APIs
 
 
-class _BodyTooLargeError(Exception):
-    """Internal sentinel raised by RequestBodyLimitMiddleware when streamed bytes exceed cap."""
-
-
 class RequestBodyLimitMiddleware:
     """Outermost ASGI middleware bounding request body size before Starlette spools multipart/JSON.
 
-    Also rejects unauthenticated `POST /api/v1/documents` requests before reading multipart bodies
-    so anonymous callers cannot exhaust `/tmp` via SpooledTemporaryFile.
+    Also verifies the session JWT signature/claims and double-submit CSRF token on
+    `POST /api/v1/documents` before reading multipart bodies so unauthenticated or
+    CSRF-lacking callers cannot exhaust `/tmp` via SpooledTemporaryFile.
     """
 
     def __init__(self, app: ASGIApp, *, config: Optional[SystemConfig] = None) -> None:
         self.app = app
         self._explicit_config = config
 
-    def _get_max_upload_bytes(self, scope: Scope) -> int:
+    def _get_config(self, scope: Scope) -> Optional[SystemConfig]:
         app_obj = scope.get("app")
         state = getattr(app_obj, "state", None)
-        cfg: Optional[SystemConfig] = getattr(state, "config", None) or self._explicit_config
+        return getattr(state, "config", None) or self._explicit_config
+
+    def _get_max_upload_bytes(self, scope: Scope) -> int:
+        cfg = self._get_config(scope)
         max_mb = cfg.max_file_size_mb if cfg is not None else 25
         return max_mb * 1024 * 1024 + _MULTIPART_FRAMING_OVERHEAD_BYTES
 
@@ -88,16 +91,64 @@ class RequestBodyLimitMiddleware:
         await send({"type": "http.response.body", "body": payload, "more_body": False})
 
     @staticmethod
-    def _has_session_cookie(scope: Scope) -> bool:
-        prefix = f"{SESSION_COOKIE_NAME}="
+    def _extract_cookies(scope: Scope) -> Dict[str, str]:
+        cookies: Dict[str, str] = {}
         for raw_name, raw_val in scope.get("headers", []):
             if raw_name.lower() == b"cookie":
                 cookie_str = raw_val.decode("latin-1", errors="ignore")
-                for part in cookie_str.split(";"):
-                    item = part.strip()
-                    if item.startswith(prefix) and len(item) > len(prefix):
-                        return True
-        return False
+                cookies.update(cookie_parser(cookie_str))
+        return cookies
+
+    @staticmethod
+    def _get_header(scope: Scope, target_name: bytes) -> str:
+        for raw_name, raw_val in scope.get("headers", []):
+            if raw_name.lower() == target_name:
+                return raw_val.decode("latin-1", errors="ignore").strip()
+        return ""
+
+    def _check_upload_preauth(self, scope: Scope) -> Optional[tuple[int, str, str]]:
+        """Validate session JWT signature/claims and double-submit CSRF before multipart parsing."""
+        cookies = self._extract_cookies(scope)
+        token = cookies.get(SESSION_COOKIE_NAME, "").strip()
+        if not token:
+            return (401, "AUTHENTICATION_REQUIRED", "Authentication is required.")
+
+        cfg = self._get_config(scope)
+        if cfg is None:
+            return (401, "AUTHENTICATION_REQUIRED", "Authentication is required.")
+
+        try:
+            payload = jwt.decode(
+                token,
+                cfg.jwt_secret_key,
+                algorithms=[cfg.jwt_algorithm],
+                options={"require": ["exp", "sub", "jti"]},
+            )
+        except jwt.ExpiredSignatureError:
+            return (401, "TOKEN_EXPIRED", "Session has expired. Please sign in again.")
+        except jwt.InvalidTokenError:
+            return (401, "INVALID_TOKEN", "Invalid authentication credentials.")
+
+        sub = payload.get("sub")
+        jti = payload.get("jti")
+        if (
+            not isinstance(sub, str)
+            or not sub.strip()
+            or not isinstance(jti, str)
+            or not jti.strip()
+        ):
+            return (401, "INVALID_TOKEN", "Invalid authentication credentials.")
+
+        csrf_cookie = cookies.get(CSRF_COOKIE_NAME, "").strip()
+        csrf_header = self._get_header(scope, CSRF_HEADER_NAME.lower().encode("ascii"))
+        if (
+            not csrf_cookie
+            or not csrf_header
+            or not hmac.compare_digest(csrf_cookie, csrf_header)
+        ):
+            return (403, "CSRF_VALIDATION_FAILED", "Missing or invalid CSRF token.")
+
+        return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -112,15 +163,18 @@ class RequestBodyLimitMiddleware:
         path = str(scope.get("path", ""))
         is_upload = method == "POST" and path.rstrip("/") == "/api/v1/documents"
 
-        # Block unauthenticated multipart spooling on upload route before reading any body bytes
-        if is_upload and not self._has_session_cookie(scope):
-            await self._send_json_error(
-                send,
-                status_code=401,
-                error_code="AUTHENTICATION_REQUIRED",
-                message="Authentication is required.",
-            )
-            return
+        # Block unauthenticated/CSRF-lacking multipart spooling before reading any body bytes
+        if is_upload:
+            preauth_err = self._check_upload_preauth(scope)
+            if preauth_err is not None:
+                status_code, error_code, message = preauth_err
+                await self._send_json_error(
+                    send,
+                    status_code=status_code,
+                    error_code=error_code,
+                    message=message,
+                )
+                return
 
         limit_bytes = (
             self._get_max_upload_bytes(scope) if is_upload else _DEFAULT_API_BODY_LIMIT_BYTES
@@ -150,37 +204,44 @@ class RequestBodyLimitMiddleware:
 
         received_bytes = 0
         response_started = False
+        limit_exceeded = False
 
         async def limited_receive() -> Message:
-            nonlocal received_bytes
+            nonlocal received_bytes, limit_exceeded
             message = await receive()
             if message["type"] == "http.request":
                 chunk = message.get("body", b"")
                 received_bytes += len(chunk)
                 if received_bytes > limit_bytes:
-                    raise _BodyTooLargeError()
+                    limit_exceeded = True
+                    raise StarletteHTTPException(
+                        status_code=413,
+                        detail="Request payload exceeds maximum allowed size.",
+                    )
             return message
 
         async def tracking_send(message: Message) -> None:
             nonlocal response_started
+            if limit_exceeded:
+                # Suppress any downstream 400/500 response if FastAPI swallowed the body-limit error
+                return
             if message["type"] == "http.response.start":
                 response_started = True
             await send(message)
 
         try:
             await self.app(scope, limited_receive, tracking_send)
-        except _BodyTooLargeError:
-            if not response_started:
-                await self._send_json_error(
-                    send,
-                    status_code=413,
-                    error_code="PAYLOAD_TOO_LARGE",
-                    message="Request payload exceeds maximum allowed size.",
-                )
+        except StarletteHTTPException:
+            if not limit_exceeded:
+                raise
 
-
-# Export helper type alias to satisfy strict typing
-_ReceiveCallable = Callable[[], Awaitable[Message]]
+        if limit_exceeded and not response_started:
+            await self._send_json_error(
+                send,
+                status_code=413,
+                error_code="PAYLOAD_TOO_LARGE",
+                message="Request payload exceeds maximum allowed size.",
+            )
 
 
 def _resolve_default_frontend_dist() -> Path:
@@ -314,13 +375,17 @@ def create_app(
         sanitized_errors: List[Dict[str, Any]] = []
         for err in exc.errors()[:25]:
             sanitized_loc = [
-                part if isinstance(part, int) else scrub_log_text(str(part)[:128], scrub_pii=True)
+                part
+                if isinstance(part, int)
+                else scrub_log_text(str(part)[:4096], scrub_pii=True)[:128]
                 for part in err.get("loc", [])
             ]
             sanitized_errors.append(
                 {
                     "loc": sanitized_loc,
-                    "msg": scrub_log_text(str(err.get("msg", "Invalid input"))[:256], scrub_pii=True),
+                    "msg": scrub_log_text(
+                        str(err.get("msg", "Invalid input"))[:4096], scrub_pii=True
+                    )[:256],
                     "type": str(err.get("type", "value_error"))[:64],
                 }
             )
