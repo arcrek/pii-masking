@@ -28,6 +28,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.routes.auth import router as auth_router
 from app.api.routes.documents import router as documents_router
+from app.api.routes.exports import router as exports_router
 from app.api.routes.health import router as health_router
 from app.api.routes.review import router as review_router
 from app.contracts.api import ApiErrorResponse
@@ -416,6 +417,7 @@ def create_app(
     application.include_router(health_router)
     application.include_router(auth_router)
     application.include_router(documents_router)
+    application.include_router(exports_router)
     application.include_router(review_router)
     for router in extra_routers or ():
         application.include_router(router)
