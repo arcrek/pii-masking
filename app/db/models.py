@@ -70,6 +70,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions (user_id);
+
 CREATE TABLE IF NOT EXISTS login_rate_limits (
     key VARCHAR(128) PRIMARY KEY, -- hash of (username, client_ip)
     attempts INTEGER NOT NULL DEFAULT 1,
@@ -91,6 +93,8 @@ CREATE TABLE IF NOT EXISTS documents (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_documents_owner_deleted ON documents (owner_id, deleted_at);
 
 CREATE TABLE IF NOT EXISTS document_pages (
     id VARCHAR(36) PRIMARY KEY,
@@ -156,6 +160,8 @@ CREATE TABLE IF NOT EXISTS review_regions (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE INDEX IF NOT EXISTS idx_review_regions_revision_id ON review_regions (revision_id);
+
 -- Jobs & Queue (PostgreSQL SKIP LOCKED Queue)
 CREATE TABLE IF NOT EXISTS jobs (
     id VARCHAR(36) PRIMARY KEY,
@@ -177,6 +183,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_active ON jobs (status, available_at) WHERE 
 
 -- Partial unique index for idempotency: failed/cancelled jobs can be retried cleanly (Finding 9)
 CREATE UNIQUE INDEX IF NOT EXISTS uq_jobs_active_idempotency ON jobs (idempotency_key) WHERE status IN ('QUEUED', 'RUNNING', 'SUCCEEDED');
+
+CREATE INDEX IF NOT EXISTS idx_jobs_document_id ON jobs (document_id);
 
 -- Output & Verification
 CREATE TABLE IF NOT EXISTS export_artifacts (
@@ -302,6 +310,9 @@ if _SQLALCHEMY_AVAILABLE:
         """ORM model for `sessions` table."""
 
         __tablename__ = "sessions"
+        __table_args__ = (
+            Index("idx_sessions_user_id", "user_id"),
+        )
 
         id: Mapped[str] = mapped_column(String(36), primary_key=True)
         user_id: Mapped[str] = mapped_column(
@@ -354,6 +365,9 @@ if _SQLALCHEMY_AVAILABLE:
         """ORM model for `documents` table."""
 
         __tablename__ = "documents"
+        __table_args__ = (
+            Index("idx_documents_owner_deleted", "owner_id", "deleted_at"),
+        )
 
         id: Mapped[str] = mapped_column(String(36), primary_key=True)
         owner_id: Mapped[str] = mapped_column(
@@ -530,6 +544,9 @@ if _SQLALCHEMY_AVAILABLE:
         """ORM model for `review_regions` table."""
 
         __tablename__ = "review_regions"
+        __table_args__ = (
+            Index("idx_review_regions_revision_id", "revision_id"),
+        )
 
         id: Mapped[str] = mapped_column(String(36), primary_key=True)
         revision_id: Mapped[str] = mapped_column(
@@ -568,6 +585,7 @@ if _SQLALCHEMY_AVAILABLE:
 
         __tablename__ = "jobs"
         __table_args__ = (
+            Index("idx_jobs_document_id", "document_id"),
             Index(
                 "idx_jobs_active",
                 "status",

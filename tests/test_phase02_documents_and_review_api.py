@@ -424,7 +424,7 @@ class TestDocumentsAndReviewApi(unittest.TestCase):
                 self.assertEqual(lock_unreviewed.status_code, 422)
 
                 # Mark all pages reviewed but leave reg-001 PROPOSED -> 422
-                client.patch(
+                rev2_res = client.patch(
                     f"/api/v1/documents/{doc_id}/review",
                     headers={CSRF_HEADER_NAME: csrf},
                     json={
@@ -441,6 +441,9 @@ class TestDocumentsAndReviewApi(unittest.TestCase):
                         ],
                     },
                 )
+                self.assertEqual(rev2_res.status_code, 200)
+                rev2_reg_id = rev2_res.json()["regions"][0]["region_id"]
+
                 lock_pending = client.post(
                     f"/api/v1/documents/{doc_id}/review/lock",
                     headers={CSRF_HEADER_NAME: csrf},
@@ -448,7 +451,7 @@ class TestDocumentsAndReviewApi(unittest.TestCase):
                 )
                 self.assertEqual(lock_pending.status_code, 422)
 
-                # Accept reg-001 -> rev 3 -> lock succeeds!
+                # Accept rev 2's auto region -> rev 3 -> lock succeeds and preserves entity_id
                 save_ok = client.patch(
                     f"/api/v1/documents/{doc_id}/review",
                     headers={CSRF_HEADER_NAME: csrf},
@@ -457,7 +460,7 @@ class TestDocumentsAndReviewApi(unittest.TestCase):
                         "reviewed_pages": {"1": True, "2": True},
                         "regions": [
                             {
-                                "region_id": "reg-001",
+                                "region_id": rev2_reg_id,
                                 "page_number": 1,
                                 "status": "ACCEPTED",
                                 "canonical_group": "ID_NUMBER",
@@ -468,6 +471,8 @@ class TestDocumentsAndReviewApi(unittest.TestCase):
                 )
                 self.assertEqual(save_ok.status_code, 200)
                 self.assertEqual(save_ok.json()["revision_no"], 3)
+                self.assertAlmostEqual(save_ok.json()["regions"][0]["score"], 0.92)
+                self.assertEqual(save_ok.json()["regions"][0]["source"], "hybrid")
 
                 # Stale lock -> 409
                 stale_lock = client.post(
@@ -596,6 +601,325 @@ class TestDocumentsAndReviewApi(unittest.TestCase):
                 )
                 self.assertEqual(second_retry.status_code, 409)
                 self.assertEqual(second_retry.json()["error_code"], "ANALYSIS_ALREADY_IN_PROGRESS")
+
+    def test_07_preauth_upload_rejects_dummy_jwt_and_missing_csrf_and_chunked_413(self) -> None:
+        import datetime
+
+        import jwt as pyjwt
+
+        from app.security.csrf import SESSION_COOKIE_NAME
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            app, _, _, temp_dir = _create_app_with_storage(tmp_dir, max_file_size_mb=1)
+            with TestClient(app) as anon, TestClient(app) as client:
+                # 1. Dummy access_token cookie cannot bypass pre-auth multipart guard -> 401
+                dummy_res = anon.post(
+                    "/api/v1/documents",
+                    content=b"X" * (3 * 1024 * 1024),
+                    headers={
+                        "Cookie": f"{SESSION_COOKIE_NAME}=forged-dummy-token",
+                        "Content-Type": "multipart/form-data; boundary=abc",
+                    },
+                )
+                self.assertEqual(dummy_res.status_code, 401)
+                self.assertEqual(dummy_res.json()["error_code"], "INVALID_TOKEN")
+                self.assertEqual(list(temp_dir.glob("*")), [])
+
+                # 2. Expired JWT cookie rejected before multipart parsing -> 401 TOKEN_EXPIRED
+                expired_tok = pyjwt.encode(
+                    {
+                        "sub": "u-alice-001",
+                        "jti": "expired-jti",
+                        "exp": int(
+                            (
+                                datetime.datetime.now(datetime.timezone.utc)
+                                - datetime.timedelta(minutes=5)
+                            ).timestamp()
+                        ),
+                    },
+                    TEST_JWT_SECRET,
+                    algorithm="HS256",
+                )
+                expired_res = anon.post(
+                    "/api/v1/documents",
+                    content=b"X" * (3 * 1024 * 1024),
+                    headers={
+                        "Cookie": f"{SESSION_COOKIE_NAME}={expired_tok}",
+                        "Content-Type": "multipart/form-data; boundary=abc",
+                    },
+                )
+                self.assertEqual(expired_res.status_code, 401)
+                self.assertEqual(expired_res.json()["error_code"], "TOKEN_EXPIRED")
+
+                # 3. Valid session cookie without CSRF header rejected -> 403 BEFORE body size/spooling
+                csrf = _login(client, "alice", "AliceStrongPass!2026")
+                missing_csrf_big = client.post(
+                    "/api/v1/documents",
+                    content=b"X" * (3 * 1024 * 1024),
+                    headers={"Content-Type": "multipart/form-data; boundary=abc"},
+                )
+                self.assertEqual(missing_csrf_big.status_code, 403)
+                self.assertEqual(missing_csrf_big.json()["error_code"], "CSRF_VALIDATION_FAILED")
+                self.assertEqual(list(temp_dir.glob("*")), [])
+
+                # 4. Chunked streaming upload (no Content-Length) exceeding limit -> 413 PAYLOAD_TOO_LARGE
+                def oversized_multipart_chunks():
+                    yield b"--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\n"
+                    chunk = b"B" * (256 * 1024)
+                    for _ in range(12):  # 3 MiB > 1 MiB + 1 MiB framing headroom
+                        yield chunk
+                    yield b"\r\n--abc--\r\n"
+
+                chunked_upload = client.post(
+                    "/api/v1/documents",
+                    headers={
+                        CSRF_HEADER_NAME: csrf,
+                        "Content-Type": "multipart/form-data; boundary=abc",
+                    },
+                    content=oversized_multipart_chunks(),
+                )
+                self.assertEqual(chunked_upload.status_code, 413)
+                self.assertEqual(chunked_upload.json()["error_code"], "PAYLOAD_TOO_LARGE")
+                self.assertEqual(list(temp_dir.glob("*")), [])
+
+                # 5. Chunked streaming JSON body (no Content-Length) exceeding 4 MiB -> 413 PAYLOAD_TOO_LARGE
+                def oversized_json_chunks():
+                    yield b'{"username":"alice","password":"'
+                    chunk = b"Z" * (512 * 1024)
+                    for _ in range(10):  # 5 MiB > 4 MiB default cap
+                        yield chunk
+                    yield b'"}'
+
+                chunked_json = anon.post(
+                    "/api/v1/auth/login",
+                    headers={"Content-Type": "application/json"},
+                    content=oversized_json_chunks(),
+                )
+                self.assertEqual(chunked_json.status_code, 413)
+                self.assertEqual(chunked_json.json()["error_code"], "PAYLOAD_TOO_LARGE")
+
+    def test_08_review_provenance_integrity_and_lock_blocked_while_analyze_active(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            app, engine, storage_root, _ = _create_app_with_storage(tmp_dir)
+            doc_id = _seed_analyzed_doc(engine, storage_root)
+
+            with TestClient(app) as client:
+                csrf = _login(client, "alice", "AliceStrongPass!2026")
+
+                # 1. Silently omitting auto-detected region reg-001 rejected -> 422 MISSING_AUTO_REGIONS
+                omit_auto = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": 1,
+                        "reviewed_pages": {"1": True, "2": True},
+                        "regions": [],
+                    },
+                )
+                self.assertEqual(omit_auto.status_code, 422)
+                self.assertEqual(omit_auto.json()["error_code"], "MISSING_AUTO_REGIONS")
+
+                # 2. Duplicate region_id rejected -> 422 DUPLICATE_REGION_ID
+                dup_res = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": 1,
+                        "regions": [
+                            {
+                                "region_id": "reg-001",
+                                "page_number": 1,
+                                "status": "ACCEPTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            },
+                            {
+                                "region_id": "reg-001",
+                                "page_number": 1,
+                                "status": "REJECTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            },
+                        ],
+                    },
+                )
+                self.assertEqual(dup_res.status_code, 422)
+                self.assertEqual(dup_res.json()["error_code"], "DUPLICATE_REGION_ID")
+
+                # 3. Unknown region_id with non-MANUAL status rejected -> 422 INVALID_REGION_PROVENANCE
+                spoof_auto = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": 1,
+                        "regions": [
+                            {
+                                "region_id": "reg-001",
+                                "page_number": 1,
+                                "status": "ACCEPTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            },
+                            {
+                                "region_id": "spoofed-auto-id",
+                                "page_number": 1,
+                                "status": "ACCEPTED",
+                                "canonical_group": "PERSON",
+                                "visual_rects": [[10.0, 20.0, 100.0, 40.0]],
+                            },
+                        ],
+                    },
+                )
+                self.assertEqual(spoof_auto.status_code, 422)
+                self.assertEqual(spoof_auto.json()["error_code"], "INVALID_REGION_PROVENANCE")
+
+                # 4. Converting existing auto region into MANUAL rejected -> 422 INVALID_REGION_STATUS_TRANSITION
+                auto_to_manual = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": 1,
+                        "regions": [
+                            {
+                                "region_id": "reg-001",
+                                "page_number": 1,
+                                "status": "MANUAL",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(auto_to_manual.status_code, 422)
+                self.assertEqual(
+                    auto_to_manual.json()["error_code"], "INVALID_REGION_STATUS_TRANSITION"
+                )
+
+                # 5. Accept auto region + add manual region -> rev 2; then trying to convert manual->ACCEPTED rejected
+                rev2 = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": 1,
+                        "reviewed_pages": {"1": True, "2": True},
+                        "regions": [
+                            {
+                                "region_id": "reg-001",
+                                "page_number": 1,
+                                "status": "ACCEPTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            },
+                            {
+                                "region_id": "manual-1",
+                                "page_number": 2,
+                                "status": "MANUAL",
+                                "canonical_group": "MANUAL",
+                                "visual_rects": [[20.0, 20.0, 120.0, 60.0]],
+                            },
+                        ],
+                    },
+                )
+                self.assertEqual(rev2.status_code, 200)
+                rev2_regions = rev2.json()["regions"]
+                rev2_auto = next(r for r in rev2_regions if r["provenance"] == "auto")
+                rev2_manual = next(r for r in rev2_regions if r["provenance"] == "manual")
+
+                manual_to_auto = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": 2,
+                        "regions": [
+                            {
+                                "region_id": rev2_auto["region_id"],
+                                "page_number": 1,
+                                "status": "ACCEPTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            },
+                            {
+                                "region_id": rev2_manual["region_id"],
+                                "page_number": 2,
+                                "status": "ACCEPTED",
+                                "canonical_group": "MANUAL",
+                                "visual_rects": [[20.0, 20.0, 120.0, 60.0]],
+                            },
+                        ],
+                    },
+                )
+                self.assertEqual(manual_to_auto.status_code, 422)
+                self.assertEqual(
+                    manual_to_auto.json()["error_code"], "INVALID_REGION_STATUS_TRANSITION"
+                )
+
+                # 6. Retry queues ANALYZE job; marking all pages reviewed and locking MUST be blocked -> 409
+                retry_res = client.post(
+                    f"/api/v1/documents/{doc_id}/pages/2/retry",
+                    headers={CSRF_HEADER_NAME: csrf},
+                )
+                self.assertEqual(retry_res.status_code, 200)
+                retry_data = retry_res.json()
+                retry_auto = next(r for r in retry_data["regions"] if r["provenance"] == "auto")
+
+                mark_reviewed = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": retry_data["revision_no"],
+                        "reviewed_pages": {"1": True, "2": True},
+                        "regions": [
+                            {
+                                "region_id": retry_auto["region_id"],
+                                "page_number": 1,
+                                "status": "ACCEPTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(mark_reviewed.status_code, 200)
+
+                lock_while_queued = client.post(
+                    f"/api/v1/documents/{doc_id}/review/lock",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={"expected_revision_no": mark_reviewed.json()["revision_no"]},
+                )
+                self.assertEqual(lock_while_queued.status_code, 409)
+                self.assertEqual(
+                    lock_while_queued.json()["error_code"], "ANALYSIS_ALREADY_IN_PROGRESS"
+                )
+
+                # Mark job RUNNING -> still blocked with 409
+                with create_session_factory(engine)() as db:
+                    job = db.execute(select(JobORM).where(JobORM.document_id == doc_id)).scalar_one()
+                    job.status = "RUNNING"
+                    db.commit()
+
+                lock_while_running = client.post(
+                    f"/api/v1/documents/{doc_id}/review/lock",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={"expected_revision_no": mark_reviewed.json()["revision_no"]},
+                )
+                self.assertEqual(lock_while_running.status_code, 409)
+                self.assertEqual(
+                    lock_while_running.json()["error_code"], "ANALYSIS_ALREADY_IN_PROGRESS"
+                )
+
+                # Once job SUCCEEDED -> lock succeeds
+                with create_session_factory(engine)() as db:
+                    job = db.execute(select(JobORM).where(JobORM.document_id == doc_id)).scalar_one()
+                    job.status = "SUCCEEDED"
+                    db.commit()
+
+                lock_after_done = client.post(
+                    f"/api/v1/documents/{doc_id}/review/lock",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={"expected_revision_no": mark_reviewed.json()["revision_no"]},
+                )
+                self.assertEqual(lock_after_done.status_code, 200)
+                self.assertEqual(lock_after_done.json()["revision_status"], "LOCKED")
 
 
 if __name__ == "__main__":

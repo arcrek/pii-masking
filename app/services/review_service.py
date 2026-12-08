@@ -315,9 +315,46 @@ def save_review_decisions(
                 )
 
     resolved_regions: List[dict] = []
+    seen_region_ids: set[str] = set()
     cumulative_rects = 0
     for item in payload.regions:
+        if item.region_id in seen_region_ids:
+            raise ApiException(
+                status_code=422,
+                error_code="DUPLICATE_REGION_ID",
+                message="Duplicate region_id in review payload.",
+            )
+        seen_region_ids.add(item.region_id)
+
         prev = existing_by_id.get(item.region_id)
+        if prev is None:
+            if item.status != "MANUAL":
+                raise ApiException(
+                    status_code=422,
+                    error_code="INVALID_REGION_PROVENANCE",
+                    message="New review regions must have status 'MANUAL'.",
+                )
+            provenance = "manual"
+            entity_id = None
+        elif prev.entity_id is not None or prev.provenance == "auto":
+            if item.status == "MANUAL":
+                raise ApiException(
+                    status_code=422,
+                    error_code="INVALID_REGION_STATUS_TRANSITION",
+                    message="Cannot convert an auto-detected region into MANUAL status.",
+                )
+            provenance = "auto"
+            entity_id = prev.entity_id
+        else:
+            if item.status != "MANUAL":
+                raise ApiException(
+                    status_code=422,
+                    error_code="INVALID_REGION_STATUS_TRANSITION",
+                    message="Manual regions must retain MANUAL status.",
+                )
+            provenance = "manual"
+            entity_id = None
+
         page_num = item.page_number if item.page_number is not None else (prev.page_number if prev else None)
         if page_num is None or page_num not in pages_by_num:
             raise ApiException(
@@ -367,8 +404,6 @@ def save_review_decisions(
             if item.canonical_group is not None
             else (prev.canonical_group if prev is not None else "MANUAL")
         )
-        provenance = "manual" if item.status == "MANUAL" else (prev.provenance if prev is not None else "auto")
-        entity_id = None if provenance == "manual" else (prev.entity_id if prev is not None else None)
         resolved_regions.append(
             {
                 "entity_id": entity_id,
@@ -378,6 +413,22 @@ def save_review_decisions(
                 "status": item.status,
                 "provenance": provenance,
             }
+        )
+
+    missing_auto_ids = [
+        r.id
+        for r in existing_regions
+        if (r.entity_id is not None or r.provenance == "auto") and r.id not in seen_region_ids
+    ]
+    if missing_auto_ids:
+        raise ApiException(
+            status_code=422,
+            error_code="MISSING_AUTO_REGIONS",
+            message=(
+                "All auto-detected regions from the current revision must be included "
+                "in review updates (reject them explicitly rather than omitting them)."
+            ),
+            details={"missing_count": len(missing_auto_ids)},
         )
 
     now = _utc_now()
@@ -476,6 +527,22 @@ def lock_review_revision(
 
     if latest_rev.status == "LOCKED":
         return build_review_document_response(db, doc)
+
+    active_analyze = db.execute(
+        select(JobORM.id)
+        .where(
+            JobORM.document_id == doc.id,
+            JobORM.job_type == "ANALYZE",
+            JobORM.status.in_(("QUEUED", "RUNNING")),
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if active_analyze is not None:
+        raise ApiException(
+            status_code=409,
+            error_code="ANALYSIS_ALREADY_IN_PROGRESS",
+            message="Cannot lock review while an analysis job is queued or running for this document.",
+        )
 
     if not pages:
         raise ApiException(

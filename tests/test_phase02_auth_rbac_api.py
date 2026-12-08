@@ -322,6 +322,101 @@ class TestPhase02AuthRbacAndApi(unittest.TestCase):
             )
             self.assertEqual(ok_login.status_code, 200)
 
+    def test_12_csrf_proxy_x_forwarded_proto_default_ports_and_schema_index_parity(self) -> None:
+        from app.db.models import SQL_SCHEMA_DDL
+        from app.security.csrf import verify_request_origin
+        from app.security.errors import ApiException
+
+        # 1. Behind a trusted HTTPS-terminating proxy forwarding plain HTTP to api:8000
+        trusted_cfg = _build_test_config(
+            app_env="production",
+            cookie_secure=True,
+            allowed_origins=[],
+            trusted_proxy_cidrs=["10.0.0.0/8"],
+        )
+        proxied_scope = {
+            "type": "http",
+            "scheme": "http",
+            "method": "POST",
+            "path": "/api/v1/auth/login",
+            "client": ("10.0.0.12", 44321),
+            "headers": [
+                (b"host", b"pii.example.com"),
+                (b"x-forwarded-proto", b"https"),
+                (b"origin", b"https://pii.example.com"),
+            ],
+        }
+        verify_request_origin(Request(proxied_scope), trusted_cfg)
+
+        # Default port normalization (:443 on https and :80 on http)
+        proxied_port_scope = dict(
+            proxied_scope,
+            headers=[
+                (b"host", b"pii.example.com:443"),
+                (b"x-forwarded-proto", b"https"),
+                (b"origin", b"https://pii.example.com"),
+            ],
+        )
+        verify_request_origin(Request(proxied_port_scope), trusted_cfg)
+
+        http_port_scope = {
+            "type": "http",
+            "scheme": "http",
+            "method": "POST",
+            "path": "/api/v1/auth/login",
+            "client": ("127.0.0.1", 50000),
+            "headers": [
+                (b"host", b"localhost:80"),
+                (b"origin", b"http://localhost"),
+            ],
+        }
+        verify_request_origin(Request(http_port_scope), _build_test_config(allowed_origins=[]))
+
+        # 2. Untrusted peer spoofing X-Forwarded-Proto MUST be rejected
+        untrusted_scope = dict(proxied_scope, client=("198.51.100.77", 44321))
+        with self.assertRaises(ApiException) as ctx:
+            verify_request_origin(Request(untrusted_scope), trusted_cfg)
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertEqual(ctx.exception.error_code, "CSRF_ORIGIN_REJECTED")
+
+        # Client-injected leading X-Forwarded-Proto value cannot override rightmost proxy-appended http
+        appended_spoof_scope = dict(
+            proxied_scope,
+            headers=[
+                (b"host", b"pii.example.com"),
+                (b"x-forwarded-proto", b"https, http"),
+                (b"origin", b"https://pii.example.com"),
+            ],
+        )
+        with self.assertRaises(ApiException) as ctx_spoof:
+            verify_request_origin(Request(appended_spoof_scope), trusted_cfg)
+        self.assertEqual(ctx_spoof.exception.status_code, 403)
+        self.assertEqual(ctx_spoof.exception.error_code, "CSRF_ORIGIN_REJECTED")
+
+        # 3. Empty string env vars from docker-compose keep safe env defaults
+        prod_empty = SystemConfig.from_env(
+            {"APP_ENV": "production", "COOKIE_SECURE": "", "ALLOWED_ORIGINS": ""}
+        )
+        self.assertTrue(prod_empty.cookie_secure)
+        self.assertEqual(prod_empty.allowed_origins, [])
+        dev_empty = SystemConfig.from_env(
+            {"APP_ENV": "development", "COOKIE_SECURE": "", "ALLOWED_ORIGINS": ""}
+        )
+        self.assertFalse(dev_empty.cookie_secure)
+        self.assertIn("http://localhost:5173", dev_empty.allowed_origins)
+
+        # 4. Migration 0002 FK indexes exist in both ORM Base.metadata and SQL_SCHEMA_DDL
+        expected_indexes = {
+            "sessions": "idx_sessions_user_id",
+            "documents": "idx_documents_owner_deleted",
+            "review_regions": "idx_review_regions_revision_id",
+            "jobs": "idx_jobs_document_id",
+        }
+        for table_name, index_name in expected_indexes.items():
+            table_index_names = {idx.name for idx in Base.metadata.tables[table_name].indexes}
+            self.assertIn(index_name, table_index_names)
+            self.assertIn(index_name, SQL_SCHEMA_DDL)
+
     def test_11_concurrent_login_burst_atomic_rate_limit_and_multi_xff_header(self) -> None:
         # 1. Multi-header X-Forwarded-For behind trusted proxy selects proxy-appended IP
         scope = {
@@ -451,12 +546,14 @@ class TestPhase02AuthRbacAndApi(unittest.TestCase):
 
         with TestClient(app, raise_server_exceptions=False) as client:
             # Unknown extra field on LoginRequest triggers 422 ApiErrorResponse with scrubbed loc
+            long_pii_key = ("x" * 125) + "alice.secret@example.com"
             bad_val = client.post(
                 "/api/v1/auth/login",
                 json={
                     "username": "alice",
                     "password": "secret",
                     "john.doe@example.com": "extra",
+                    long_pii_key: "extra2",
                 },
             )
             self.assertEqual(bad_val.status_code, 422)
@@ -464,6 +561,7 @@ class TestPhase02AuthRbacAndApi(unittest.TestCase):
             self.assertEqual(body["error_code"], "VALIDATION_ERROR")
             self.assertIn("message", body)
             self.assertNotIn("john.doe@example.com", bad_val.text)
+            self.assertNotIn("alice.secret", bad_val.text)
 
             # Unhandled 500 never leaks exception message or secrets
             res_500 = client.get("/api/v1/test-boom")
