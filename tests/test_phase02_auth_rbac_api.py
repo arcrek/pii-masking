@@ -433,20 +433,25 @@ class TestPhase02AuthRbacAndApi(unittest.TestCase):
         self.assertEqual(extract_client_ip(req, ("10.0.0.0/8",)), "203.0.113.55")
 
         # 2. Concurrent burst of 12 failed logins must never 500 and must cap at 5 attempts before 429
-        engine = _create_test_engine()
-        _seed_two_users_and_docs(engine)
-        app = create_app(config=_build_test_config(), engine=engine)
+        # Use a file-backed SQLite DB so concurrent threads get separate connections instead of StaticPool
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            engine = create_db_engine(f"sqlite:///{Path(tmp_dir) / 'burst.db'}")
+            Base.metadata.create_all(engine)
+            _seed_two_users_and_docs(engine)
+            app = create_app(config=_build_test_config(), engine=engine)
+            try:
+                with TestClient(app, raise_server_exceptions=False) as client:
+                    def attempt_once(_: int) -> int:
+                        res = client.post(
+                            "/api/v1/auth/login",
+                            json={"username": "bob", "password": "wrong-password"},
+                        )
+                        return res.status_code
 
-        with TestClient(app, raise_server_exceptions=False) as client:
-            def attempt_once(_: int) -> int:
-                res = client.post(
-                    "/api/v1/auth/login",
-                    json={"username": "bob", "password": "wrong-password"},
-                )
-                return res.status_code
-
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                statuses = list(pool.map(attempt_once, range(12)))
+                    with ThreadPoolExecutor(max_workers=6) as pool:
+                        statuses = list(pool.map(attempt_once, range(12)))
+            finally:
+                engine.dispose()
 
         self.assertNotIn(500, statuses)
         self.assertEqual(statuses.count(401), 5)

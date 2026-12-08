@@ -31,7 +31,7 @@ def create_db_engine(database_url: str, *, echo: bool = False) -> Engine:
         "future": True,
     }
     if normalized.startswith("sqlite"):
-        kwargs["connect_args"] = {"check_same_thread": False}
+        kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
         if normalized in ("sqlite://", "sqlite:///:memory:"):
             kwargs["poolclass"] = StaticPool
     return create_engine(normalized, **kwargs)
