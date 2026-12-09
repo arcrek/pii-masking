@@ -11,7 +11,7 @@ dependencies: []
 
 ## Mục tiêu & Ngữ cảnh (Baseline `7bb689c`, PR #37)
 
-Đưa kho cục bộ tại `C:\Users\PC\Documents\Final Project\pii-masking` về `main` mới nhất của `arcrek/pii-masking` mà không làm mất dữ liệu local, sau đó hoàn thiện `FE-01` (Đăng nhập, Đăng xuất, kiểm tra phiên) và vá 3 lỗi ghép nối thật đã kiểm chứng trên mã nguồn PR #37 (`arcrek/pii-masking@7bb689c`): <!-- Red-Team Fix: Finding 9 -->
+Đưa kho cục bộ tại `<repo-root>` về `main` mới nhất của `arcrek/pii-masking` mà không làm mất dữ liệu local, sau đó hoàn thiện `FE-01` (Đăng nhập, Đăng xuất, kiểm tra phiên) và vá 3 lỗi ghép nối thật đã kiểm chứng trên mã nguồn PR #37 (`arcrek/pii-masking@7bb689c`): <!-- Red-Team Fix: Finding 9 -->
 
 - `POST /api/v1/auth/login` (`app/api/routes/auth.py:76`): chỉ kiểm tra `verify_request_origin` (không yêu cầu `csrf_token` trước khi đăng nhập), cấp HttpOnly cookie `access_token` + cookie `csrf_token`, trả `AuthSessionResponse` (`200`), `401 INVALID_CREDENTIALS`, hoặc `429 TOO_MANY_ATTEMPTS` kèm `details.retry_after_seconds` và header `Retry-After`.
 - `POST /api/v1/auth/logout` (`app/api/routes/auth.py:166`): yêu cầu `verify_csrf` + `get_current_user`, thu hồi phiên trong DB, trả `204` và xóa cookie phiên (`_clear_auth_cookies`).
@@ -23,7 +23,7 @@ dependencies: []
 
 ## Chi tiết triển khai theo từng bước / tệp
 
-### Bước 0 — Đồng bộ Git cục bộ an toàn (`C:\Users\PC\Documents\Final Project\pii-masking`) <!-- Red-Team Fix: Finding 9 -->
+### Bước 0 — Đồng bộ Git cục bộ an toàn (`<repo-root>`) <!-- Red-Team Fix: Finding 9 -->
 1. Giữ remote cũ `https://github.com/RalfRicardo/pii-masking.git` dưới tên `ralf` (`git remote rename origin ralf`), thêm `origin` trỏ `https://github.com/arcrek/pii-masking.git`.
 2. Kiểm tra `git stash list` (`stash@{0}`, `stash@{1}`) và nhánh `backup/main-before-arcrek-20261127` vẫn còn nguyên vẹn (tuyệt đối không drop stash hoặc xóa nhánh backup).
 3. Chạy `git fetch origin`, sau đó đồng bộ nhánh `main` và tracking upstream chuẩn:
