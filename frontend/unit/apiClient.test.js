@@ -280,6 +280,7 @@ describe('auth bootstrap CSRF exemption, 429 RateLimitError, and 401 allowlist',
     for (const [path, init] of [
       ['/api/v1/auth/login?x=1', { method: 'POST', body: { a: 1 } }],
       ['/api/v1/auth/login/', { method: 'POST', body: { a: 1 } }],
+      ['/api/v1/auth/login', { method: 'POST' }],
       ['/api/v1/auth/login', { method: 'POST', formData: fd }],
       ['/api/v1/auth/logout', { method: 'POST' }],
       ['/api/v1/documents', { method: 'POST', body: { a: 1 } }],
@@ -433,6 +434,10 @@ describe('regionHelpers UUID rotation remapping and fail-closed guards', () => {
     const dup2 = { ...autoB9, id: 'B2' }
     assert.equal(regionMatchSignature(dup1), regionMatchSignature(dup2))
     assert.equal(remapSelectedRegionId('A1', [autoA1], [dup1, dup2]), null)
+
+    const srcDup1 = { ...manualTemp, id: 'M1' }
+    const srcDup2 = { ...manualTemp, id: 'M2' }
+    assert.equal(remapSelectedRegionId('M1', [srcDup1, srcDup2], [manualServer]), null)
   })
 
   it('resolves queued target IDs and fails closed on ambiguous signatures', () => {
@@ -440,6 +445,12 @@ describe('regionHelpers UUID rotation remapping and fail-closed guards', () => {
     const dup1 = { ...autoB9, id: 'B1' }
     const dup2 = { ...autoB9, id: 'B2' }
     assert.deepEqual(resolveTargetRegionId('A1', [autoA1], [dup1, dup2]), { ok: false, id: null })
+    const srcDup1 = { ...manualTemp, id: 'M1' }
+    const srcDup2 = { ...manualTemp, id: 'M2' }
+    assert.deepEqual(resolveTargetRegionId('M1', [srcDup1, srcDup2], [manualServer]), {
+      ok: false,
+      id: null,
+    })
     assert.deepEqual(resolveTargetRegionId('missing', [autoA1], [autoB9]), { ok: false, id: null })
   })
 

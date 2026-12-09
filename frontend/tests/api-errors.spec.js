@@ -745,18 +745,19 @@ test('FE-01 /login/ clears password on 401/429 and stays usable when /auth/me re
   expect(unexpectedConsoleErrors).toEqual([])
 })
 
-test('FE-01 logout recovers missing CSRF via /auth/me and blocks redirect on 500 without leaking PII', async ({
+test('FE-01 logout recovers missing CSRF via /auth/me, retries on 403, and blocks redirect on 500 without leaking PII', async ({
   page,
 }) => {
-  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [401, 500])
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [401, 403, 500])
   let meCalls = 0
-  let failLogout = true
+  let logoutAttempts = 0
+  const logoutCsrfHeaders = []
 
   await page.route('**/api/v1/auth/me', async (route) => {
     meCalls += 1
     if (meCalls >= 2) {
       await page.context().addCookies([
-        { name: 'csrf_token', value: 'recovered-csrf', url: 'http://127.0.0.1:4176' },
+        { name: 'csrf_token', value: `recovered-csrf-${meCalls}`, url: 'http://127.0.0.1:4176' },
       ])
     }
     await route.fulfill({
@@ -780,9 +781,14 @@ test('FE-01 logout recovers missing CSRF via /auth/me and blocks redirect on 500
     })
   })
   await page.route('**/api/v1/auth/logout', async (route) => {
-    if (failLogout) {
-      failLogout = false
+    logoutAttempts += 1
+    logoutCsrfHeaders.push(route.request().headers()['x-csrf-token'] ?? null)
+    if (logoutAttempts === 1) {
       await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({}) })
+      return
+    }
+    if (logoutAttempts === 2) {
+      await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({}) })
       return
     }
     await route.fulfill({ status: 204 })
@@ -798,12 +804,11 @@ test('FE-01 logout recovers missing CSRF via /auth/me and blocks redirect on 500
   await expect(page.locator('#navCountQueue')).toHaveText('0')
   expect(page.url()).not.toContain('/login/')
 
-  await page.unroute('**/api/v1/auth/me')
-  await page.route('**/api/v1/auth/me', async (route) => {
-    await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({}) })
-  })
+  // Retry hits 403 once -> refreshes CSRF via /auth/me -> retries logout and gets 204
   await page.locator('#retryLogoutBtn').click()
   await page.waitForURL('**/login/**')
+  expect(logoutAttempts).toBe(3)
+  expect(logoutCsrfHeaders.every((h) => typeof h === 'string' && h.startsWith('recovered-csrf-'))).toBe(true)
 
   expect(pageErrors).toEqual([])
   expect(unexpectedConsoleErrors).toEqual([])
@@ -862,14 +867,14 @@ test('UUID rotation keeps queued mutations alive, preserves manual selection acr
       if (patchCount === 2) {
         const rev3 = makeReviewPayload(3)
         rev3.regions[0].region_id = 'reg-rotated-3'
-        rev3.regions[0].status = 'MASKED'
+        rev3.regions[0].status = 'ACCEPTED'
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rev3) })
         return
       }
       if (patchCount === 3) {
         const rev4 = makeReviewPayload(4)
         rev4.regions[0].region_id = 'reg-rotated-4'
-        rev4.regions[0].status = 'MASKED'
+        rev4.regions[0].status = 'ACCEPTED'
         rev4.regions.push({
           region_id: 'srv-manual-4',
           page_number: 1,
@@ -886,7 +891,7 @@ test('UUID rotation keeps queued mutations alive, preserves manual selection acr
       }
       const rev5 = makeReviewPayload(5)
       rev5.regions[0].region_id = 'reg-rotated-5'
-      rev5.regions[0].status = 'MASKED'
+      rev5.regions[0].status = 'ACCEPTED'
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rev5) })
       return
     }
@@ -918,6 +923,7 @@ test('UUID rotation keeps queued mutations alive, preserves manual selection acr
 
   await expect.poll(() => patchCount).toBe(2)
   expect(sentRegionIds[1]).toEqual(['reg-rotated-2'])
+  await expect(page.locator('#keepField')).toBeVisible()
 
   await page.locator('#drawModeBtn').click()
   const svgBox = await page.locator('#studioSvg').boundingBox()
@@ -927,16 +933,216 @@ test('UUID rotation keeps queued mutations alive, preserves manual selection acr
   await page.mouse.up()
 
   await expect.poll(() => patchCount).toBe(3)
+  await expect(page.locator('#keepField')).toContainText('Xóa')
   await expect(page.locator('#undoBtn')).toBeEnabled()
   await page.locator('#undoBtn').click()
   await expect.poll(() => patchCount).toBe(4)
   expect(sentRegionIds[3]).toEqual(['reg-rotated-4'])
+  // Undo back to auto region preserves selected auto region
+  await expect(page.locator('#keepField')).toBeVisible()
+  await expect(page.locator('#keepField')).not.toContainText('Xóa')
 
   await page.locator('#sampleDocSelect').selectOption('doc-empty')
   await expect(page.locator('#sampleDocSelect')).toBeVisible()
   await expect(page.locator('#lockRevisionBtn')).toBeDisabled()
   await expect(page.locator('#lockGateReason')).toContainText('chưa có trang')
 
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('409 Conflict reload clears Undo history so old manual edits are not replayed', async ({
+  page,
+}) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [409])
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+
+  let patchCount = 0
+  await page.route('**/api/v1/documents', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ documents: [DOC_ITEM] }),
+    })
+  })
+  await page.route('**/api/v1/documents/doc-api-1/review', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(makeReviewPayload(patchCount > 0 ? 2 : 1)),
+      })
+      return
+    }
+    if (route.request().method() === 'PATCH') {
+      patchCount += 1
+      if (patchCount === 1) {
+        const rev2 = makeReviewPayload(2)
+        rev2.regions[0].status = 'ACCEPTED'
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rev2) })
+        return
+      }
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({ message: 'Revision conflict' }),
+      })
+      return
+    }
+    await route.abort()
+  })
+
+  await page.goto('/#studio')
+  await page.locator('#hideField').click()
+  await expect(page.locator('#undoBtn')).toBeEnabled()
+
+  await page.locator('#keepField').click()
+  await expect(page.locator('#reloadLatestBtn')).toBeVisible()
+  await page.locator('#reloadLatestBtn').click()
+  await expect(page.locator('#reloadLatestBtn')).toHaveCount(0)
+  await expect(page.locator('#undoBtn')).toBeDisabled()
+
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('Switching documents discards queued PATCH for the previous document instead of applying it to the new document', async ({
+  page,
+}) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [])
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+
+  let releaseDoc1Patch
+  const doc1PatchStarted = new Promise((resolve) => {
+    releaseDoc1Patch = resolve
+  })
+  let resolveDoc1Gate
+  const doc1Gate = new Promise((resolve) => {
+    resolveDoc1Gate = resolve
+  })
+
+  let doc1PatchCount = 0
+  let doc2PatchCount = 0
+
+  const doc1 = { ...DOC_ITEM, document_id: 'doc-api-1', title: 'Hồ sơ #1' }
+  const doc2 = { ...DOC_ITEM, document_id: 'doc-api-2', title: 'Hồ sơ #2' }
+
+  await page.route('**/api/v1/documents', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ documents: [doc1, doc2] }),
+    })
+  })
+  await page.route('**/api/v1/documents/doc-api-1/review', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(makeReviewPayload(1)),
+      })
+      return
+    }
+    if (route.request().method() === 'PATCH') {
+      doc1PatchCount += 1
+      releaseDoc1Patch()
+      await doc1Gate
+      const rev2 = makeReviewPayload(2)
+      rev2.regions[0].status = 'ACCEPTED'
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rev2) })
+      return
+    }
+    await route.abort()
+  })
+  await page.route('**/api/v1/documents/doc-api-2/review', async (route) => {
+    if (route.request().method() === 'GET') {
+      const p2 = makeReviewPayload(1)
+      p2.document_id = 'doc-api-2'
+      p2.title = 'Hồ sơ #2'
+      p2.regions[0].region_id = 'reg-doc2-1'
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(p2) })
+      return
+    }
+    if (route.request().method() === 'PATCH') {
+      doc2PatchCount += 1
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(makeReviewPayload(2)) })
+      return
+    }
+    await route.abort()
+  })
+
+  await page.goto('/#studio')
+  await page.locator('#hideField').click()
+  await doc1PatchStarted
+  // Queue a second mutation while doc1 PATCH #1 is in flight, then switch to doc2
+  await page.locator('#keepField').click()
+  await page.locator('#sampleDocSelect').selectOption('doc-api-2')
+  await expect(page.locator('#sampleDocSelect')).toHaveValue('doc-api-2')
+  resolveDoc1Gate()
+  await page.waitForTimeout(150)
+
+  expect(doc1PatchCount).toBe(1)
+  expect(doc2PatchCount).toBe(0)
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('Leaving workspace to #lp clears previous user session data before returning to #queue', async ({
+  page,
+}) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [])
+  await setCsrfCookie(page, 'test-csrf')
+  let activeUsername = 'reviewer_one'
+
+  await page.route('**/api/v1/auth/me', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        user_id: activeUsername,
+        username: activeUsername,
+        role: 'reviewer',
+        is_active: true,
+      }),
+    })
+  })
+  await page.route('**/api/v1/documents', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        documents:
+          activeUsername === 'reviewer_one'
+            ? [{ ...DOC_ITEM, filename: 'user1-secret.pdf' }]
+            : [{ ...DOC_ITEM, document_id: 'doc-2', filename: 'user2-clean.pdf' }],
+      }),
+    })
+  })
+  await page.route('**/api/v1/documents/*/review', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(makeReviewPayload(1)),
+    })
+  })
+
+  await page.goto('/#queue')
+  await expect(page.locator('#currentUserBadge')).toHaveText('reviewer_one')
+  await expect(page.locator('#view-queue')).toContainText('user1-secret.pdf')
+
+  await page.evaluate(() => {
+    location.hash = 'lp'
+  })
+  activeUsername = 'reviewer_two'
+  await page.evaluate(() => {
+    location.hash = 'queue'
+  })
+
+  await expect(page.locator('#currentUserBadge')).toHaveText('reviewer_two')
+  await expect(page.locator('#view-queue')).toContainText('user2-clean.pdf')
+  await expect(page.locator('#view-queue')).not.toContainText('user1-secret.pdf')
   expect(pageErrors).toEqual([])
   expect(unexpectedConsoleErrors).toEqual([])
 })
