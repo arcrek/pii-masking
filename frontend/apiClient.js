@@ -181,7 +181,10 @@ export async function apiRequest(path, { method = 'GET', body, formData } = {}) 
 
   const upperMethod = String(method || 'GET').trim().toUpperCase()
   const isLoginBootstrapRequest =
-    upperMethod === 'POST' && path === '/api/v1/auth/login' && formData === undefined
+    upperMethod === 'POST' &&
+    path === '/api/v1/auth/login' &&
+    body !== undefined &&
+    formData === undefined
   const headers = {}
   if (!SAFE_METHODS.has(upperMethod) && !isLoginBootstrapRequest) {
     const csrf = readCsrfToken()

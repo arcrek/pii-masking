@@ -220,10 +220,15 @@ function LoginPreview() {
   useEffect(() => {
     if (mockMode) return
     let cancelled = false
-    const params = new URLSearchParams(window.location.search)
-    const loggedOutParam = params.get('logged_out') === '1'
 
-    async function checkActiveSession() {
+    async function checkActiveSession({ fromBfCache = false } = {}) {
+      if (fromBfCache) {
+        setPassword('')
+        setNotice(null)
+        setCheckingSession(true)
+      }
+      const params = new URLSearchParams(window.location.search)
+      const loggedOutParam = params.get('logged_out') === '1'
       try {
         const user = await getCurrentUser()
         if (!cancelled && user) {
@@ -249,9 +254,17 @@ function LoginPreview() {
       }
     }
 
+    function handlePageShow(event) {
+      if (event.persisted) {
+        checkActiveSession({ fromBfCache: true })
+      }
+    }
+
     checkActiveSession()
+    window.addEventListener('pageshow', handlePageShow)
     return () => {
       cancelled = true
+      window.removeEventListener('pageshow', handlePageShow)
     }
   }, [mockMode])
 
@@ -281,7 +294,8 @@ function LoginPreview() {
     setNotice(null)
     try {
       await login({ username: trimmedUsername, password })
-      window.location.assign('/#queue')
+      setPassword('')
+      window.location.replace('/#queue')
     } catch (err) {
       setPassword('')
       setNotice({ type: 'error', text: mapLoginErrorMessage(err) })

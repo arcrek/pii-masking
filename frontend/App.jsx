@@ -199,6 +199,7 @@ export default function App() {
   const [loggingOut, setLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState(null)
   const [docsLoaded, setDocsLoaded] = useState(false)
+  const [sessionSyncToken, setSessionSyncToken] = useState(0)
   const [reloadToken, setReloadToken] = useState(0)
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 })
 
@@ -244,6 +245,7 @@ export default function App() {
     setSearch('')
     setMessage(null)
     setAdapterError(null)
+    setDocsLoaded(false)
     setAuthExpired(markAuthExpired)
   }
 
@@ -277,7 +279,7 @@ export default function App() {
       setAdapterError({ kind: 'auth', message: err.message })
       return
     }
-    if (authExpiredRef.current) return
+    if (authExpiredRef.current || loggingOutRef.current) return
     if (err instanceof ConflictError) {
       setAdapterError({ kind: 'conflict', message: err.message })
       notify(err.message)
@@ -308,6 +310,7 @@ export default function App() {
       ) {
         return
       }
+      clearHistory()
       syncActiveDoc(loaded, { prevRegions })
       setAuthExpired(false)
       setReloadToken((t) => t + 1)
@@ -364,22 +367,29 @@ export default function App() {
     function handlePageShow(event) {
       if (!event.persisted) return
       clearSessionPiiState({ markAuthExpired: false })
-      getCurrentUser()
-        .then((user) => {
-          if (user) setCurrentUser(user)
-        })
-        .catch(handleAdapterError)
+      setLogoutError(null)
+      if (Object.hasOwn(screens, location.hash.slice(1))) {
+        setSessionSyncToken((n) => n + 1)
+      }
     }
     window.addEventListener('pageshow', handlePageShow)
     return () => window.removeEventListener('pageshow', handlePageShow)
   }, [mockMode])
 
   useEffect(() => {
-    if (!isWorkspaceView || authExpiredRef.current || loggingOutRef.current) return
+    if (!isWorkspaceView) {
+      if (!mockMode) {
+        clearSessionPiiState({ markAuthExpired: false })
+        setLogoutError(null)
+      }
+      return
+    }
+    if (authExpiredRef.current || loggingOutRef.current) return
     let cancelled = false
     async function init() {
       try {
         if (!isMockMode()) {
+          setLogoutError(null)
           const user = await getCurrentUser()
           if (cancelled || authExpiredRef.current || loggingOutRef.current) return
           setCurrentUser(user)
@@ -421,7 +431,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [isWorkspaceView])
+  }, [isWorkspaceView, sessionSyncToken, mockMode])
 
   useEffect(() => {
     if (
@@ -455,7 +465,7 @@ export default function App() {
   }
 
   function handleDocumentUploaded(created) {
-    if (authExpiredRef.current || !created) return
+    if (authExpiredRef.current || loggingOutRef.current || !created) return
     setDocuments((docs) => [created, ...docs])
     if (!mockMode) {
       setDocList((list) => [created, ...list.filter((item) => item.id !== created.id)])
@@ -489,21 +499,31 @@ export default function App() {
   }
 
   function selectDoc(nextDocId) {
-    if (authExpiredRef.current) return
+    if (authExpiredRef.current || loggingOutRef.current) return
     clearHistory()
     activeDocIdRef.current = nextDocId
     setActiveDocId(nextDocId)
     fetchAndActivateDoc(nextDocId)
   }
 
-  const enqueueMutation = useCallback((buildPatch) => {
+  const enqueueMutation = useCallback((buildPatch, explicitDocId) => {
+    const queuedDocId = explicitDocId ?? activeDocIdRef.current
+    if (!queuedDocId || authExpiredRef.current || loggingOutRef.current) {
+      return commitQueueRef.current
+    }
     commitQueueRef.current = commitQueueRef.current
       .catch(() => {})
       .then(async () => {
         const current = activeDocRef.current
-        if (!current || authExpiredRef.current) return
-        const expectedDocId = current.id
-        if (activeDocIdRef.current !== expectedDocId) return
+        if (
+          !current ||
+          authExpiredRef.current ||
+          loggingOutRef.current ||
+          current.id !== queuedDocId ||
+          activeDocIdRef.current !== queuedDocId
+        ) {
+          return
+        }
         const patch = buildPatch(current)
         if (!patch) return
         const wasLocked = current.revisionStatus === 'LOCKED'
@@ -521,7 +541,13 @@ export default function App() {
           regions: patch.regions,
           reviewedPages: patch.reviewedPages,
         })
-        if (authExpiredRef.current || activeDocIdRef.current !== expectedDocId) return
+        if (
+          authExpiredRef.current ||
+          loggingOutRef.current ||
+          activeDocIdRef.current !== queuedDocId
+        ) {
+          return
+        }
         if (preSnapshot) {
           historyRef.current.undo = [
             ...historyRef.current.undo.slice(-(MAX_HISTORY_STEPS - 1)),
@@ -540,7 +566,7 @@ export default function App() {
                 : remapSelectedRegionId(patch.nextSelected, patch.regions, updated.regions)
               : remapSelectedRegionId(
                   selectedByDocRef.current[current.id],
-                  current.regions,
+                  patch.regions,
                   updated.regions,
                 )
           const next = { ...prev, [current.id]: nextSelected }
@@ -602,11 +628,27 @@ export default function App() {
       ) {
         return null
       }
+      let resolvedNextSelected = options.nextSelected
+      if (
+        resolvedNextSelected != null &&
+        options.baseRegions &&
+        !nextRegions.some((r) => r.id === resolvedNextSelected)
+      ) {
+        const nextResolved = resolveTargetRegionId(
+          resolvedNextSelected,
+          options.baseRegions,
+          current.regions,
+        )
+        resolvedNextSelected =
+          nextResolved.ok && nextRegions.some((r) => r.id === nextResolved.id)
+            ? nextResolved.id
+            : null
+      }
       return {
         regions: nextRegions,
         reviewedPages: nextReviewedPages,
         notifyText: options.notifyText,
-        nextSelected: options.nextSelected,
+        nextSelected: resolvedNextSelected,
         recordHistory: options.recordHistory !== false,
       }
     })
@@ -624,18 +666,29 @@ export default function App() {
           reviewedPages: { ...(current.reviewedPages || {}), [pageNumber]: true },
           recordHistory: false,
         }
-      }),
+      }, expectedDocId),
     [enqueueMutation],
   )
 
   function stepHistory(direction) {
+    const queuedDocId = activeDocIdRef.current
+    if (!queuedDocId || authExpiredRef.current || loggingOutRef.current) {
+      return commitQueueRef.current
+    }
     commitQueueRef.current = commitQueueRef.current
       .catch(() => {})
       .then(async () => {
         const current = activeDocRef.current
-        if (!current || current.revisionStatus === 'LOCKED' || authExpiredRef.current) return
-        const expectedDocId = current.id
-        if (activeDocIdRef.current !== expectedDocId) return
+        if (
+          !current ||
+          current.revisionStatus === 'LOCKED' ||
+          authExpiredRef.current ||
+          loggingOutRef.current ||
+          current.id !== queuedDocId ||
+          activeDocIdRef.current !== queuedDocId
+        ) {
+          return
+        }
         const sourceKey = direction === 'undo' ? 'undo' : 'redo'
         const targetKey = direction === 'undo' ? 'redo' : 'undo'
         const sourceStack = historyRef.current[sourceKey]
@@ -660,7 +713,13 @@ export default function App() {
           regions: remapped.regions,
           reviewedPages: targetSnapshot.reviewedPages,
         })
-        if (authExpiredRef.current || activeDocIdRef.current !== expectedDocId) return
+        if (
+          authExpiredRef.current ||
+          loggingOutRef.current ||
+          activeDocIdRef.current !== queuedDocId
+        ) {
+          return
+        }
         historyRef.current[sourceKey] = sourceStack.slice(0, -1)
         historyRef.current[targetKey] = [
           ...historyRef.current[targetKey].slice(-(MAX_HISTORY_STEPS - 1)),
@@ -672,7 +731,7 @@ export default function App() {
         const nextSelected =
           targetSnapshot.selected == null
             ? null
-            : remapSelectedRegionId(targetSnapshot.selected, remapped.regions, updated.regions)
+            : remapSelectedRegionId(targetSnapshot.selected, targetSnapshot.regions, updated.regions)
         setSelectedByDoc((prev) => {
           const next = { ...prev, [current.id]: nextSelected }
           selectedByDocRef.current = next
@@ -697,40 +756,74 @@ export default function App() {
   }
 
   function retryPage(pageNumber) {
+    const queuedDocId = activeDocIdRef.current
+    if (!queuedDocId || authExpiredRef.current || loggingOutRef.current) {
+      return commitQueueRef.current
+    }
     commitQueueRef.current = commitQueueRef.current
       .catch(() => {})
       .then(async () => {
         const current = activeDocRef.current
-        if (!current || authExpiredRef.current || loggingOutRef.current) return
-        const expectedDocId = current.id
-        if (activeDocIdRef.current !== expectedDocId) return
+        if (
+          !current ||
+          authExpiredRef.current ||
+          loggingOutRef.current ||
+          current.id !== queuedDocId ||
+          activeDocIdRef.current !== queuedDocId
+        ) {
+          return
+        }
         const prevRegions = current.regions
         const updated = await retryFailedPage(current.id, pageNumber)
-        if (authExpiredRef.current || loggingOutRef.current || activeDocIdRef.current !== expectedDocId) {
+        if (
+          authExpiredRef.current ||
+          loggingOutRef.current ||
+          activeDocIdRef.current !== queuedDocId
+        ) {
           return
         }
         clearHistory()
         setAdapterError(null)
         syncActiveDoc(updated, { prevRegions })
         setReloadToken((t) => t + 1)
-        notify(`Đã phân tích lại trang ${pageNumber}. Vui lòng kiểm tra trực quan.`)
+        notify(
+          mockMode
+            ? `Đã phân tích lại trang ${pageNumber}. Vui lòng kiểm tra trực quan.`
+            : `Đã xếp hàng phân tích lại trang ${pageNumber}.`,
+        )
       })
       .catch(handleAdapterError)
     return commitQueueRef.current
   }
 
   function lock() {
+    const queuedDocId = activeDocIdRef.current
+    if (!queuedDocId || authExpiredRef.current || loggingOutRef.current) {
+      return commitQueueRef.current
+    }
     commitQueueRef.current = commitQueueRef.current
       .catch(() => {})
       .then(async () => {
         const current = activeDocRef.current
-        if (!current || authExpiredRef.current) return
-        const expectedDocId = current.id
-        if (activeDocIdRef.current !== expectedDocId) return
+        if (
+          !current ||
+          authExpiredRef.current ||
+          loggingOutRef.current ||
+          current.id !== queuedDocId ||
+          activeDocIdRef.current !== queuedDocId
+        ) {
+          return
+        }
         const updated = await lockReviewRevision(current.id, {
           expectedRevisionNo: current.revisionNo,
         })
-        if (authExpiredRef.current || activeDocIdRef.current !== expectedDocId) return
+        if (
+          authExpiredRef.current ||
+          loggingOutRef.current ||
+          activeDocIdRef.current !== queuedDocId
+        ) {
+          return
+        }
         clearHistory()
         setAdapterError(null)
         syncActiveDoc(updated)

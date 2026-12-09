@@ -100,6 +100,9 @@ export function remapSelectedRegionId(selectedId, prevRegions, nextRegions) {
   const sig = regionMatchSignature(prevRegion)
   if (!sig) return null
 
+  const prevMatches = prevRegions.filter((r) => regionMatchSignature(r) === sig)
+  if (prevMatches.length !== 1) return null
+
   const matches = nextRegions.filter((r) => regionMatchSignature(r) === sig)
   return matches.length === 1 ? matches[0].id : null
 }
@@ -119,6 +122,9 @@ export function resolveTargetRegionId(targetId, baseRegions, currentRegions) {
   if (!baseRegion) return { ok: false, id: null }
   const sig = regionMatchSignature(baseRegion)
   if (!sig) return { ok: false, id: null }
+
+  const baseMatches = baseRegions.filter((r) => regionMatchSignature(r) === sig)
+  if (baseMatches.length !== 1) return { ok: false, id: null }
 
   const matches = currentRegions.filter((r) => regionMatchSignature(r) === sig)
   if (matches.length !== 1) return { ok: false, id: null }

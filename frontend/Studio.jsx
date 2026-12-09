@@ -509,6 +509,21 @@ export default function Studio({
                 )}
               </div>
             </div>
+            {adapterError && (
+              <div id="studioErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
+                <span>{adapterError.message}</span>
+                {adapterError.kind === 'conflict' && (
+                  <button
+                    type="button"
+                    id="reloadLatestBtn"
+                    className="btn btn--secondary btn--sm"
+                    onClick={onReloadLatest}
+                  >
+                    Tải lại phiên bản mới nhất
+                  </button>
+                )}
+              </div>
+            )}
             <div className="studio-canvas-scroll">
               <p>Hồ sơ chưa có trang hiển thị.</p>
             </div>
