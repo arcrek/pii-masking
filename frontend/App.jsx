@@ -18,6 +18,13 @@ import {
   retryFailedPage,
   saveReviewDecisions,
 } from './reviewAdapter'
+import { getCurrentUser, logout } from './authAdapter'
+import { readCsrfToken } from './apiClient'
+import {
+  remapSelectedRegionId,
+  remapSnapshotRegionsForCurrent,
+  resolveTargetRegionId,
+} from './regionHelpers'
 import { MAX_HISTORY_STEPS } from './studioShortcuts'
 
 const DEFAULT_DOC_ID = 'sample-multipage-vn'
@@ -34,7 +41,7 @@ function subscribe(callback) {
   return () => window.removeEventListener('hashchange', callback)
 }
 
-function Header({ view, documents, pending, white, toggleTheme }) {
+function Header({ view, documents, pending, white, toggleTheme, mockMode, currentUser, loggingOut, onLogout }) {
   const dialog = useRef(null)
   const [query, setQuery] = useState('')
   function open() {
@@ -93,6 +100,22 @@ function Header({ view, documents, pending, white, toggleTheme }) {
           ))}
         </nav>
         <div className="topbar__right">
+          {!mockMode && currentUser && (
+            <>
+              <span id="currentUserBadge" className="user-session-badge">
+                {currentUser.username}
+              </span>
+              <button
+                type="button"
+                id="logoutBtn"
+                className="btn btn--secondary btn--sm"
+                disabled={loggingOut}
+                onClick={onLogout}
+              >
+                {loggingOut ? 'Đang đăng xuất...' : 'Đăng xuất'}
+              </button>
+            </>
+          )}
           <button
             type="button"
             id="openCmdBtn"
@@ -172,6 +195,9 @@ export default function App() {
   const [message, setMessage] = useState(null)
   const [adapterError, setAdapterError] = useState(null)
   const [authExpired, setAuthExpired] = useState(false)
+  const [currentUser, setCurrentUser] = useState(null)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState(null)
   const [docsLoaded, setDocsLoaded] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 })
@@ -183,6 +209,7 @@ export default function App() {
   const historyRef = useRef({ undo: [], redo: [] })
   const commitQueueRef = useRef(Promise.resolve())
   const authExpiredRef = useRef(false)
+  const loggingOutRef = useRef(false)
   const mockMode = isMockMode()
 
   function syncHistoryCounts() {
@@ -201,12 +228,39 @@ export default function App() {
     return JSON.parse(JSON.stringify(regions))
   }
 
-  function syncActiveDoc(doc) {
+  function clearSessionPiiState({ markAuthExpired = true } = {}) {
+    authExpiredRef.current = markAuthExpired
+    loadSeqRef.current += 1
+    activeDocRef.current = null
+    activeDocIdRef.current = ''
+    selectedByDocRef.current = {}
+    clearHistory()
+    setActiveDoc(null)
+    setActiveDocId('')
+    setDocList([])
+    setDocuments([])
+    setSelectedByDoc({})
+    setCurrentUser(null)
+    setSearch('')
+    setMessage(null)
+    setAdapterError(null)
+    setAuthExpired(markAuthExpired)
+  }
+
+  function syncActiveDoc(doc, { prevRegions = null } = {}) {
     activeDocRef.current = doc
     setActiveDoc(doc)
     if (doc) {
       setSelectedByDoc((prev) => {
         if (Object.hasOwn(prev, doc.id)) {
+          if (prevRegions) {
+            const remapped = remapSelectedRegionId(prev[doc.id], prevRegions, doc.regions)
+            if (remapped !== prev[doc.id]) {
+              const next = { ...prev, [doc.id]: remapped }
+              selectedByDocRef.current = next
+              return next
+            }
+          }
           selectedByDocRef.current = prev
           return prev
         }
@@ -219,19 +273,7 @@ export default function App() {
 
   function handleAdapterError(err) {
     if (err instanceof AuthError) {
-      authExpiredRef.current = true
-      loadSeqRef.current += 1
-      activeDocRef.current = null
-      activeDocIdRef.current = ''
-      selectedByDocRef.current = {}
-      clearHistory()
-      setActiveDoc(null)
-      setActiveDocId('')
-      setDocList([])
-      setDocuments([])
-      setSelectedByDoc({})
-      setMessage(null)
-      setAuthExpired(true)
+      clearSessionPiiState({ markAuthExpired: true })
       setAdapterError({ kind: 'auth', message: err.message })
       return
     }
@@ -252,32 +294,98 @@ export default function App() {
   }
 
   async function fetchAndActivateDoc(docId) {
-    if (!docId || authExpiredRef.current) return
+    if (!docId || authExpiredRef.current || loggingOutRef.current) return
     const seq = ++loadSeqRef.current
+    const prevRegions = activeDocRef.current?.id === docId ? activeDocRef.current.regions : null
     try {
       setAdapterError(null)
       const loaded = await loadReviewDocument(docId)
-      if (authExpiredRef.current || seq !== loadSeqRef.current || activeDocIdRef.current !== docId) {
+      if (
+        authExpiredRef.current ||
+        loggingOutRef.current ||
+        seq !== loadSeqRef.current ||
+        activeDocIdRef.current !== docId
+      ) {
         return
       }
-      syncActiveDoc(loaded)
+      syncActiveDoc(loaded, { prevRegions })
       setAuthExpired(false)
       setReloadToken((t) => t + 1)
     } catch (err) {
-      if (authExpiredRef.current || seq !== loadSeqRef.current || activeDocIdRef.current !== docId) {
+      if (
+        authExpiredRef.current ||
+        loggingOutRef.current ||
+        seq !== loadSeqRef.current ||
+        activeDocIdRef.current !== docId
+      ) {
         return
       }
       handleAdapterError(err)
     }
   }
 
+  async function handleLogout() {
+    if (mockMode || loggingOutRef.current) return
+    loadSeqRef.current += 1
+    loggingOutRef.current = true
+    setLoggingOut(true)
+    setLogoutError(null)
+    try {
+      if (!readCsrfToken()) {
+        await getCurrentUser()
+      }
+      try {
+        await logout()
+      } catch (err) {
+        if (err instanceof ForbiddenError) {
+          await getCurrentUser()
+          await logout()
+        } else {
+          throw err
+        }
+      }
+      clearSessionPiiState({ markAuthExpired: true })
+      window.location.replace('/login/?logged_out=1')
+    } catch (err) {
+      if (err instanceof AuthError) {
+        clearSessionPiiState({ markAuthExpired: true })
+        window.location.replace('/login/?logged_out=1')
+        return
+      }
+      clearSessionPiiState({ markAuthExpired: false })
+      loggingOutRef.current = false
+      setLoggingOut(false)
+      setLogoutError('Chưa thể kết thúc phiên trên máy chủ — vui lòng thử đăng xuất lại.')
+    }
+  }
+
   useEffect(() => {
-    if (!isWorkspaceView || authExpiredRef.current) return
+    if (mockMode) return
+    function handlePageShow(event) {
+      if (!event.persisted) return
+      clearSessionPiiState({ markAuthExpired: false })
+      getCurrentUser()
+        .then((user) => {
+          if (user) setCurrentUser(user)
+        })
+        .catch(handleAdapterError)
+    }
+    window.addEventListener('pageshow', handlePageShow)
+    return () => window.removeEventListener('pageshow', handlePageShow)
+  }, [mockMode])
+
+  useEffect(() => {
+    if (!isWorkspaceView || authExpiredRef.current || loggingOutRef.current) return
     let cancelled = false
     async function init() {
       try {
+        if (!isMockMode()) {
+          const user = await getCurrentUser()
+          if (cancelled || authExpiredRef.current || loggingOutRef.current) return
+          setCurrentUser(user)
+        }
         const list = await listReviewDocuments()
-        if (cancelled || authExpiredRef.current) return
+        if (cancelled || authExpiredRef.current || loggingOutRef.current) return
         setDocList(list)
         if (!isMockMode()) {
           setDocuments(list)
@@ -292,11 +400,18 @@ export default function App() {
           return
         }
         const loaded = await loadReviewDocument(initialId)
-        if (cancelled || authExpiredRef.current || activeDocIdRef.current !== initialId) return
+        if (
+          cancelled ||
+          authExpiredRef.current ||
+          loggingOutRef.current ||
+          activeDocIdRef.current !== initialId
+        ) {
+          return
+        }
         syncActiveDoc(loaded)
         setDocsLoaded(true)
       } catch (err) {
-        if (!cancelled && !authExpiredRef.current) {
+        if (!cancelled && !authExpiredRef.current && !loggingOutRef.current) {
           setDocsLoaded(true)
           handleAdapterError(err)
         }
@@ -417,13 +532,21 @@ export default function App() {
         }
         setAdapterError(null)
         syncActiveDoc(updated)
-        if (patch.nextSelected !== undefined) {
-          setSelectedByDoc((prev) => {
-            const next = { ...prev, [current.id]: patch.nextSelected }
-            selectedByDocRef.current = next
-            return next
-          })
-        }
+        setSelectedByDoc((prev) => {
+          const nextSelected =
+            patch.nextSelected !== undefined
+              ? patch.nextSelected == null
+                ? null
+                : remapSelectedRegionId(patch.nextSelected, patch.regions, updated.regions)
+              : remapSelectedRegionId(
+                  selectedByDocRef.current[current.id],
+                  current.regions,
+                  updated.regions,
+                )
+          const next = { ...prev, [current.id]: nextSelected }
+          selectedByDocRef.current = next
+          return next
+        })
         if (wasLocked) {
           notify('Bản khóa cũ đã hết hiệu lực vì có chỉnh sửa mới — hãy khóa lại trước khi xuất.')
         } else if (patch.notifyText) {
@@ -436,8 +559,21 @@ export default function App() {
 
   function setRegions(updater, options = {}) {
     return enqueueMutation((current) => {
+      let resolvedTargetId = options.targetId
+      if (options.targetId !== undefined) {
+        const resolved = resolveTargetRegionId(
+          options.targetId,
+          options.baseRegions || current.regions,
+          current.regions,
+        )
+        if (!resolved.ok) {
+          notify('Vùng đã thay đổi do đồng bộ — vui lòng thao tác lại.')
+          return null
+        }
+        resolvedTargetId = resolved.id
+      }
       const nextRegions =
-        typeof updater === 'function' ? updater(current.regions) : updater
+        typeof updater === 'function' ? updater(current.regions, resolvedTargetId) : updater
       const nextReviewedPages = { ...(current.reviewedPages || {}) }
       if (options.invalidateChangedPages) {
         const skipPage = options.skipPageInvalidation
@@ -513,9 +649,15 @@ export default function App() {
           reviewedPages: { ...(current.reviewedPages || {}) },
           selected: selectedByDocRef.current[current.id] ?? null,
         }
+        const remapped = remapSnapshotRegionsForCurrent(targetSnapshot.regions, current.regions)
+        if (!remapped.ok) {
+          clearHistory()
+          notify('Lịch sử hoàn tác không còn khớp với phiên bản mới — vui lòng thao tác lại.')
+          return
+        }
         const updated = await saveReviewDecisions(current.id, {
           expectedRevisionNo: current.revisionNo,
-          regions: targetSnapshot.regions,
+          regions: remapped.regions,
           reviewedPages: targetSnapshot.reviewedPages,
         })
         if (authExpiredRef.current || activeDocIdRef.current !== expectedDocId) return
@@ -527,8 +669,12 @@ export default function App() {
         syncHistoryCounts()
         setAdapterError(null)
         syncActiveDoc(updated)
+        const nextSelected =
+          targetSnapshot.selected == null
+            ? null
+            : remapSelectedRegionId(targetSnapshot.selected, remapped.regions, updated.regions)
         setSelectedByDoc((prev) => {
-          const next = { ...prev, [current.id]: targetSnapshot.selected }
+          const next = { ...prev, [current.id]: nextSelected }
           selectedByDocRef.current = next
           return next
         })
@@ -555,14 +701,17 @@ export default function App() {
       .catch(() => {})
       .then(async () => {
         const current = activeDocRef.current
-        if (!current || authExpiredRef.current) return
+        if (!current || authExpiredRef.current || loggingOutRef.current) return
         const expectedDocId = current.id
         if (activeDocIdRef.current !== expectedDocId) return
+        const prevRegions = current.regions
         const updated = await retryFailedPage(current.id, pageNumber)
-        if (authExpiredRef.current || activeDocIdRef.current !== expectedDocId) return
+        if (authExpiredRef.current || loggingOutRef.current || activeDocIdRef.current !== expectedDocId) {
+          return
+        }
         clearHistory()
         setAdapterError(null)
-        syncActiveDoc(updated)
+        syncActiveDoc(updated, { prevRegions })
         setReloadToken((t) => t + 1)
         notify(`Đã phân tích lại trang ${pageNumber}. Vui lòng kiểm tra trực quan.`)
       })
@@ -595,14 +744,16 @@ export default function App() {
 
   const activeRegions = activeDoc?.regions || []
   const selected = selectedByDoc[activeDocId] ?? null
+  const workspaceAllowed = mockMode || (Boolean(currentUser) && !authExpired && !loggingOut)
 
   if (!Object.hasOwn(screens, view)) return <Landing />
   return (
     <div className="app-shell">
       <div className="app-workspace">
         <Header
-          {...{ view, white }}
+          {...{ view, white, mockMode, currentUser, loggingOut }}
           toggleTheme={() => setWhite(!white)}
+          onLogout={handleLogout}
           documents={documents.length}
           pending={activeRegions.filter((item) => item.status === 'pending').length}
         />
@@ -615,7 +766,32 @@ export default function App() {
               </a>
             </div>
           )}
-          {view === 'queue' && !authExpired && (
+          {logoutError && (
+            <div id="logoutErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
+              <span>{logoutError}</span>
+              <button
+                type="button"
+                id="retryLogoutBtn"
+                className="btn btn--primary btn--sm"
+                onClick={handleLogout}
+              >
+                Thử đăng xuất lại
+              </button>
+            </div>
+          )}
+          {!workspaceAllowed && !authExpired && !logoutError && (
+            <section className="view-section" aria-busy={!adapterError}>
+              <div className="page-container">
+                {adapterError && (
+                  <div id="authCheckErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
+                    <span>{adapterError.message}</span>
+                  </div>
+                )}
+                {!adapterError && <p>Đang xác thực phiên làm việc...</p>}
+              </div>
+            </section>
+          )}
+          {view === 'queue' && workspaceAllowed && (
             <Queue
               {...{ documents, search, setSearch, filter, setFilter, ttl, notify }}
               accepted={activeRegions.filter((item) => item.status === 'accepted').length}
@@ -626,7 +802,7 @@ export default function App() {
               onOpenDocument={handleOpenQueueDocument}
             />
           )}
-          {view === 'studio' && !authExpired && (
+          {view === 'studio' && workspaceAllowed && (
             activeDoc ? (
               <Studio
                 doc={activeDoc}
@@ -669,7 +845,7 @@ export default function App() {
               </section>
             )
           )}
-          {view === 'dlp' && !authExpired && (
+          {view === 'dlp' && workspaceAllowed && (
             <Dlp
               revision={activeDoc?.lockedRevision || null}
               activeDocId={activeDocId}
@@ -679,7 +855,7 @@ export default function App() {
               notify={notify}
             />
           )}
-          {view === 'policy' && !authExpired && (
+          {view === 'policy' && workspaceAllowed && (
             <Policy {...{ ttl, setTtl, switches, setSwitches, notify }} />
           )}
         </main>

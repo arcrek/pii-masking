@@ -380,6 +380,9 @@ export async function lockReviewRevision(docId, { expectedRevisionNo }) {
     if (expectedRevisionNo !== state.revisionNo) {
       throw new ConflictError()
     }
+    if (!Array.isArray(state.pages) || state.pages.length === 0) {
+      throw new ValidationError('Chưa thể khóa: Tài liệu chưa có trang được phân tích.')
+    }
     const failedPage = state.pages.find((p) => p.quality === 'FAILED')
     if (failedPage) {
       throw new ValidationError(`Không thể khóa: Trang ${failedPage.pageNumber} đang bị lỗi phân tích.`)
