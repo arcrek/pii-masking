@@ -9,7 +9,7 @@ plan: ../261209-0312-fe01-auth-and-pr37-integration/plan.md
 
 ## Tóm tắt quyết định đã chốt (`/akk-advise`)
 
-1. **Hành vi trang `/login/` khi đã đăng nhập:** Tự động kiểm tra `GET /api/v1/auth/me`; nếu phiên còn hiệu lực (và không phải vừa bấm đăng xuất `?logged_out=1`), tự chuyển hướng thẳng sang `/#queue`.
+1. **Hành vi trang `/login/` khi đã đăng nhập:** Luôn gọi `GET /api/v1/auth/me` khi mount (ngay cả khi có `?logged_out=1`); nếu phiên còn hiệu lực (`200`), tự động chuyển hướng thẳng sang `/#queue`; chỉ hiển thị thông báo đã đăng xuất và xóa `?logged_out=1` khi `/auth/me` xác nhận `401`.
 2. **Xử lý xoay UUID `region_id` qua các revision của PR #37:** Giữ PR hoàn toàn trong `frontend/` — tạo hàm thuần đối chiếu vùng theo chữ ký ổn định `(provenance, pageNumber, canonicalGroup, visualRects)` kèm cơ chế **fail-closed** xóa lịch sử Undo/Redo nếu gặp ca trùng không phân định được 1-1; đồng thời đề xuất `SE2` (`@RalfRicardo`) bổ sung `entity_id: Optional[str]` vào `ReviewRegionDTO` trong tuần tới.
 3. **Đồng bộ kho làm việc cục bộ:** Cập nhật trực tiếp tại `<repo-root>` (giữ remote cũ dưới tên `ralf`, trỏ `origin` về `arcrek/pii-masking`, bảo toàn 2 `stash` và nhánh `backup/main-before-arcrek-20261127`), kéo `main` mới nhất (`7bb689c`) và tách nhánh `feat/fe01-auth-and-api-integration`.
 
