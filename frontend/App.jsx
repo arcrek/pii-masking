@@ -211,6 +211,8 @@ export default function App() {
   const commitQueueRef = useRef(Promise.resolve())
   const authExpiredRef = useRef(false)
   const loggingOutRef = useRef(false)
+  const sessionEpochRef = useRef(0)
+  const currentUserRef = useRef(null)
   const mockMode = isMockMode()
 
   function syncHistoryCounts() {
@@ -230,11 +232,13 @@ export default function App() {
   }
 
   function clearSessionPiiState({ markAuthExpired = true } = {}) {
+    sessionEpochRef.current += 1
     authExpiredRef.current = markAuthExpired
     loadSeqRef.current += 1
     activeDocRef.current = null
     activeDocIdRef.current = ''
     selectedByDocRef.current = {}
+    currentUserRef.current = null
     clearHistory()
     setActiveDoc(null)
     setActiveDocId('')
@@ -255,13 +259,17 @@ export default function App() {
     if (doc) {
       setSelectedByDoc((prev) => {
         if (Object.hasOwn(prev, doc.id)) {
+          let nextId = prev[doc.id]
           if (prevRegions) {
-            const remapped = remapSelectedRegionId(prev[doc.id], prevRegions, doc.regions)
-            if (remapped !== prev[doc.id]) {
-              const next = { ...prev, [doc.id]: remapped }
-              selectedByDocRef.current = next
-              return next
-            }
+            nextId = remapSelectedRegionId(nextId, prevRegions, doc.regions)
+          }
+          if (nextId != null && !doc.regions.some((r) => r.id === nextId)) {
+            nextId = doc.regions[0]?.id ?? null
+          }
+          if (nextId !== prev[doc.id]) {
+            const next = { ...prev, [doc.id]: nextId }
+            selectedByDocRef.current = next
+            return next
           }
           selectedByDocRef.current = prev
           return prev
@@ -298,11 +306,13 @@ export default function App() {
   async function fetchAndActivateDoc(docId) {
     if (!docId || authExpiredRef.current || loggingOutRef.current) return
     const seq = ++loadSeqRef.current
+    const queuedEpoch = sessionEpochRef.current
     const prevRegions = activeDocRef.current?.id === docId ? activeDocRef.current.regions : null
     try {
       setAdapterError(null)
       const loaded = await loadReviewDocument(docId)
       if (
+        queuedEpoch !== sessionEpochRef.current ||
         authExpiredRef.current ||
         loggingOutRef.current ||
         seq !== loadSeqRef.current ||
@@ -316,6 +326,7 @@ export default function App() {
       setReloadToken((t) => t + 1)
     } catch (err) {
       if (
+        queuedEpoch !== sessionEpochRef.current ||
         authExpiredRef.current ||
         loggingOutRef.current ||
         seq !== loadSeqRef.current ||
@@ -324,6 +335,14 @@ export default function App() {
         return
       }
       handleAdapterError(err)
+    }
+  }
+
+  function broadcastSessionEvent() {
+    try {
+      localStorage.setItem('pii-auth-session-event', String(Date.now()))
+    } catch {
+      // Best-effort cross-tab signal.
     }
   }
 
@@ -348,10 +367,12 @@ export default function App() {
         }
       }
       clearSessionPiiState({ markAuthExpired: true })
+      broadcastSessionEvent()
       window.location.replace('/login/?logged_out=1')
     } catch (err) {
       if (err instanceof AuthError) {
         clearSessionPiiState({ markAuthExpired: true })
+        broadcastSessionEvent()
         window.location.replace('/login/?logged_out=1')
         return
       }
@@ -366,14 +387,54 @@ export default function App() {
     if (mockMode) return
     function handlePageShow(event) {
       if (!event.persisted) return
+      loggingOutRef.current = false
+      setLoggingOut(false)
       clearSessionPiiState({ markAuthExpired: false })
       setLogoutError(null)
       if (Object.hasOwn(screens, location.hash.slice(1))) {
         setSessionSyncToken((n) => n + 1)
       }
     }
+    function handleStorage(event) {
+      if (event.key !== 'pii-auth-session-event') return
+      if (!Object.hasOwn(screens, location.hash.slice(1))) return
+      loggingOutRef.current = false
+      setLoggingOut(false)
+      clearSessionPiiState({ markAuthExpired: false })
+      setLogoutError(null)
+      setSessionSyncToken((n) => n + 1)
+    }
+    function handleVisibilityChange() {
+      if (document.visibilityState !== 'visible') return
+      if (authExpiredRef.current || loggingOutRef.current) return
+      if (!Object.hasOwn(screens, location.hash.slice(1))) return
+      const activeUser = currentUserRef.current
+      if (!activeUser) return
+      const checkEpoch = sessionEpochRef.current
+      getCurrentUser()
+        .then((user) => {
+          if (checkEpoch !== sessionEpochRef.current || loggingOutRef.current) return
+          if (!user || user.user_id !== activeUser.user_id) {
+            clearSessionPiiState({ markAuthExpired: false })
+            setLogoutError(null)
+            setSessionSyncToken((n) => n + 1)
+          }
+        })
+        .catch((err) => {
+          if (checkEpoch !== sessionEpochRef.current || loggingOutRef.current) return
+          if (err instanceof AuthError) {
+            handleAdapterError(err)
+          }
+        })
+    }
     window.addEventListener('pageshow', handlePageShow)
-    return () => window.removeEventListener('pageshow', handlePageShow)
+    window.addEventListener('storage', handleStorage)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      window.removeEventListener('pageshow', handlePageShow)
+      window.removeEventListener('storage', handleStorage)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
   }, [mockMode])
 
   useEffect(() => {
@@ -386,12 +447,21 @@ export default function App() {
     }
     if (authExpiredRef.current || loggingOutRef.current) return
     let cancelled = false
+    const initEpoch = sessionEpochRef.current
     async function init() {
       try {
         if (!isMockMode()) {
           setLogoutError(null)
           const user = await getCurrentUser()
-          if (cancelled || authExpiredRef.current || loggingOutRef.current) return
+          if (
+            cancelled ||
+            initEpoch !== sessionEpochRef.current ||
+            authExpiredRef.current ||
+            loggingOutRef.current
+          ) {
+            return
+          }
+          currentUserRef.current = user
           setCurrentUser(user)
         }
         const list = await listReviewDocuments()
@@ -508,6 +578,7 @@ export default function App() {
 
   const enqueueMutation = useCallback((buildPatch, explicitDocId) => {
     const queuedDocId = explicitDocId ?? activeDocIdRef.current
+    const queuedEpoch = sessionEpochRef.current
     if (!queuedDocId || authExpiredRef.current || loggingOutRef.current) {
       return commitQueueRef.current
     }
@@ -517,6 +588,7 @@ export default function App() {
         const current = activeDocRef.current
         if (
           !current ||
+          queuedEpoch !== sessionEpochRef.current ||
           authExpiredRef.current ||
           loggingOutRef.current ||
           current.id !== queuedDocId ||
@@ -542,13 +614,16 @@ export default function App() {
           reviewedPages: patch.reviewedPages,
         })
         if (
+          queuedEpoch !== sessionEpochRef.current ||
           authExpiredRef.current ||
           loggingOutRef.current ||
           activeDocIdRef.current !== queuedDocId
         ) {
           return
         }
-        if (preSnapshot) {
+        if (updated.revisionNo !== current.revisionNo + 1) {
+          clearHistory()
+        } else if (preSnapshot) {
           historyRef.current.undo = [
             ...historyRef.current.undo.slice(-(MAX_HISTORY_STEPS - 1)),
             preSnapshot,
@@ -579,11 +654,15 @@ export default function App() {
           notify(patch.notifyText)
         }
       })
-      .catch(handleAdapterError)
+      .catch((err) => {
+        if (queuedEpoch !== sessionEpochRef.current) return
+        if (!(err instanceof AuthError) && activeDocIdRef.current !== queuedDocId) return
+        handleAdapterError(err)
+      })
     return commitQueueRef.current
   }, [])
 
-  function setRegions(updater, options = {}) {
+  function setRegions(updater, options = {}, explicitDocId) {
     return enqueueMutation((current) => {
       let resolvedTargetId = options.targetId
       if (options.targetId !== undefined) {
@@ -651,7 +730,7 @@ export default function App() {
         nextSelected: resolvedNextSelected,
         recordHistory: options.recordHistory !== false,
       }
-    })
+    }, explicitDocId)
   }
 
   const markPageViewed = useCallback(
@@ -670,8 +749,9 @@ export default function App() {
     [enqueueMutation],
   )
 
-  function stepHistory(direction) {
-    const queuedDocId = activeDocIdRef.current
+  function stepHistory(direction, explicitDocId) {
+    const queuedDocId = explicitDocId ?? activeDocIdRef.current
+    const queuedEpoch = sessionEpochRef.current
     if (!queuedDocId || authExpiredRef.current || loggingOutRef.current) {
       return commitQueueRef.current
     }
@@ -682,6 +762,7 @@ export default function App() {
         if (
           !current ||
           current.revisionStatus === 'LOCKED' ||
+          queuedEpoch !== sessionEpochRef.current ||
           authExpiredRef.current ||
           loggingOutRef.current ||
           current.id !== queuedDocId ||
@@ -714,18 +795,23 @@ export default function App() {
           reviewedPages: targetSnapshot.reviewedPages,
         })
         if (
+          queuedEpoch !== sessionEpochRef.current ||
           authExpiredRef.current ||
           loggingOutRef.current ||
           activeDocIdRef.current !== queuedDocId
         ) {
           return
         }
-        historyRef.current[sourceKey] = sourceStack.slice(0, -1)
-        historyRef.current[targetKey] = [
-          ...historyRef.current[targetKey].slice(-(MAX_HISTORY_STEPS - 1)),
-          currentSnapshot,
-        ]
-        syncHistoryCounts()
+        if (updated.revisionNo !== current.revisionNo + 1) {
+          clearHistory()
+        } else {
+          historyRef.current[sourceKey] = sourceStack.slice(0, -1)
+          historyRef.current[targetKey] = [
+            ...historyRef.current[targetKey].slice(-(MAX_HISTORY_STEPS - 1)),
+            currentSnapshot,
+          ]
+          syncHistoryCounts()
+        }
         setAdapterError(null)
         syncActiveDoc(updated)
         const nextSelected =
@@ -743,20 +829,25 @@ export default function App() {
             : 'Đã làm lại thao tác vừa hoàn tác.',
         )
       })
-      .catch(handleAdapterError)
+      .catch((err) => {
+        if (queuedEpoch !== sessionEpochRef.current) return
+        if (!(err instanceof AuthError) && activeDocIdRef.current !== queuedDocId) return
+        handleAdapterError(err)
+      })
     return commitQueueRef.current
   }
 
-  function undo() {
-    return stepHistory('undo')
+  function undo(explicitDocId) {
+    return stepHistory('undo', explicitDocId)
   }
 
-  function redo() {
-    return stepHistory('redo')
+  function redo(explicitDocId) {
+    return stepHistory('redo', explicitDocId)
   }
 
-  function retryPage(pageNumber) {
-    const queuedDocId = activeDocIdRef.current
+  function retryPage(pageNumber, explicitDocId) {
+    const queuedDocId = explicitDocId ?? activeDocIdRef.current
+    const queuedEpoch = sessionEpochRef.current
     if (!queuedDocId || authExpiredRef.current || loggingOutRef.current) {
       return commitQueueRef.current
     }
@@ -766,6 +857,7 @@ export default function App() {
         const current = activeDocRef.current
         if (
           !current ||
+          queuedEpoch !== sessionEpochRef.current ||
           authExpiredRef.current ||
           loggingOutRef.current ||
           current.id !== queuedDocId ||
@@ -776,6 +868,7 @@ export default function App() {
         const prevRegions = current.regions
         const updated = await retryFailedPage(current.id, pageNumber)
         if (
+          queuedEpoch !== sessionEpochRef.current ||
           authExpiredRef.current ||
           loggingOutRef.current ||
           activeDocIdRef.current !== queuedDocId
@@ -792,12 +885,17 @@ export default function App() {
             : `Đã xếp hàng phân tích lại trang ${pageNumber}.`,
         )
       })
-      .catch(handleAdapterError)
+      .catch((err) => {
+        if (queuedEpoch !== sessionEpochRef.current) return
+        if (!(err instanceof AuthError) && activeDocIdRef.current !== queuedDocId) return
+        handleAdapterError(err)
+      })
     return commitQueueRef.current
   }
 
-  function lock() {
-    const queuedDocId = activeDocIdRef.current
+  function lock(explicitDocId) {
+    const queuedDocId = explicitDocId ?? activeDocIdRef.current
+    const queuedEpoch = sessionEpochRef.current
     if (!queuedDocId || authExpiredRef.current || loggingOutRef.current) {
       return commitQueueRef.current
     }
@@ -807,6 +905,7 @@ export default function App() {
         const current = activeDocRef.current
         if (
           !current ||
+          queuedEpoch !== sessionEpochRef.current ||
           authExpiredRef.current ||
           loggingOutRef.current ||
           current.id !== queuedDocId ||
@@ -818,6 +917,7 @@ export default function App() {
           expectedRevisionNo: current.revisionNo,
         })
         if (
+          queuedEpoch !== sessionEpochRef.current ||
           authExpiredRef.current ||
           loggingOutRef.current ||
           activeDocIdRef.current !== queuedDocId
@@ -831,7 +931,11 @@ export default function App() {
         const revLabel = updated.lockedRevision?.id ?? `#${updated.revisionNo}`
         notify('Đã khóa bản ghi ' + revLabel + ' và chuyển sang Cổng DLP.')
       })
-      .catch(handleAdapterError)
+      .catch((err) => {
+        if (queuedEpoch !== sessionEpochRef.current) return
+        if (!(err instanceof AuthError) && activeDocIdRef.current !== queuedDocId) return
+        handleAdapterError(err)
+      })
     return commitQueueRef.current
   }
 
@@ -901,24 +1005,25 @@ export default function App() {
                 doc={activeDoc}
                 docList={docList}
                 activeDocId={activeDocId}
+                isSwitchingDoc={activeDoc.id !== activeDocId}
                 onSelectDoc={selectDoc}
                 entities={activeRegions}
-                setEntities={setRegions}
+                setEntities={(updater, options) => setRegions(updater, options, activeDoc.id)}
                 selected={selected}
                 setSelected={setSelected}
                 stamp={stamp}
                 setStamp={setStamp}
                 onMarkPageViewed={markPageViewed}
-                onRetryFailedPage={retryPage}
+                onRetryFailedPage={(pageNo) => retryPage(pageNo, activeDoc.id)}
                 canUndo={historyCounts.undo > 0 && activeDoc.revisionStatus !== 'LOCKED'}
                 canRedo={historyCounts.redo > 0 && activeDoc.revisionStatus !== 'LOCKED'}
-                onUndo={undo}
-                onRedo={redo}
+                onUndo={() => undo(activeDoc.id)}
+                onRedo={() => redo(activeDoc.id)}
                 adapterError={adapterError}
                 onReloadLatest={() => fetchAndActivateDoc(activeDocId)}
                 reloadToken={reloadToken}
                 isMockMode={mockMode}
-                lock={lock}
+                lock={() => lock(activeDoc.id)}
                 notify={notify}
               />
             ) : (

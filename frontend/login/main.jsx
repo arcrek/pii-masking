@@ -295,6 +295,11 @@ function LoginPreview() {
     try {
       await login({ username: trimmedUsername, password })
       setPassword('')
+      try {
+        localStorage.setItem('pii-auth-session-event', String(Date.now()))
+      } catch {
+        // Storage event broadcast is best-effort.
+      }
       window.location.replace('/#queue')
     } catch (err) {
       setPassword('')

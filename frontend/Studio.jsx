@@ -35,6 +35,7 @@ export default function Studio({
   onReloadLatest,
   reloadToken = 0,
   isMockMode,
+  isSwitchingDoc = false,
   lock,
   notify,
 }) {
@@ -150,7 +151,7 @@ export default function Studio({
   }
 
   function decide(status, { autoAdvance = false } = {}) {
-    if (!entity) return
+    if (isSwitchingDoc || !entity) return
     const offPageInvalidation =
       entity.pageNumber !== safePageNumber ? [entity.pageNumber] : []
     const nextId = autoAdvance
@@ -177,7 +178,7 @@ export default function Studio({
   }
 
   function keep({ autoAdvance = false, allowManualDelete = true } = {}) {
-    if (!entity) return
+    if (isSwitchingDoc || !entity) return
     if (manual) {
       if (!allowManualDelete) return
       const targetId = entity.id
@@ -225,6 +226,7 @@ export default function Studio({
   }
 
   function handleBulkGroupAction(groupId, nextStatus) {
+    if (isSwitchingDoc) return
     setEntities(
       (items) =>
         items.map((item) => {
@@ -246,7 +248,7 @@ export default function Studio({
 
   function finish(box) {
     setDrawing(false)
-    if (!box) return
+    if (isSwitchingDoc || !box) return
     const id = createManualRegionId()
     setEntities(
       (items) => [
@@ -274,6 +276,7 @@ export default function Studio({
   }
 
   function updateRegionRects(regionId, nextRects) {
+    if (isSwitchingDoc) return
     setEntities(
       (items, resolvedId) =>
         items.map((item) =>
@@ -293,6 +296,7 @@ export default function Studio({
   }
 
   function acceptAll() {
+    if (isSwitchingDoc) return
     setEntities(
       (items) =>
         items.map((item) =>
@@ -444,6 +448,7 @@ export default function Studio({
     (a, b) => a - b,
   )
   const canLock =
+    !isSwitchingDoc &&
     pages.length > 0 &&
     failedPages.length === 0 &&
     unreviewedPages.length === 0 &&
@@ -637,6 +642,7 @@ export default function Studio({
                 aria-pressed={drawing}
                 type="button"
                 id="drawModeBtn"
+                disabled={isSwitchingDoc}
                 onClick={() => setDrawing(!drawing)}
                 className="btn btn--secondary btn--sm"
               >
@@ -646,6 +652,7 @@ export default function Studio({
               <button
                 type="button"
                 id="acceptAllBtn"
+                disabled={isSwitchingDoc}
                 onClick={acceptAll}
                 className="btn btn--secondary btn--sm"
               >
@@ -656,7 +663,7 @@ export default function Studio({
                   type="button"
                   id="undoBtn"
                   className="btn btn--secondary btn--sm"
-                  disabled={!canUndo}
+                  disabled={isSwitchingDoc || !canUndo}
                   onClick={onUndo}
                   aria-label="Hoàn tác thao tác trước"
                   title="Hoàn tác (Ctrl+Z)"
@@ -667,7 +674,7 @@ export default function Studio({
                   type="button"
                   id="redoBtn"
                   className="btn btn--secondary btn--sm"
-                  disabled={!canRedo}
+                  disabled={isSwitchingDoc || !canRedo}
                   onClick={onRedo}
                   aria-label="Làm lại thao tác"
                   title="Làm lại (Ctrl+Y)"
