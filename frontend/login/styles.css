@@ -29,6 +29,9 @@ main { display: grid; grid-template-columns: 1.12fr 1fr; align-items: center; ga
 h1 { margin: 0; font-size: clamp(48px, 4.8vw, 72px); font-weight: 550; line-height: 1.06; letter-spacing: -.055em; }
 h1 em { color: var(--rust); font-style: normal; }
 .login p { color: #535b53; line-height: 1.55; margin: 18px 0 28px; }
+.login-alert { margin: 0 0 20px; padding: 12px 14px; border-radius: 5px; border: 1px solid var(--line); background: var(--paper); font-size: .9rem; line-height: 1.45; }
+.login-alert--error { border-color: var(--rust); border-left-width: 4px; color: var(--rust); background: #fdf4f0; }
+.login-alert--info { border-color: var(--green); border-left-width: 4px; color: var(--green); background: #f2f6ef; }
 .preview-link { display: inline-block; margin-top: 18px; color: var(--rust); text-decoration: underline; text-underline-offset: 3px; }
 fieldset { border: 0; padding: 0; margin: 0; }
 label { display: block; margin-bottom: 7px; font-size: .9rem; font-weight: 600; }

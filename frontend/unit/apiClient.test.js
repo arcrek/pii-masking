@@ -5,6 +5,7 @@ import {
   ConflictError,
   ForbiddenError,
   PayloadTooLargeError,
+  RateLimitError,
   ValidationError,
   apiRequest,
   getApiMode,
@@ -13,6 +14,13 @@ import {
   readCsrfToken,
   resolveApiMode,
 } from '../apiClient.js'
+import { createAuthAdapter } from '../authAdapter.js'
+import {
+  regionMatchSignature,
+  remapSelectedRegionId,
+  remapSnapshotRegionsForCurrent,
+  resolveTargetRegionId,
+} from '../regionHelpers.js'
 import {
   fromBackendDocumentStatus,
   fromBackendRegionStatus,
@@ -251,5 +259,215 @@ describe('reviewAdapter status mapping, normalization, and API transport delegat
     assert.equal(created.id, 'doc-up')
     assert.equal(created.status, 'processing')
     assert.equal(created.fileSizeKb, 2)
+  })
+})
+
+describe('auth bootstrap CSRF exemption, 429 RateLimitError, and 401 allowlist', () => {
+  it('exempts only JSON POST /api/v1/auth/login without query and fails closed on all other mutating calls', async () => {
+    globalThis.document.cookie = ''
+    nextFetchResponse = { ok: true, status: 200, json: async () => ({ user: { username: 'reviewer' } }) }
+
+    const res = await apiRequest('/api/v1/auth/login', {
+      method: 'POST',
+      body: { username: 'reviewer', password: 'secret' },
+    })
+    assert.equal(res.user.username, 'reviewer')
+    assert.equal(fetchCount, 1)
+    assert.equal(lastFetchCall.init.headers['X-CSRF-Token'], undefined)
+
+    const fd = new FormData()
+    fd.append('username', 'reviewer')
+    for (const [path, init] of [
+      ['/api/v1/auth/login?x=1', { method: 'POST', body: { a: 1 } }],
+      ['/api/v1/auth/login/', { method: 'POST', body: { a: 1 } }],
+      ['/api/v1/auth/login', { method: 'POST' }],
+      ['/api/v1/auth/login', { method: 'POST', formData: fd }],
+      ['/api/v1/auth/logout', { method: 'POST' }],
+      ['/api/v1/documents', { method: 'POST', body: { a: 1 } }],
+      ['/api/v1/documents/1/review', { method: 'PATCH', body: { a: 1 } }],
+      ['/api/v1/auth/login/extra', { method: 'POST', body: { a: 1 } }],
+    ]) {
+      await assert.rejects(() => apiRequest(path, init), ForbiddenError)
+    }
+    assert.equal(fetchCount, 1)
+  })
+
+  it('handles 429 RateLimitError with optional chaining on headers and clamps 1..86400', async () => {
+    nextFetchResponse = {
+      ok: false,
+      status: 429,
+      json: async () => ({ details: { retry_after_seconds: 42 } }),
+    }
+    await assert.rejects(
+      () => apiRequest('/api/v1/auth/login', { method: 'POST', body: { username: 'u', password: 'p' } }),
+      (err) => err instanceof RateLimitError && err.status === 429 && err.retryAfterSeconds === 42 && err.message.includes('42'),
+    )
+
+    nextFetchResponse = {
+      ok: false,
+      status: 429,
+      headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '999999' : null) },
+      json: async () => ({}),
+    }
+    await assert.rejects(
+      () => apiRequest('/api/v1/auth/login', { method: 'POST', body: { username: 'u', password: 'p' } }),
+      (err) => err instanceof RateLimitError && err.retryAfterSeconds === 86400,
+    )
+
+    nextFetchResponse = {
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'RAW' }),
+    }
+    await assert.rejects(
+      () => apiRequest('/api/v1/documents'),
+      (err) => err instanceof RateLimitError && err.retryAfterSeconds === null,
+    )
+  })
+
+  it('maps 401 error_code strictly by allowlist and login route without leaking server message', async () => {
+    nextFetchResponse = {
+      ok: false,
+      status: 401,
+      json: async () => ({ error_code: 'INVALID_CREDENTIALS', message: 'INTERNAL_SECRET_TRACE' }),
+    }
+    await assert.rejects(
+      () => apiRequest('/api/v1/auth/login', { method: 'POST', body: { username: 'u', password: 'p' } }),
+      (err) =>
+        err instanceof AuthError &&
+        err.errorCode === 'INVALID_CREDENTIALS' &&
+        err.message === 'Tên đăng nhập hoặc mật khẩu không đúng.' &&
+        !err.message.includes('INTERNAL_SECRET_TRACE'),
+    )
+
+    await assert.rejects(
+      () => apiRequest('/api/v1/documents'),
+      (err) =>
+        err instanceof AuthError &&
+        err.errorCode === 'INVALID_CREDENTIALS' &&
+        err.message !== 'Tên đăng nhập hoặc mật khẩu không đúng.',
+    )
+
+    for (const code of ['TOKEN_EXPIRED', 'SESSION_REVOKED', 'USER_INACTIVE', 'UNAUTHORIZED', 'UNKNOWN_XYZ']) {
+      nextFetchResponse = {
+        ok: false,
+        status: 401,
+        json: async () => ({ error_code: code, message: 'INTERNAL_SECRET_TRACE' }),
+      }
+      await assert.rejects(
+        () => apiRequest('/api/v1/auth/me'),
+        (err) =>
+          err instanceof AuthError &&
+          !err.message.includes('INTERNAL_SECRET_TRACE') &&
+          err.errorCode === (code === 'UNKNOWN_XYZ' ? null : code),
+      )
+    }
+  })
+})
+
+describe('authAdapter factory in mock and api modes', () => {
+  it('delegates to request in api mode and avoids network in mock mode', async () => {
+    const calls = []
+    const apiAuth = createAuthAdapter({
+      isMock: () => false,
+      request: async (path, init) => {
+        calls.push({ path, init })
+        return { ok: true }
+      },
+    })
+
+    await apiAuth.getCurrentUser()
+    await apiAuth.login({ username: 'reviewer', password: 'pw' })
+    await apiAuth.logout()
+    assert.deepEqual(calls, [
+      { path: '/api/v1/auth/me', init: { method: 'GET' } },
+      { path: '/api/v1/auth/login', init: { method: 'POST', body: { username: 'reviewer', password: 'pw' } } },
+      { path: '/api/v1/auth/logout', init: { method: 'POST' } },
+    ])
+
+    const mockAuth = createAuthAdapter({
+      isMock: () => true,
+      request: async () => {
+        throw new Error('should not call request in mock mode')
+      },
+    })
+    assert.equal(await mockAuth.getCurrentUser(), null)
+    assert.equal(await mockAuth.logout(), null)
+    await assert.rejects(() => mockAuth.login({ username: 'a', password: 'b' }), ValidationError)
+    assert.equal(fetchCount, 0)
+  })
+})
+
+describe('regionHelpers UUID rotation remapping and fail-closed guards', () => {
+  const autoA1 = {
+    id: 'A1',
+    pageNumber: 1,
+    canonicalGroup: 'PERSON',
+    provenance: 'auto',
+    status: 'pending',
+    visualRects: [[10, 20, 100, 40]],
+  }
+  const autoB9 = {
+    ...autoA1,
+    id: 'B9',
+    status: 'accepted',
+  }
+  const manualTemp = {
+    id: 'manual-uuid-temp',
+    pageNumber: 1,
+    canonicalGroup: 'MANUAL',
+    provenance: 'manual',
+    status: 'accepted',
+    visualRects: [[200, 220, 300, 250]],
+  }
+  const manualServer = {
+    ...manualTemp,
+    id: 'srv-manual-99',
+  }
+
+  it('remaps selected region IDs, preserves explicit null, and returns null on duplicate signatures', () => {
+    assert.equal(remapSelectedRegionId(null, [autoA1], [autoB9]), null)
+    assert.equal(remapSelectedRegionId('A1', [autoA1], [autoB9]), 'B9')
+    assert.equal(remapSelectedRegionId('manual-uuid-temp', [manualTemp], [manualServer]), 'srv-manual-99')
+
+    const dup1 = { ...autoB9, id: 'B1' }
+    const dup2 = { ...autoB9, id: 'B2' }
+    assert.equal(regionMatchSignature(dup1), regionMatchSignature(dup2))
+    assert.equal(remapSelectedRegionId('A1', [autoA1], [dup1, dup2]), null)
+
+    const srcDup1 = { ...manualTemp, id: 'M1' }
+    const srcDup2 = { ...manualTemp, id: 'M2' }
+    assert.equal(remapSelectedRegionId('M1', [srcDup1, srcDup2], [manualServer]), null)
+  })
+
+  it('resolves queued target IDs and fails closed on ambiguous signatures', () => {
+    assert.deepEqual(resolveTargetRegionId('A1', [autoA1], [autoB9]), { ok: true, id: 'B9' })
+    const dup1 = { ...autoB9, id: 'B1' }
+    const dup2 = { ...autoB9, id: 'B2' }
+    assert.deepEqual(resolveTargetRegionId('A1', [autoA1], [dup1, dup2]), { ok: false, id: null })
+    const srcDup1 = { ...manualTemp, id: 'M1' }
+    const srcDup2 = { ...manualTemp, id: 'M2' }
+    assert.deepEqual(resolveTargetRegionId('M1', [srcDup1, srcDup2], [manualServer]), {
+      ok: false,
+      id: null,
+    })
+    assert.deepEqual(resolveTargetRegionId('missing', [autoA1], [autoB9]), { ok: false, id: null })
+  })
+
+  it('remaps Undo/Redo snapshots uniquely and fails closed on duplicate auto-region signatures', () => {
+    const ok = remapSnapshotRegionsForCurrent([autoA1, manualTemp], [autoB9])
+    assert.equal(ok.ok, true)
+    assert.equal(ok.regions[0].id, 'B9')
+    assert.equal(ok.regions[0].status, 'pending')
+    assert.equal(ok.regions[1].id, 'manual-uuid-temp')
+
+    const dupA = { ...autoA1, id: 'A1' }
+    const dupA2 = { ...autoA1, id: 'A2' }
+    const dupB = { ...autoB9, id: 'B1' }
+    const dupB2 = { ...autoB9, id: 'B2' }
+    assert.deepEqual(remapSnapshotRegionsForCurrent([dupA, dupA2], [dupB, dupB2]), {
+      ok: false,
+      regions: null,
+    })
   })
 })

@@ -6,12 +6,33 @@ const DEFAULT_FORBIDDEN_MESSAGE = 'Không có quyền thực hiện hoặc thi�
 const DEFAULT_CONFLICT_MESSAGE = 'Phiên bản tài liệu đã bị thay đổi bởi phiên khác. Vui lòng tải lại.'
 const DEFAULT_PAYLOAD_TOO_LARGE_MESSAGE = 'Tệp PDF vượt quá dung lượng tối đa máy chủ cho phép.'
 const DEFAULT_VALIDATION_MESSAGE = 'Dữ liệu không hợp lệ.'
+const DEFAULT_RATE_LIMIT_MESSAGE = 'Quá nhiều yêu cầu. Vui lòng thử lại sau ít phút.'
+
+const ALLOWED_AUTH_ERROR_CODES = new Set([
+  'INVALID_CREDENTIALS',
+  'TOKEN_EXPIRED',
+  'AUTHENTICATION_REQUIRED',
+  'INVALID_TOKEN',
+  'SESSION_REVOKED',
+  'USER_INACTIVE',
+  'UNAUTHORIZED',
+])
 
 export class AuthError extends Error {
-  constructor(message = DEFAULT_AUTH_MESSAGE) {
+  constructor(message = DEFAULT_AUTH_MESSAGE, { errorCode = null } = {}) {
     super(message)
     this.name = 'AuthError'
     this.status = 401
+    this.errorCode = errorCode
+  }
+}
+
+export class RateLimitError extends Error {
+  constructor(message = DEFAULT_RATE_LIMIT_MESSAGE, { retryAfterSeconds = null } = {}) {
+    super(message)
+    this.name = 'RateLimitError'
+    this.status = 429
+    this.retryAfterSeconds = retryAfterSeconds
   }
 }
 
@@ -143,6 +164,13 @@ function sanitizeServerMessage(raw, fallback) {
   return cleaned.slice(0, MAX_ERROR_MESSAGE_LENGTH)
 }
 
+function parseRetryAfterSeconds(raw) {
+  if (raw === null || raw === undefined || raw === '') return null
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num <= 0) return null
+  return Math.max(1, Math.min(86400, Math.ceil(num)))
+}
+
 export async function apiRequest(path, { method = 'GET', body, formData } = {}) {
   if (!isSafeApiPath(path)) {
     throw new ForbiddenError('Đường dẫn API không hợp lệ.')
@@ -152,8 +180,13 @@ export async function apiRequest(path, { method = 'GET', body, formData } = {}) 
   }
 
   const upperMethod = String(method || 'GET').trim().toUpperCase()
+  const isLoginBootstrapRequest =
+    upperMethod === 'POST' &&
+    path === '/api/v1/auth/login' &&
+    body !== undefined &&
+    formData === undefined
   const headers = {}
-  if (!SAFE_METHODS.has(upperMethod)) {
+  if (!SAFE_METHODS.has(upperMethod) && !isLoginBootstrapRequest) {
     const csrf = readCsrfToken()
     if (!csrf) {
       throw new ForbiddenError('Thiếu mã chống giả mạo CSRF. Vui lòng tải lại trang.')
@@ -178,8 +211,26 @@ export async function apiRequest(path, { method = 'GET', body, formData } = {}) 
   })
 
   if (!res.ok) {
-    if (res.status === 401) throw new AuthError()
     const errPayload = res.status >= 500 ? null : await res.json().catch(() => null)
+    if (res.status === 401) {
+      const rawCode = typeof errPayload?.error_code === 'string' ? errPayload.error_code : null
+      const allowedCode = rawCode && ALLOWED_AUTH_ERROR_CODES.has(rawCode) ? rawCode : null
+      if (isLoginBootstrapRequest && allowedCode === 'INVALID_CREDENTIALS') {
+        throw new AuthError('Tên đăng nhập hoặc mật khẩu không đúng.', {
+          errorCode: 'INVALID_CREDENTIALS',
+        })
+      }
+      throw new AuthError(DEFAULT_AUTH_MESSAGE, { errorCode: allowedCode })
+    }
+    if (res.status === 429) {
+      const retryAfterSeconds =
+        parseRetryAfterSeconds(errPayload?.details?.retry_after_seconds) ??
+        parseRetryAfterSeconds(res.headers?.get?.('retry-after'))
+      const message = retryAfterSeconds
+        ? `Quá nhiều lần thử. Vui lòng thử lại sau ${retryAfterSeconds} giây.`
+        : DEFAULT_RATE_LIMIT_MESSAGE
+      throw new RateLimitError(message, { retryAfterSeconds })
+    }
     const serverMsg = errPayload?.message
     if (res.status === 403) {
       throw new ForbiddenError(sanitizeServerMessage(serverMsg, DEFAULT_FORBIDDEN_MESSAGE))

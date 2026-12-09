@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import {
+  AuthError,
+  ForbiddenError,
+  getCurrentUser,
+  isMockMode,
+  login,
+  RateLimitError,
+  ValidationError,
+} from '../authAdapter.js'
 import './styles.css'
 import './text-motion.css'
 
@@ -173,7 +182,26 @@ function PaperWatermark() {
   return <div className="paper-watermark" aria-hidden="true" ref={trace} />
 }
 
+function mapLoginErrorMessage(err) {
+  if (err instanceof RateLimitError) {
+    return err.message
+  }
+  if (err instanceof AuthError) {
+    return err.errorCode === 'INVALID_CREDENTIALS'
+      ? 'Tên đăng nhập hoặc mật khẩu không đúng.'
+      : 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.'
+  }
+  if (err instanceof ForbiddenError) {
+    return 'Yêu cầu bị từ chối hoặc thiếu mã bảo mật CSRF. Vui lòng tải lại trang và thử lại.'
+  }
+  if (err instanceof ValidationError) {
+    return 'Thông tin đăng nhập không hợp lệ. Vui lòng kiểm tra lại.'
+  }
+  return 'Không thể kết nối dịch vụ xác thực. Vui lòng thử lại sau.'
+}
+
 function LoginPreview() {
+  const mockMode = isMockMode()
   const [motion, setMotion] = useState(() => {
     try {
       return localStorage.getItem('pii-login-text-motion') !== 'off'
@@ -181,6 +209,64 @@ function LoginPreview() {
       return true
     }
   })
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [checkingSession, setCheckingSession] = useState(() => !mockMode)
+  const [submitting, setSubmitting] = useState(false)
+  const [notice, setNotice] = useState(null)
+  const passwordInputRef = useRef(null)
+  const submittingRef = useRef(false)
+
+  useEffect(() => {
+    if (mockMode) return
+    let cancelled = false
+
+    async function checkActiveSession({ fromBfCache = false } = {}) {
+      if (fromBfCache) {
+        setPassword('')
+        setNotice(null)
+        setCheckingSession(true)
+      }
+      const params = new URLSearchParams(window.location.search)
+      const loggedOutParam = params.get('logged_out') === '1'
+      try {
+        const user = await getCurrentUser()
+        if (!cancelled && user) {
+          window.location.replace('/#queue')
+        }
+      } catch (err) {
+        if (cancelled) return
+        if (err instanceof AuthError) {
+          if (loggedOutParam) {
+            setNotice({ type: 'info', text: 'Bạn đã đăng xuất khỏi phiên làm việc.' })
+            window.history.replaceState({}, '', window.location.pathname)
+          }
+        } else {
+          setNotice({
+            type: 'error',
+            text: 'Không thể kiểm tra phiên đăng nhập hiện tại. Bạn vẫn có thể thử đăng nhập.',
+          })
+        }
+      } finally {
+        if (!cancelled) {
+          setCheckingSession(false)
+        }
+      }
+    }
+
+    function handlePageShow(event) {
+      if (event.persisted) {
+        checkActiveSession({ fromBfCache: true })
+      }
+    }
+
+    checkActiveSession()
+    window.addEventListener('pageshow', handlePageShow)
+    return () => {
+      cancelled = true
+      window.removeEventListener('pageshow', handlePageShow)
+    }
+  }, [mockMode])
 
   function toggleMotion() {
     setMotion(!motion)
@@ -190,6 +276,42 @@ function LoginPreview() {
       // The switch still works for this visit when storage is unavailable.
     }
   }
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    if (mockMode || checkingSession || submittingRef.current) return
+
+    const trimmedUsername = username.trim()
+    if (!trimmedUsername || !password) {
+      setPassword('')
+      setNotice({ type: 'error', text: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.' })
+      passwordInputRef.current?.focus()
+      return
+    }
+
+    submittingRef.current = true
+    setSubmitting(true)
+    setNotice(null)
+    try {
+      await login({ username: trimmedUsername, password })
+      setPassword('')
+      try {
+        localStorage.setItem('pii-auth-session-event', String(Date.now()))
+      } catch {
+        // Storage event broadcast is best-effort.
+      }
+      window.location.replace('/#queue')
+    } catch (err) {
+      setPassword('')
+      setNotice({ type: 'error', text: mapLoginErrorMessage(err) })
+      passwordInputRef.current?.focus()
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
+  }
+
+  const formDisabled = mockMode || checkingSession || submitting
 
   return (
     <div className="shell" data-motion={motion ? 'on' : 'off'}>
@@ -204,17 +326,50 @@ function LoginPreview() {
       <main>
         <section className="login" aria-labelledby="title">
           <h1 id="title">Đăng nhập<br/><em>vào <DecodeText enabled={motion} text="Studio." /></em></h1>
-          <p id="preview">Giao diện xem trước. Đăng nhập sẽ khả dụng khi Studio kết nối dịch vụ xác thực.</p>
-          <form aria-describedby="preview">
-            <fieldset disabled>
+          <p id="preview">
+            {mockMode
+              ? 'Giao diện xem trước. Đăng nhập sẽ khả dụng khi Studio kết nối dịch vụ xác thực.'
+              : 'Đăng nhập bằng tài khoản nội bộ để truy cập hàng đợi và phòng duyệt tài liệu.'}
+          </p>
+          {notice && (
+            <div
+              className={`login-alert login-alert--${notice.type === 'info' ? 'info' : 'error'}`}
+              role={notice.type === 'error' ? 'alert' : 'status'}
+              aria-live="polite"
+            >
+              {notice.text}
+            </div>
+          )}
+          <form aria-describedby="preview" onSubmit={handleSubmit} noValidate>
+            <fieldset disabled={formDisabled}>
               <label htmlFor="username">Tên đăng nhập</label>
-              <input id="username" autoComplete="username" placeholder="Tên tài khoản" />
+              <input
+                id="username"
+                name="username"
+                autoComplete="username"
+                placeholder="Tên tài khoản"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+              />
               <label htmlFor="password">Mật khẩu</label>
-              <input id="password" type="password" autoComplete="current-password" />
-              <button className="submit" type="submit">Đăng nhập <span aria-hidden="true">↗</span></button>
+              <input
+                id="password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                ref={passwordInputRef}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              <button className="submit" type="submit">
+                {submitting ? 'Đang đăng nhập...' : checkingSession ? 'Đang kiểm tra phiên...' : 'Đăng nhập'}{' '}
+                <span aria-hidden="true">↗</span>
+              </button>
             </fieldset>
           </form>
-          <a className="preview-link" href="/#studio">Mở Studio với hợp đồng mẫu ↗</a>
+          {mockMode && (
+            <a className="preview-link" href="/#studio">Mở Studio với hợp đồng mẫu ↗</a>
+          )}
         </section>
         <DocumentSample motion={motion}/>
       </main>
