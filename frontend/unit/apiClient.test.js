@@ -4,9 +4,11 @@ import {
   AuthError,
   ConflictError,
   ForbiddenError,
+  NotFoundError,
   PayloadTooLargeError,
   RateLimitError,
   ValidationError,
+  apiDownloadBlob,
   apiRequest,
   getApiMode,
   isMockMode,
@@ -22,14 +24,20 @@ import {
   resolveTargetRegionId,
 } from '../regionHelpers.js'
 import {
+  deleteReviewDocument,
+  downloadDocumentExport,
   fromBackendDocumentStatus,
   fromBackendRegionStatus,
   getAdapterMode,
+  getDocumentVerification,
   isMockAdapterMode,
+  listDocumentExports,
+  listDocumentJobs,
   listReviewDocuments,
   loadReviewDocument,
   normalizeQueueDocument,
   toBackendRegionStatus,
+  triggerDocumentExport,
   uploadReviewDocument,
 } from '../reviewAdapter.js'
 
@@ -469,5 +477,172 @@ describe('regionHelpers UUID rotation remapping and fail-closed guards', () => {
       ok: false,
       regions: null,
     })
+  })
+})
+
+describe('PR #38 apiDownloadBlob and FE-04/FE-11/FE-12 adapter endpoints', () => {
+  it('maps 404 NotFoundError with errorCode and downloads verified PDF blobs safely', async () => {
+    nextFetchResponse = {
+      ok: false,
+      status: 404,
+      json: async () => ({ error_code: 'DOCUMENT_NOT_FOUND', message: 'Doc gone' }),
+    }
+    await assert.rejects(
+      () => apiRequest('/api/v1/documents/doc-1/jobs'),
+      (err) => err instanceof NotFoundError && err.errorCode === 'DOCUMENT_NOT_FOUND',
+    )
+
+    nextFetchResponse = {
+      ok: false,
+      status: 409,
+      json: async () => ({ error_code: 'VERIFICATION_NOT_PASSED', message: 'Chưa PASS' }),
+    }
+    await assert.rejects(
+      () => apiDownloadBlob('/api/v1/documents/doc-1/exports/exp-1/download'),
+      (err) => err instanceof ConflictError && err.errorCode === 'VERIFICATION_NOT_PASSED',
+    )
+
+    nextFetchResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/html' }),
+      blob: async () => new Blob(['<html></html>'], { type: 'text/html' }),
+    }
+    await assert.rejects(
+      () => apiDownloadBlob('/api/v1/documents/doc-1/exports/exp-1/download'),
+      (err) => err instanceof ValidationError,
+    )
+
+    nextFetchResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-type': 'application/pdf',
+        'content-disposition': 'attachment; filename="../secret/out.pdf"',
+      }),
+      blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+    }
+    const downloaded = await apiDownloadBlob('/api/v1/documents/doc-1/exports/exp-1/download')
+    assert.equal(downloaded.filename, '.._secret_out.pdf')
+    assert.equal(downloaded.contentType, 'application/pdf')
+    assert.equal(await downloaded.blob.text(), '%PDF-1.4')
+  })
+
+  it('handles jobs, exports, verification (404 -> null), download, and CSRF delete', async () => {
+    nextFetchResponse = {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        jobs: [
+          {
+            job_id: 'job-1',
+            document_id: 'doc-1',
+            job_type: 'analyze',
+            status: 'running',
+            attempt: 1,
+            max_attempts: 3,
+            error_message: null,
+          },
+        ],
+      }),
+    }
+    const jobs = await listDocumentJobs('doc-1')
+    assert.equal(jobs.length, 1)
+    assert.equal(jobs[0].jobType, 'ANALYZE')
+    assert.equal(jobs[0].status, 'RUNNING')
+    assert.equal(jobs[0].maxAttempts, 3)
+
+    nextFetchResponse = {
+      ok: true,
+      status: 202,
+      json: async () => ({
+        job_id: 'job-exp-1',
+        document_id: 'doc-1',
+        revision_no: 2,
+        status: 'QUEUED',
+        idempotency_key: 'export:doc-1:r2',
+        reused: false,
+      }),
+    }
+    const triggered = await triggerDocumentExport('doc-1', { revisionNo: 2 })
+    assert.equal(lastFetchCall.init.method, 'POST')
+    assert.equal(lastFetchCall.init.headers['X-CSRF-Token'], 'tok123')
+    assert.equal(triggered.idempotencyKey, 'export:doc-1:r2')
+    assert.equal(triggered.reused, false)
+
+    nextFetchResponse = {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        exports: [
+          {
+            export_id: 'exp-1',
+            document_id: 'doc-1',
+            revision_no: 2,
+            download_url: 'https://evil.example/steal',
+            sha256_checksum: 'abc123',
+            verification_status: 'pass',
+            created_at: '2026-12-10T00:00:00Z',
+          },
+        ],
+      }),
+    }
+    const exportsList = await listDocumentExports('doc-1')
+    assert.equal(exportsList[0].verificationStatus, 'PASS')
+    assert.equal(exportsList[0].downloadUrl, '/api/v1/documents/doc-1/exports/exp-1/download')
+
+    nextFetchResponse = {
+      ok: false,
+      status: 404,
+      json: async () => ({ error_code: 'VERIFICATION_REPORT_NOT_FOUND', message: 'Not yet' }),
+    }
+    const missingReport = await getDocumentVerification('doc-1')
+    assert.equal(missingReport, null)
+
+    nextFetchResponse = {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        report_id: 'rep-1',
+        export_id: 'exp-1',
+        document_id: 'doc-1',
+        revision_no: 2,
+        overall_status: 'PASS',
+        details: { text_leaks: 0 },
+        created_at: '2026-12-10T00:01:00Z',
+      }),
+    }
+    const report = await getDocumentVerification('doc-1')
+    assert.equal(report.overallStatus, 'PASS')
+    assert.deepEqual(report.details, { text_leaks: 0 })
+
+    nextFetchResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-type': 'application/pdf',
+        'content-disposition': 'attachment; filename="clean.pdf"',
+      }),
+      blob: async () => new Blob(['%PDF-1.7'], { type: 'application/pdf' }),
+    }
+    const pdf = await downloadDocumentExport('doc-1', 'exp-1')
+    assert.equal(pdf.filename, 'clean.pdf')
+
+    nextFetchResponse = {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        document_id: 'doc-1',
+        status: 'DELETED',
+        deleted_at: '2026-12-10T00:02:00Z',
+        cancelled_jobs: 1,
+        purged_files: 4,
+      }),
+    }
+    const deleted = await deleteReviewDocument('doc-1')
+    assert.equal(lastFetchCall.init.method, 'DELETE')
+    assert.equal(lastFetchCall.init.headers['X-CSRF-Token'], 'tok123')
+    assert.equal(deleted.cancelledJobs, 1)
+    assert.equal(deleted.purgedFiles, 4)
   })
 })

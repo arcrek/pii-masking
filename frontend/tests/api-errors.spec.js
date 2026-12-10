@@ -1307,3 +1307,227 @@ test('PATCH returning jumped revision (N+2) clears Undo history to protect concu
   expect(pageErrors).toEqual([])
   expect(unexpectedConsoleErrors).toEqual([])
 })
+
+test('FE-04, FE-11 & FE-12: jobs polling, export/verification + fail-closed 409 download, and inline delete revocation', async ({
+  page,
+}) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [404, 409])
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+
+  let deleted = false
+  let exportTriggered = false
+  let downloadAttempts = 0
+
+  const DOC_LOCKED = {
+    document_id: 'doc-pr38-1',
+    filename: 'hop-dong-pr38.pdf',
+    status: 'ANALYZED',
+    page_count: 1,
+    processed_pages: 1,
+    total_pages: 1,
+    file_size_bytes: 2048,
+    page_type: 'NATIVE',
+  }
+
+  await page.route('**/api/v1/documents', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ documents: deleted ? [] : [DOC_LOCKED] }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1/review', async (route) => {
+    if (deleted) {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ error_code: 'DOCUMENT_NOT_FOUND', message: 'Not found' }),
+      })
+      return
+    }
+    const payload = makeReviewPayload(2)
+    payload.document_id = 'doc-pr38-1'
+    payload.filename = 'hop-dong-pr38.pdf'
+    payload.revision_status = 'LOCKED'
+    payload.locked_revision = {
+      revision_id: 'rev-locked-2',
+      revision_no: 2,
+      document_id: 'doc-pr38-1',
+      filename: 'hop-dong-pr38.pdf',
+      status: 'LOCKED',
+      verification_status: 'INCONCLUSIVE',
+      locked_at: '2026-12-10T00:00:00Z',
+      regions: payload.regions.map((r) => ({ ...r, status: 'ACCEPTED' })),
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(payload),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1/jobs', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        jobs: [
+          {
+            job_id: exportTriggered ? 'job-exp-1' : 'job-ana-1',
+            document_id: 'doc-pr38-1',
+            job_type: exportTriggered ? 'EXPORT' : 'ANALYZE',
+            status: 'SUCCEEDED',
+            attempt: 1,
+            max_attempts: 3,
+            error_message: null,
+          },
+        ],
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1/exports', async (route) => {
+    if (route.request().method() === 'POST') {
+      exportTriggered = true
+      await route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          job_id: 'job-exp-1',
+          document_id: 'doc-pr38-1',
+          revision_no: 2,
+          status: 'QUEUED',
+          idempotency_key: 'export:doc-pr38-1:r2',
+          reused: false,
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        exports: exportTriggered
+          ? [
+              {
+                export_id: 'exp-pr38-1',
+                document_id: 'doc-pr38-1',
+                revision_no: 2,
+                download_url: '/api/v1/documents/doc-pr38-1/exports/exp-pr38-1/download',
+                sha256_checksum: 'deadbeef1234567890',
+                verification_status: 'PASS',
+                created_at: '2026-12-10T00:01:00Z',
+              },
+            ]
+          : [],
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1/verification', async (route) => {
+    if (!exportTriggered) {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error_code: 'VERIFICATION_REPORT_NOT_FOUND',
+          message: 'Verification report not found.',
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        report_id: 'rep-pr38-1',
+        export_id: 'exp-pr38-1',
+        document_id: 'doc-pr38-1',
+        revision_no: 2,
+        overall_status: 'PASS',
+        details: { text_leaks: 0, metadata_purged: true },
+        created_at: '2026-12-10T00:01:00Z',
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1/exports/exp-pr38-1/download', async (route) => {
+    downloadAttempts += 1
+    if (downloadAttempts === 1) {
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error_code: 'VERIFICATION_NOT_PASSED',
+          message: 'Kiểm định DLP chưa đạt chuẩn PASS (fail-closed).',
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': 'attachment; filename="hop-dong-pr38_redacted.pdf"',
+      },
+      body: '%PDF-1.4\n%%EOF\n',
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1', async (route) => {
+    if (route.request().method() === 'DELETE') {
+      deleted = true
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          document_id: 'doc-pr38-1',
+          status: 'DELETED',
+          deleted_at: '2026-12-10T00:05:00Z',
+          cancelled_jobs: 0,
+          purged_files: 3,
+        }),
+      })
+      return
+    }
+    await route.abort()
+  })
+
+  // Navigate to DLP and trigger export -> PASS -> 409 fail-closed -> 200 PDF download
+  await page.goto('/#dlp')
+  await expect(page.locator('#triggerExportBtn')).toBeEnabled()
+  await expect(page.locator('#downloadExportBtn')).toBeDisabled()
+
+  await page.locator('#triggerExportBtn').click()
+  await expect(page.locator('#dlpExportMeta')).toContainText('exp-pr38-1')
+  await expect(page.locator('#dlpVerificationDetails')).toContainText('metadata_purged')
+  await expect(page.locator('#downloadExportBtn')).toBeEnabled()
+
+  // First click simulates 409 fail-closed from /download
+  await page.locator('#downloadExportBtn').click()
+  await expect(page.locator('#dlpErrorBanner')).toContainText('fail-closed')
+
+  // Second click downloads PDF blob
+  const downloadPromise = page.waitForEvent('download')
+  await page.locator('#downloadExportBtn').click()
+  const download = await downloadPromise
+  expect(download.suggestedFilename()).toBe('hop-dong-pr38_redacted.pdf')
+
+  // Navigate to Queue and delete document with inline confirmation -> revokes active DLP state
+  await page.locator('[data-nav="queue"]').click()
+  await expect(page.locator('#queueTableBody')).toContainText('hop-dong-pr38.pdf')
+  await page.locator('[data-delete="doc-pr38-1"]').filter({ visible: true }).click()
+  await page.locator('[data-confirm-delete="doc-pr38-1"]').filter({ visible: true }).click()
+
+  await expect(page.locator('#queueTableBody')).not.toContainText('hop-dong-pr38.pdf')
+  await expect(page.locator('#toastRegion')).toContainText('dọn 3 tệp')
+
+  // Active state was revoked on DLP as well
+  await page.locator('[data-nav="dlp"]').click()
+  await expect(page.locator('#dlpNoRevisionBanner')).toBeVisible()
+
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
