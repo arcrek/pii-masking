@@ -1,12 +1,55 @@
-export default function Dlp({ revision, activeDocId, isMockMode, pass, setPass, notify }) {
+export default function Dlp({
+  revision,
+  activeDocId,
+  isMockMode,
+  pass,
+  setPass,
+  notify,
+  exportsList = [],
+  verification = null,
+  jobs = [],
+  dlpLoading = false,
+  dlpExporting = false,
+  dlpDownloading = false,
+  dlpError = null,
+  onTriggerExport,
+  onDownloadExport,
+  onRefreshDlp,
+}) {
   const isCurrentDoc = Boolean(revision && revision.docId === activeDocId)
   const isSuperseded = Boolean(isCurrentDoc && revision.status === 'SUPERSEDED')
   const isLocked = Boolean(isCurrentDoc && revision.status === 'LOCKED')
-  const effectivePass = isMockMode ? pass : revision?.verificationStatus === 'PASS'
-  const canDownload = Boolean(isLocked && effectivePass)
+
+  const matchingExport = !isMockMode && isLocked
+    ? exportsList.find((item) => item.revisionNo === revision.revisionNo) || null
+    : null
+  const matchingVerification =
+    !isMockMode && verification && isLocked && verification.revisionNo === revision.revisionNo
+      ? verification
+      : null
+  const latestExportJob = !isMockMode
+    ? jobs.find((job) => job.jobType === 'EXPORT') || null
+    : null
+  const exportJobActive = Boolean(
+    latestExportJob && (latestExportJob.status === 'QUEUED' || latestExportJob.status === 'RUNNING'),
+  )
+
+  const apiEffectiveStatus = matchingExport
+    ? matchingExport.verificationStatus
+    : matchingVerification
+      ? matchingVerification.overallStatus
+      : null
+  const effectivePass = isMockMode ? pass : apiEffectiveStatus === 'PASS'
+  const canDownload = isMockMode
+    ? Boolean(isLocked && effectivePass)
+    : Boolean(isLocked && matchingExport && matchingExport.verificationStatus === 'PASS' && !exportJobActive && !dlpDownloading)
 
   function download() {
     if (!canDownload) return
+    if (!isMockMode) {
+      onDownloadExport?.(matchingExport)
+      return
+    }
     const acceptedEntities = revision.entities
       .filter((e) => e.status === 'accepted')
       .map(({ id, pageNumber, canonicalGroup, visualRects, score, source, status }) => ({
@@ -38,6 +81,33 @@ export default function Dlp({ revision, activeDocId, isMockMode, pass, setPass, 
     notify('Đã tải xuống biên bản xác thực DLP.')
   }
 
+  const verificationEntries =
+    !isMockMode && matchingVerification?.details
+      ? Object.entries(matchingVerification.details)
+      : []
+
+  const apiBannerClass = !isLocked
+    ? 'verdict'
+    : apiEffectiveStatus === 'PASS'
+      ? 'verdict pass'
+      : apiEffectiveStatus === 'FAIL' || apiEffectiveStatus === 'INCONCLUSIVE'
+        ? 'verdict fail'
+        : 'verdict'
+
+  const apiBannerText = !isLocked
+    ? 'Chưa có kết quả kiểm định DLP hiệu lực cho hồ sơ hiện tại — hãy khóa duyệt tại Studio để xuất.'
+    : exportJobActive
+      ? `Đang chạy tác vụ xuất & kiểm định DLP (${latestExportJob.status})...`
+      : apiEffectiveStatus === 'PASS'
+        ? 'Kiểm định DLP từ máy chủ đạt chuẩn (PASS) cho bản khóa hiện tại. Bạn có thể tải PDF đã che (không khẳng định tuyệt đối 0 PII).'
+        : apiEffectiveStatus === 'FAIL'
+          ? 'Chặn tải xuống: Kiểm định DLP phát hiện dấu hiệu rò rỉ hoặc lỗi toàn vẹn (FAIL).'
+          : apiEffectiveStatus === 'INCONCLUSIVE'
+            ? 'Chặn tải xuống: Kết quả kiểm định chưa đủ căn cứ kết luận (INCONCLUSIVE — fail-closed).'
+            : latestExportJob?.status === 'FAILED'
+              ? `Tác vụ xuất PDF thất bại: ${latestExportJob.errorMessage || 'Vui lòng thử tạo lại bản xuất.'}`
+              : 'Bản ghi đã khóa — bấm "Tạo bản xuất PDF" để chạy redaction và kiểm định DLP.'
+
   return (
     <section id="view-dlp" className="view-section">
       <div className="page-container">
@@ -50,16 +120,50 @@ export default function Dlp({ revision, activeDocId, isMockMode, pass, setPass, 
             </p>
           </div>
 
-          <button
-            type="button"
-            id="downloadManifestBtn"
-            disabled={!canDownload}
-            onClick={download}
-            className="btn btn--primary"
-          >
-            Tải biên bản đã che (.json)
-          </button>
+          <div className="dlp-header-actions">
+            {!isMockMode && isLocked && (
+              <button
+                type="button"
+                id="triggerExportBtn"
+                disabled={dlpExporting || exportJobActive || dlpLoading}
+                onClick={() => onTriggerExport?.()}
+                className="btn btn--secondary"
+              >
+                {dlpExporting || exportJobActive ? 'Đang xuất PDF...' : 'Tạo bản xuất PDF'}
+              </button>
+            )}
+            {!isMockMode && activeDocId && (
+              <button
+                type="button"
+                id="refreshDlpBtn"
+                disabled={dlpLoading}
+                onClick={() => onRefreshDlp?.()}
+                className="btn btn--ghost"
+              >
+                {dlpLoading ? 'Đang đồng bộ...' : 'Làm mới'}
+              </button>
+            )}
+            <button
+              type="button"
+              id={isMockMode ? 'downloadManifestBtn' : 'downloadExportBtn'}
+              disabled={!canDownload}
+              onClick={download}
+              className="btn btn--primary"
+            >
+              {isMockMode
+                ? 'Tải biên bản đã che (.json)'
+                : dlpDownloading
+                  ? 'Đang tải PDF...'
+                  : 'Tải PDF đã che'}
+            </button>
+          </div>
         </div>
+
+        {!isMockMode && dlpError && (
+          <div id="dlpErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
+            <span>{dlpError}</span>
+          </div>
+        )}
 
         {!isCurrentDoc && (
           <div id="dlpNoRevisionBanner" className="verdict fail" role="status">
@@ -116,16 +220,48 @@ export default function Dlp({ revision, activeDocId, isMockMode, pass, setPass, 
 
           <div
             id="dlpVerdictBanner"
-            className={!isLocked ? 'verdict' : effectivePass ? 'verdict pass' : 'verdict fail'}
+            className={
+              isMockMode
+                ? !isLocked
+                  ? 'verdict'
+                  : effectivePass
+                    ? 'verdict pass'
+                    : 'verdict fail'
+                : apiBannerClass
+            }
           >
-            {!isLocked
-              ? 'Chưa có kết quả kiểm định DLP hiệu lực cho hồ sơ hiện tại — hãy khóa duyệt tại Studio để chạy đối soát.'
-              : effectivePass
-                ? 'Đã kiểm tra an toàn: 0 ký tự rò rỉ trên cả Vector Stream, XMP Metadata và Re-OCR 300 DPI.'
-                : isMockMode
-                  ? 'Chặn xuất tệp: Phát hiện rò rỉ SĐT tại Trang 1 khi quét Re-OCR 300 DPI.'
-                  : 'Chặn xuất tệp: Phiên bản chưa vượt qua kiểm định an toàn DLP từ máy chủ.'}
+            {isMockMode
+              ? !isLocked
+                ? 'Chưa có kết quả kiểm định DLP hiệu lực cho hồ sơ hiện tại — hãy khóa duyệt tại Studio để chạy đối soát.'
+                : effectivePass
+                  ? 'Đã kiểm tra an toàn: 0 ký tự rò rỉ trên cả Vector Stream, XMP Metadata và Re-OCR 300 DPI.'
+                  : 'Chặn xuất tệp: Phát hiện rò rỉ SĐT tại Trang 1 khi quét Re-OCR 300 DPI.'
+              : apiBannerText}
           </div>
+
+          {!isMockMode && matchingExport && (
+            <div id="dlpExportMeta" className="dlp-export-meta mono">
+              <span>Export ID: {matchingExport.exportId}</span>
+              <span>Revision: #{matchingExport.revisionNo}</span>
+              {matchingExport.sha256Checksum && (
+                <span>SHA-256: {matchingExport.sha256Checksum.slice(0, 16)}…</span>
+              )}
+            </div>
+          )}
+
+          {!isMockMode && verificationEntries.length > 0 && (
+            <div id="dlpVerificationDetails" className="dlp-details-box">
+              <strong>Chi tiết kiểm định máy chủ (không chứa raw PII):</strong>
+              <ul>
+                {verificationEntries.map(([key, value]) => (
+                  <li key={key}>
+                    <span className="mono">{key}:</span>{' '}
+                    <span>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           <div className="table-wrap">
             <table className="data-table">
@@ -141,8 +277,28 @@ export default function Dlp({ revision, activeDocId, isMockMode, pass, setPass, 
                   <td>1. Cắt bỏ luồng ký tự Vector PDF</td>
                   <td className="mono">SE4 · PyMuPDF Redactor</td>
                   <td className="num">
-                    <span className={isLocked ? 'badge badge--success' : 'badge badge--neutral'}>
-                      {isLocked ? 'Đạt' : 'Chờ khóa'}
+                    <span
+                      className={
+                        isMockMode
+                          ? isLocked
+                            ? 'badge badge--success'
+                            : 'badge badge--neutral'
+                          : matchingExport
+                            ? 'badge badge--success'
+                            : 'badge badge--neutral'
+                      }
+                    >
+                      {isMockMode
+                        ? isLocked
+                          ? 'Đạt'
+                          : 'Chờ khóa'
+                        : !isLocked
+                          ? 'Chờ khóa'
+                          : matchingExport
+                            ? 'Đã xuất'
+                            : exportJobActive
+                              ? 'Đang chạy'
+                              : 'Chờ xuất'}
                     </span>
                   </td>
                 </tr>
@@ -150,14 +306,34 @@ export default function Dlp({ revision, activeDocId, isMockMode, pass, setPass, 
                   <td>2. Dọn sạch Metadata, XMP &amp; Annotations</td>
                   <td className="mono">SE4 · Sanitizer</td>
                   <td className="num">
-                    <span className={isLocked ? 'badge badge--success' : 'badge badge--neutral'}>
-                      {isLocked ? 'Đạt' : 'Chờ khóa'}
+                    <span
+                      className={
+                        isMockMode
+                          ? isLocked
+                            ? 'badge badge--success'
+                            : 'badge badge--neutral'
+                          : matchingExport
+                            ? 'badge badge--success'
+                            : 'badge badge--neutral'
+                      }
+                    >
+                      {isMockMode
+                        ? isLocked
+                          ? 'Đạt'
+                          : 'Chờ khóa'
+                        : !isLocked
+                          ? 'Chờ khóa'
+                          : matchingExport
+                            ? 'Đã xuất'
+                            : exportJobActive
+                              ? 'Đang chạy'
+                              : 'Chờ xuất'}
                     </span>
                   </td>
                 </tr>
                 <tr>
                   <td>3. Quét đối kháng Re-OCR 300 DPI sau xuất</td>
-                  <td className="mono">CS2 · DLP Verifier</td>
+                  <td className="mono">CS2 / ML1 · DLP Verifier</td>
                   <td id="dlpRow3Badge" className="num">
                     <span
                       className={
@@ -165,10 +341,20 @@ export default function Dlp({ revision, activeDocId, isMockMode, pass, setPass, 
                           ? 'badge badge--neutral'
                           : effectivePass
                             ? 'badge badge--success'
-                            : 'badge badge--danger'
+                            : !isMockMode && !apiEffectiveStatus
+                              ? 'badge badge--neutral'
+                              : 'badge badge--danger'
                       }
                     >
-                      {!isLocked ? 'Chờ khóa' : effectivePass ? 'Đạt' : 'Chặn'}
+                      {!isLocked
+                        ? 'Chờ khóa'
+                        : effectivePass
+                          ? 'Đạt'
+                          : !isMockMode && !apiEffectiveStatus
+                            ? 'Chờ kiểm định'
+                            : apiEffectiveStatus === 'INCONCLUSIVE'
+                              ? 'Chưa rõ'
+                              : 'Chặn'}
                     </span>
                   </td>
                 </tr>

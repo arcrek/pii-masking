@@ -3,11 +3,14 @@ import {
   AuthError,
   ConflictError,
   ForbiddenError,
+  NotFoundError,
   PayloadTooLargeError,
   ValidationError,
+  apiDownloadBlob,
   apiRequest,
   getApiMode,
   isMockMode,
+  isSafeApiPath,
   readCsrfToken,
   resolveApiMode,
 } from './apiClient.js'
@@ -16,6 +19,7 @@ export {
   AuthError,
   ConflictError,
   ForbiddenError,
+  NotFoundError,
   PayloadTooLargeError,
   ValidationError,
   getApiMode,
@@ -34,9 +38,9 @@ const DOCUMENT_STATUS_MAP = {
   REJECTED: 'page_error',
 }
 
-function assertSafeDocId(docId) {
+function assertSafeDocId(docId, label = 'tài liệu') {
   if (typeof docId !== 'string' || !docId.trim() || docId === '.' || docId === '..') {
-    throw new ValidationError('Mã định danh tài liệu không hợp lệ.')
+    throw new ValidationError(`Mã định danh ${label} không hợp lệ.`)
   }
 }
 
@@ -444,4 +448,163 @@ export async function retryFailedPage(docId, pageNumber) {
     { method: 'POST' },
   )
   return normalizeHttpDoc(data)
+}
+
+function normalizeJob(raw = {}) {
+  return {
+    jobId: raw?.jobId ?? raw?.job_id ?? '',
+    documentId: raw?.documentId ?? raw?.document_id ?? '',
+    jobType: String(raw?.jobType ?? raw?.job_type ?? 'ANALYZE').toUpperCase(),
+    status: String(raw?.status ?? 'QUEUED').toUpperCase(),
+    attempt: Number(raw?.attempt ?? 0),
+    maxAttempts: Math.max(1, Number(raw?.maxAttempts ?? raw?.max_attempts ?? 1)),
+    errorMessage: raw?.errorMessage ?? raw?.error_message ?? null,
+    createdAt: raw?.createdAt ?? raw?.created_at ?? '',
+    updatedAt: raw?.updatedAt ?? raw?.updated_at ?? '',
+  }
+}
+
+function normalizeExportArtifact(raw = {}, docId = '') {
+  const exportId = raw?.exportId ?? raw?.export_id ?? ''
+  const fallbackPath = `/api/v1/documents/${encodeURIComponent(docId)}/exports/${encodeURIComponent(exportId)}/download`
+  const candidateUrl = raw?.downloadUrl ?? raw?.download_url
+  return {
+    exportId,
+    documentId: raw?.documentId ?? raw?.document_id ?? docId,
+    revisionNo: Number(raw?.revisionNo ?? raw?.revision_no ?? 1),
+    downloadUrl:
+      typeof candidateUrl === 'string' && isSafeApiPath(candidateUrl) ? candidateUrl : fallbackPath,
+    sha256Checksum: raw?.sha256Checksum ?? raw?.sha256_checksum ?? '',
+    verificationStatus: String(
+      raw?.verificationStatus ?? raw?.verification_status ?? 'INCONCLUSIVE',
+    ).toUpperCase(),
+    createdAt: raw?.createdAt ?? raw?.created_at ?? '',
+  }
+}
+
+function normalizeVerificationReport(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  return {
+    reportId: raw?.reportId ?? raw?.report_id ?? '',
+    exportId: raw?.exportId ?? raw?.export_id ?? '',
+    documentId: raw?.documentId ?? raw?.document_id ?? '',
+    revisionNo: Number(raw?.revisionNo ?? raw?.revision_no ?? 1),
+    overallStatus: String(raw?.overallStatus ?? raw?.overall_status ?? 'INCONCLUSIVE').toUpperCase(),
+    details: raw?.details && typeof raw.details === 'object' ? { ...raw.details } : {},
+    createdAt: raw?.createdAt ?? raw?.created_at ?? '',
+  }
+}
+
+export async function listDocumentJobs(docId, { signal } = {}) {
+  assertSafeDocId(docId)
+  if (isMockMode()) return []
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/jobs`, { signal })
+  const rawJobs = Array.isArray(data?.jobs) ? data.jobs : Array.isArray(data) ? data : []
+  return rawJobs.map(normalizeJob)
+}
+
+export async function getDocumentJob(docId, jobId, { signal } = {}) {
+  assertSafeDocId(docId)
+  assertSafeDocId(jobId, 'tác vụ')
+  if (isMockMode()) return null
+  const data = await apiRequest(
+    `/api/v1/documents/${encodeURIComponent(docId)}/jobs/${encodeURIComponent(jobId)}`,
+    { signal },
+  )
+  return normalizeJob(data)
+}
+
+export async function triggerDocumentExport(docId, { revisionNo, idempotencyKey } = {}) {
+  assertSafeDocId(docId)
+  const numericRev = Number(revisionNo)
+  if (!Number.isInteger(numericRev) || numericRev < 1) {
+    throw new ValidationError('Số phiên bản khóa không hợp lệ để xuất tệp.')
+  }
+  const effectiveKey =
+    typeof idempotencyKey === 'string' && idempotencyKey.trim()
+      ? idempotencyKey.trim().slice(0, 128)
+      : `export:${docId}:r${numericRev}`.slice(0, 128)
+  if (isMockMode()) {
+    return {
+      jobId: `mock-export-${docId}-r${numericRev}`,
+      documentId: docId,
+      revisionNo: numericRev,
+      status: 'SUCCEEDED',
+      idempotencyKey: effectiveKey,
+      reused: false,
+    }
+  }
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/exports`, {
+    method: 'POST',
+    body: {
+      revision_no: numericRev,
+      idempotency_key: effectiveKey,
+    },
+  })
+  return {
+    jobId: data?.jobId ?? data?.job_id ?? '',
+    documentId: data?.documentId ?? data?.document_id ?? docId,
+    revisionNo: Number(data?.revisionNo ?? data?.revision_no ?? numericRev),
+    status: String(data?.status ?? 'QUEUED').toUpperCase(),
+    idempotencyKey: data?.idempotencyKey ?? data?.idempotency_key ?? effectiveKey,
+    reused: Boolean(data?.reused),
+  }
+}
+
+export async function listDocumentExports(docId, { signal } = {}) {
+  assertSafeDocId(docId)
+  if (isMockMode()) return []
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/exports`, { signal })
+  const rawExports = Array.isArray(data?.exports) ? data.exports : Array.isArray(data) ? data : []
+  return rawExports.map((item) => normalizeExportArtifact(item, docId))
+}
+
+export async function getDocumentVerification(docId, { signal } = {}) {
+  assertSafeDocId(docId)
+  if (isMockMode()) return null
+  try {
+    const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/verification`, {
+      signal,
+    })
+    return normalizeVerificationReport(data)
+  } catch (err) {
+    if (err instanceof NotFoundError && err.errorCode === 'VERIFICATION_REPORT_NOT_FOUND') {
+      return null
+    }
+    throw err
+  }
+}
+
+export async function downloadDocumentExport(docId, artifactId, { signal } = {}) {
+  assertSafeDocId(docId)
+  assertSafeDocId(artifactId, 'bản xuất')
+  return apiDownloadBlob(
+    `/api/v1/documents/${encodeURIComponent(docId)}/exports/${encodeURIComponent(artifactId)}/download`,
+    { signal },
+  )
+}
+
+export async function deleteReviewDocument(docId) {
+  assertSafeDocId(docId)
+  if (isMockMode()) {
+    const store = await getMockStore()
+    store.delete(docId)
+    return {
+      documentId: docId,
+      status: 'DELETED',
+      deletedAt: new Date().toISOString(),
+      cancelledJobs: 0,
+      purgedFiles: 0,
+    }
+  }
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}`, {
+    method: 'DELETE',
+  })
+  return {
+    documentId: data?.documentId ?? data?.document_id ?? docId,
+    status: String(data?.status ?? 'DELETED').toUpperCase(),
+    deletedAt: data?.deletedAt ?? data?.deleted_at ?? '',
+    cancelledJobs: Math.max(0, Number(data?.cancelledJobs ?? data?.cancelled_jobs ?? 0) || 0),
+    purgedFiles: Math.max(0, Number(data?.purgedFiles ?? data?.purged_files ?? 0) || 0),
+  }
 }
