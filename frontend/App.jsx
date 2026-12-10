@@ -10,13 +10,20 @@ import {
   AuthError,
   ConflictError,
   ForbiddenError,
+  NotFoundError,
   ValidationError,
+  deleteReviewDocument,
+  downloadDocumentExport,
+  getDocumentVerification,
   isMockMode,
+  listDocumentExports,
+  listDocumentJobs,
   listReviewDocuments,
   loadReviewDocument,
   lockReviewRevision,
   retryFailedPage,
   saveReviewDecisions,
+  triggerDocumentExport,
 } from './reviewAdapter'
 import { getCurrentUser, logout } from './authAdapter'
 import { readCsrfToken } from './apiClient'
@@ -202,17 +209,27 @@ export default function App() {
   const [sessionSyncToken, setSessionSyncToken] = useState(0)
   const [reloadToken, setReloadToken] = useState(0)
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 })
+  const [jobsByDoc, setJobsByDoc] = useState({})
+  const [deletingDocId, setDeletingDocId] = useState(null)
+  const [dlpExports, setDlpExports] = useState([])
+  const [dlpVerification, setDlpVerification] = useState(null)
+  const [dlpLoading, setDlpLoading] = useState(false)
+  const [dlpExporting, setDlpExporting] = useState(false)
+  const [dlpDownloading, setDlpDownloading] = useState(false)
+  const [dlpError, setDlpError] = useState(null)
 
   const activeDocIdRef = useRef(DEFAULT_DOC_ID)
   const activeDocRef = useRef(null)
   const selectedByDocRef = useRef({})
   const loadSeqRef = useRef(0)
+  const dlpSeqRef = useRef(0)
   const historyRef = useRef({ undo: [], redo: [] })
   const commitQueueRef = useRef(Promise.resolve())
   const authExpiredRef = useRef(false)
   const loggingOutRef = useRef(false)
   const sessionEpochRef = useRef(0)
   const currentUserRef = useRef(null)
+  const jobsByDocRef = useRef({})
   const mockMode = isMockMode()
 
   function syncHistoryCounts() {
@@ -235,16 +252,26 @@ export default function App() {
     sessionEpochRef.current += 1
     authExpiredRef.current = markAuthExpired
     loadSeqRef.current += 1
+    dlpSeqRef.current += 1
     activeDocRef.current = null
     activeDocIdRef.current = ''
     selectedByDocRef.current = {}
     currentUserRef.current = null
+    jobsByDocRef.current = {}
     clearHistory()
     setActiveDoc(null)
     setActiveDocId('')
     setDocList([])
     setDocuments([])
     setSelectedByDoc({})
+    setJobsByDoc({})
+    setDeletingDocId(null)
+    setDlpExports([])
+    setDlpVerification(null)
+    setDlpLoading(false)
+    setDlpExporting(false)
+    setDlpDownloading(false)
+    setDlpError(null)
     setCurrentUser(null)
     setSearch('')
     setMessage(null)
@@ -281,13 +308,52 @@ export default function App() {
     }
   }
 
-  function handleAdapterError(err) {
+  function revokeDeletedDocState(docId) {
+    setDocuments((docs) => docs.filter((item) => item.id !== docId))
+    setDocList((list) => list.filter((item) => item.id !== docId))
+    setJobsByDoc((prev) => {
+      if (!Object.hasOwn(prev, docId)) return prev
+      const next = { ...prev }
+      delete next[docId]
+      jobsByDocRef.current = next
+      return next
+    })
+    setSelectedByDoc((prev) => {
+      if (!Object.hasOwn(prev, docId)) return prev
+      const next = { ...prev }
+      delete next[docId]
+      selectedByDocRef.current = next
+      return next
+    })
+    if (activeDocIdRef.current === docId || activeDocRef.current?.id === docId) {
+      loadSeqRef.current += 1
+      dlpSeqRef.current += 1
+      activeDocRef.current = null
+      activeDocIdRef.current = ''
+      clearHistory()
+      setActiveDoc(null)
+      setActiveDocId('')
+      setDlpExports([])
+      setDlpVerification(null)
+      setDlpError(null)
+    }
+  }
+
+  function handleAdapterError(err, { docId = null } = {}) {
     if (err instanceof AuthError) {
       clearSessionPiiState({ markAuthExpired: true })
       setAdapterError({ kind: 'auth', message: err.message })
       return
     }
     if (authExpiredRef.current || loggingOutRef.current) return
+    if (err instanceof NotFoundError) {
+      if (docId) {
+        revokeDeletedDocState(docId)
+      }
+      setAdapterError({ kind: 'error', message: err.message })
+      notify(err.message)
+      return
+    }
     if (err instanceof ConflictError) {
       setAdapterError({ kind: 'conflict', message: err.message })
       notify(err.message)
@@ -334,9 +400,61 @@ export default function App() {
       ) {
         return
       }
-      handleAdapterError(err)
+      handleAdapterError(err, { docId })
     }
   }
+
+  const refreshDlpState = useCallback(async (docId, { preserveError = false } = {}) => {
+    if (mockMode || !docId || authExpiredRef.current || loggingOutRef.current) return
+    const seq = ++dlpSeqRef.current
+    const epoch = sessionEpochRef.current
+    setDlpLoading(true)
+    if (!preserveError) {
+      setDlpError(null)
+    }
+    try {
+      const [exportsList, verification, jobs] = await Promise.all([
+        listDocumentExports(docId),
+        getDocumentVerification(docId),
+        listDocumentJobs(docId),
+      ])
+      if (
+        epoch !== sessionEpochRef.current ||
+        authExpiredRef.current ||
+        loggingOutRef.current ||
+        seq !== dlpSeqRef.current ||
+        activeDocIdRef.current !== docId
+      ) {
+        return
+      }
+      setDlpExports(exportsList)
+      setDlpVerification(verification)
+      setJobsByDoc((prev) => {
+        const next = { ...prev, [docId]: jobs }
+        jobsByDocRef.current = next
+        return next
+      })
+    } catch (err) {
+      if (
+        epoch !== sessionEpochRef.current ||
+        authExpiredRef.current ||
+        loggingOutRef.current ||
+        seq !== dlpSeqRef.current ||
+        activeDocIdRef.current !== docId
+      ) {
+        return
+      }
+      if (err instanceof AuthError || err instanceof NotFoundError) {
+        handleAdapterError(err, { docId })
+        return
+      }
+      setDlpError(err?.message || 'Không thể tải trạng thái xuất & kiểm định DLP.')
+    } finally {
+      if (epoch === sessionEpochRef.current && seq === dlpSeqRef.current) {
+        setDlpLoading(false)
+      }
+    }
+  }, [mockMode])
 
   function broadcastSessionEvent() {
     try {
@@ -542,6 +660,110 @@ export default function App() {
     }
   }
 
+  async function handleDeleteDocument(doc) {
+    if (!doc?.id || authExpiredRef.current || loggingOutRef.current || deletingDocId) return
+    const epoch = sessionEpochRef.current
+    setDeletingDocId(doc.id)
+    try {
+      const result = await deleteReviewDocument(doc.id)
+      if (epoch !== sessionEpochRef.current || authExpiredRef.current || loggingOutRef.current) {
+        return
+      }
+      revokeDeletedDocState(doc.id)
+      notify(
+        mockMode
+          ? `Đã xóa "${doc.filename}".`
+          : `Đã xóa "${doc.filename}" (hủy ${result.cancelledJobs} tác vụ, dọn ${result.purgedFiles} tệp).`,
+      )
+    } catch (err) {
+      if (epoch !== sessionEpochRef.current) return
+      if (err instanceof NotFoundError) {
+        revokeDeletedDocState(doc.id)
+        notify(`Hồ sơ "${doc.filename}" đã được xóa hoặc hết hạn trước đó.`)
+        return
+      }
+      handleAdapterError(err)
+    } finally {
+      if (epoch === sessionEpochRef.current) {
+        setDeletingDocId(null)
+      }
+    }
+  }
+
+  async function handleTriggerExport() {
+    const current = activeDocRef.current
+    if (mockMode || !current || current.revisionStatus !== 'LOCKED' || dlpExporting) return
+    const epoch = sessionEpochRef.current
+    const docId = current.id
+    setDlpExporting(true)
+    setDlpError(null)
+    try {
+      const triggered = await triggerDocumentExport(docId, {
+        revisionNo: current.revisionNo,
+      })
+      if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== docId) return
+      notify(
+        triggered.reused
+          ? `Đang dùng lại tác vụ xuất PDF hiện có (#${triggered.revisionNo}).`
+          : `Đã xếp hàng tác vụ xuất PDF (#${triggered.revisionNo}).`,
+      )
+      await refreshDlpState(docId)
+    } catch (err) {
+      if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== docId) return
+      if (err instanceof AuthError || err instanceof NotFoundError) {
+        handleAdapterError(err, { docId })
+        return
+      }
+      const msg = err?.message || 'Không thể khởi tạo tác vụ xuất PDF.'
+      setDlpError(msg)
+      notify(msg)
+      if (err instanceof ConflictError) {
+        refreshDlpState(docId, { preserveError: true })
+      }
+    } finally {
+      if (epoch === sessionEpochRef.current) {
+        setDlpExporting(false)
+      }
+    }
+  }
+
+  async function handleDownloadExport(exportItem) {
+    const current = activeDocRef.current
+    if (mockMode || !current || !exportItem?.exportId || dlpDownloading) return
+    const epoch = sessionEpochRef.current
+    const docId = current.id
+    setDlpDownloading(true)
+    setDlpError(null)
+    try {
+      const { blob, filename } = await downloadDocumentExport(docId, exportItem.exportId)
+      if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== docId) return
+      const objectUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = filename
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+      notify(`Đã tải xuống tệp PDF đã che (${filename}).`)
+    } catch (err) {
+      if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== docId) return
+      if (err instanceof AuthError || err instanceof NotFoundError) {
+        handleAdapterError(err, { docId })
+        return
+      }
+      const msg =
+        err instanceof ConflictError
+          ? err.message || 'Bị chặn tải xuống (fail-closed): Kiểm định DLP chưa đạt chuẩn PASS.'
+          : err?.message || 'Không thể tải xuống tệp PDF đã che.'
+      setDlpError(msg)
+      notify(msg)
+      refreshDlpState(docId, { preserveError: true })
+    } finally {
+      if (epoch === sessionEpochRef.current) {
+        setDlpDownloading(false)
+      }
+    }
+  }
+
   function handleRetryQueueDocument(doc) {
     if (authExpiredRef.current || !mockMode || !doc) return
     const { errorPage, errorReason, ...rest } = doc
@@ -559,6 +781,147 @@ export default function App() {
     if (authExpiredRef.current || mockMode || !doc?.id) return
     selectDoc(doc.id)
   }
+
+  useEffect(() => {
+    if (
+      mockMode ||
+      view !== 'dlp' ||
+      !docsLoaded ||
+      !activeDocId ||
+      activeDoc?.id !== activeDocId ||
+      authExpired ||
+      loggingOut ||
+      !currentUser
+    ) {
+      return
+    }
+    refreshDlpState(activeDocId)
+  }, [mockMode, view, docsLoaded, activeDocId, activeDoc?.id, authExpired, loggingOut, currentUser, refreshDlpState])
+
+  useEffect(() => {
+    if (mockMode || !isWorkspaceView || !currentUser || authExpired || loggingOut) return
+
+    const trackedDocIds = new Set()
+    for (const doc of documents) {
+      const docJobs = jobsByDoc[doc.id] || []
+      const hasActiveJob = docJobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')
+      if (doc.status === 'processing' || hasActiveJob) {
+        trackedDocIds.add(doc.id)
+      }
+    }
+    if (view === 'dlp' && activeDocId) {
+      const activeJobs = jobsByDoc[activeDocId] || []
+      if (activeJobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')) {
+        trackedDocIds.add(activeDocId)
+      }
+    }
+    if (trackedDocIds.size === 0) return
+
+    let cancelled = false
+    const pollEpoch = sessionEpochRef.current
+    const pollIds = Array.from(trackedDocIds)
+
+    async function pollOnce() {
+      if (cancelled || document.visibilityState === 'hidden') return
+      if (pollEpoch !== sessionEpochRef.current || authExpiredRef.current || loggingOutRef.current) {
+        return
+      }
+      const prevMap = jobsByDocRef.current
+      let anyFinished = false
+      let finishedActiveAnalyze = false
+      let finishedActiveExport = false
+
+      const updates = await Promise.all(
+        pollIds.map(async (docId) => {
+          try {
+            const nextJobs = await listDocumentJobs(docId)
+            return { docId, nextJobs, err: null }
+          } catch (err) {
+            return { docId, nextJobs: null, err }
+          }
+        }),
+      )
+      if (
+        cancelled ||
+        pollEpoch !== sessionEpochRef.current ||
+        authExpiredRef.current ||
+        loggingOutRef.current
+      ) {
+        return
+      }
+
+      for (const { err } of updates) {
+        if (err instanceof AuthError) {
+          handleAdapterError(err)
+          return
+        }
+      }
+
+      setJobsByDoc((prev) => {
+        const next = { ...prev }
+        for (const { docId, nextJobs } of updates) {
+          if (!nextJobs) continue
+          const oldJobs = prevMap[docId] || []
+          const oldById = new Map(oldJobs.map((j) => [j.jobId, j]))
+          for (const job of nextJobs) {
+            const prevJob = oldById.get(job.jobId)
+            const wasActive = prevJob
+              ? prevJob.status === 'QUEUED' || prevJob.status === 'RUNNING'
+              : true
+            const nowTerminal = job.status === 'SUCCEEDED' || job.status === 'FAILED'
+            if (wasActive && nowTerminal) {
+              anyFinished = true
+              if (docId === activeDocIdRef.current) {
+                if (job.jobType === 'EXPORT') finishedActiveExport = true
+                else finishedActiveAnalyze = true
+              }
+            }
+          }
+          next[docId] = nextJobs
+        }
+        jobsByDocRef.current = next
+        return next
+      })
+
+      if (anyFinished) {
+        try {
+          const freshList = await listReviewDocuments()
+          if (!cancelled && pollEpoch === sessionEpochRef.current && !authExpiredRef.current) {
+            setDocList(freshList)
+            setDocuments(freshList)
+          }
+        } catch (err) {
+          if (err instanceof AuthError) {
+            handleAdapterError(err)
+            return
+          }
+        }
+      }
+      if (finishedActiveAnalyze && activeDocIdRef.current) {
+        fetchAndActivateDoc(activeDocIdRef.current)
+      }
+      if (finishedActiveExport && activeDocIdRef.current) {
+        refreshDlpState(activeDocIdRef.current)
+      }
+    }
+
+    const intervalId = setInterval(pollOnce, 3500)
+    return () => {
+      cancelled = true
+      clearInterval(intervalId)
+    }
+  }, [
+    mockMode,
+    isWorkspaceView,
+    currentUser,
+    authExpired,
+    loggingOut,
+    documents,
+    jobsByDoc,
+    view,
+    activeDocId,
+    refreshDlpState,
+  ])
 
   function setSelected(regionId) {
     setSelectedByDoc((prev) => {
@@ -879,10 +1242,22 @@ export default function App() {
         setAdapterError(null)
         syncActiveDoc(updated, { prevRegions })
         setReloadToken((t) => t + 1)
+        if (!mockMode) {
+          listDocumentJobs(updated.id)
+            .then((jobs) => {
+              if (queuedEpoch !== sessionEpochRef.current || authExpiredRef.current) return
+              setJobsByDoc((prev) => {
+                const next = { ...prev, [updated.id]: jobs }
+                jobsByDocRef.current = next
+                return next
+              })
+            })
+            .catch(() => {})
+        }
         notify(
           mockMode
             ? `Đã phân tích lại trang ${pageNumber}. Vui lòng kiểm tra trực quan.`
-            : `Đã xếp hàng phân tích lại trang ${pageNumber}.`,
+            : `Đã xếp hàng tác vụ phân tích lại trang ${pageNumber} — hệ thống sẽ tự cập nhật tiến trình.`,
         )
       })
       .catch((err) => {
@@ -930,6 +1305,9 @@ export default function App() {
         location.hash = 'dlp'
         const revLabel = updated.lockedRevision?.id ?? `#${updated.revisionNo}`
         notify('Đã khóa bản ghi ' + revLabel + ' và chuyển sang Cổng DLP.')
+        if (!mockMode) {
+          refreshDlpState(updated.id)
+        }
       })
       .catch((err) => {
         if (queuedEpoch !== sessionEpochRef.current) return
@@ -990,13 +1368,15 @@ export default function App() {
           )}
           {view === 'queue' && workspaceAllowed && (
             <Queue
-              {...{ documents, search, setSearch, filter, setFilter, ttl, notify }}
+              {...{ documents, jobsByDoc, search, setSearch, filter, setFilter, ttl, notify }}
               accepted={activeRegions.filter((item) => item.status === 'accepted').length}
               isMockMode={mockMode}
+              deletingDocId={deletingDocId}
               onAuthExpired={handleAdapterError}
               onDocumentUploaded={handleDocumentUploaded}
               onRetryDocument={handleRetryQueueDocument}
               onOpenDocument={handleOpenQueueDocument}
+              onDeleteDocument={handleDeleteDocument}
             />
           )}
           {view === 'studio' && workspaceAllowed && (
@@ -1051,6 +1431,16 @@ export default function App() {
               pass={pass}
               setPass={setPass}
               notify={notify}
+              exportsList={dlpExports}
+              verification={dlpVerification}
+              jobs={jobsByDoc[activeDocId] || []}
+              dlpLoading={dlpLoading}
+              dlpExporting={dlpExporting}
+              dlpDownloading={dlpDownloading}
+              dlpError={dlpError}
+              onTriggerExport={handleTriggerExport}
+              onDownloadExport={handleDownloadExport}
+              onRefreshDlp={() => refreshDlpState(activeDocId)}
             />
           )}
           {view === 'policy' && workspaceAllowed && (

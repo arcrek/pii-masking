@@ -5,9 +5,20 @@ import cover from './assets/queue-cover.png'
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
-function Actions({ doc, retry, onOpenDocument, isMockMode }) {
+function Actions({
+  doc,
+  retry,
+  onOpenDocument,
+  onDeleteDocument,
+  confirmDeleteId,
+  setConfirmDeleteId,
+  deletingDocId,
+  isMockMode,
+}) {
   const verified = doc.status === 'dlp_verified'
   const view = verified ? 'dlp' : 'studio'
+  const isConfirming = confirmDeleteId === doc.id
+  const isDeleting = deletingDocId === doc.id
   return (
     <div className="queue-actions">
       {isMockMode && doc.status === 'page_error' && (
@@ -24,22 +35,75 @@ function Actions({ doc, retry, onOpenDocument, isMockMode }) {
         className="btn btn--secondary btn--sm"
         data-open={view}
         href={'#' + view}
-        onClick={view === 'studio' ? () => onOpenDocument?.(doc) : undefined}
+        onClick={() => onOpenDocument?.(doc)}
       >
         {verified ? 'Cổng DLP' : 'Mở Studio'}
       </a>
+      {!isConfirming ? (
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm btn--danger-text"
+          data-delete={doc.id}
+          disabled={isDeleting}
+          onClick={() => setConfirmDeleteId(doc.id)}
+        >
+          {isDeleting ? 'Đang xóa...' : 'Xóa'}
+        </button>
+      ) : (
+        <span className="queue-delete-confirm" role="group" aria-label={`Xác nhận xóa ${doc.filename}`}>
+          <button
+            type="button"
+            className="btn btn--danger btn--sm"
+            data-confirm-delete={doc.id}
+            disabled={isDeleting}
+            onClick={() => onDeleteDocument?.(doc)}
+          >
+            {isDeleting ? 'Đang xóa...' : 'Xác nhận xóa'}
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            data-cancel-delete={doc.id}
+            disabled={isDeleting}
+            onClick={() => setConfirmDeleteId(null)}
+          >
+            Hủy
+          </button>
+        </span>
+      )}
     </div>
   )
 }
 
-function Progress({ doc }) {
+const JOB_STATUS_LABELS = {
+  QUEUED: 'Đang xếp hàng',
+  RUNNING: 'Đang chạy',
+  SUCCEEDED: 'Hoàn tất',
+  FAILED: 'Thất bại',
+  CANCELLED: 'Đã hủy',
+}
+
+function Progress({ doc, latestJob }) {
+  const jobLabel = latestJob ? JOB_STATUS_LABELS[latestJob.status] || latestJob.status : null
+  const jobAttemptText =
+    latestJob && Number.isFinite(latestJob.attempt)
+      ? `${latestJob.attempt}/${latestJob.maxAttempts}`
+      : null
   return (
     <>
       <span className="mono">
         Trang {doc.processedPages}/{doc.totalPages}
       </span>
       <progress aria-label="Tiến độ OCR" data-state={doc.status} max={doc.totalPages} value={doc.processedPages} />
-      {doc.errorReason && <small className="queue-error">{doc.errorReason}</small>}
+      {latestJob && (
+        <small className="queue-job-meta mono" data-job-status={latestJob.status}>
+          {latestJob.jobType}: {jobLabel}
+          {jobAttemptText ? ` (${jobAttemptText})` : ''}
+        </small>
+      )}
+      {(latestJob?.errorMessage || doc.errorReason) && (
+        <small className="queue-error">{latestJob?.errorMessage || doc.errorReason}</small>
+      )}
     </>
   )
 }
@@ -49,7 +113,17 @@ function Badge({ status }) {
   return <span className={'badge ' + badge}><i className="status-dot" aria-hidden="true" />{label}</span>
 }
 
-function QueueRow({ doc, retry, onOpenDocument, isMockMode }) {
+function QueueRow({
+  doc,
+  latestJob,
+  retry,
+  onOpenDocument,
+  onDeleteDocument,
+  confirmDeleteId,
+  setConfirmDeleteId,
+  deletingDocId,
+  isMockMode,
+}) {
   const size =
     doc.fileSizeKb >= 1024 ? (doc.fileSizeKb / 1024).toFixed(1) + ' MB' : doc.fileSizeKb + ' KB'
   return (
@@ -64,37 +138,68 @@ function QueueRow({ doc, retry, onOpenDocument, isMockMode }) {
         <span className="badge badge--neutral mono">{doc.pageType}</span>
       </td>
       <td>
-        <Progress doc={doc} />
+        <Progress doc={doc} latestJob={latestJob} />
       </td>
       <td>
         <Badge status={doc.status} />
       </td>
       <td className="num mono">{size}</td>
       <td className="num">
-        <Actions doc={doc} retry={retry} onOpenDocument={onOpenDocument} isMockMode={isMockMode} />
+        <Actions
+          doc={doc}
+          retry={retry}
+          onOpenDocument={onOpenDocument}
+          onDeleteDocument={onDeleteDocument}
+          confirmDeleteId={confirmDeleteId}
+          setConfirmDeleteId={setConfirmDeleteId}
+          deletingDocId={deletingDocId}
+          isMockMode={isMockMode}
+        />
       </td>
     </tr>
   )
 }
 
-function QueueCard({ doc, retry, onOpenDocument, isMockMode }) {
+function QueueCard({
+  doc,
+  latestJob,
+  retry,
+  onOpenDocument,
+  onDeleteDocument,
+  confirmDeleteId,
+  setConfirmDeleteId,
+  deletingDocId,
+  isMockMode,
+}) {
   return (
     <article className="mobile-file">
       <div className="mobile-file-header">
         <div><strong>{doc.filename}</strong><small>{doc.uploader} · {doc.uploadedAt}</small></div>
         <Badge status={doc.status} />
       </div>
-      <Progress doc={doc} />
-      <Actions doc={doc} retry={retry} onOpenDocument={onOpenDocument} isMockMode={isMockMode} />
+      <Progress doc={doc} latestJob={latestJob} />
+      <Actions
+        doc={doc}
+        retry={retry}
+        onOpenDocument={onOpenDocument}
+        onDeleteDocument={onDeleteDocument}
+        confirmDeleteId={confirmDeleteId}
+        setConfirmDeleteId={setConfirmDeleteId}
+        deletingDocId={deletingDocId}
+        isMockMode={isMockMode}
+      />
     </article>
   )
 }
 
 export default function Queue({
   documents,
+  jobsByDoc = {},
   onDocumentUploaded,
   onRetryDocument,
   onOpenDocument,
+  onDeleteDocument,
+  deletingDocId = null,
   accepted,
   ttl,
   notify,
@@ -112,6 +217,7 @@ export default function Queue({
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState(null)
   const [failedFile, setFailedFile] = useState(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null)
   useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -130,6 +236,11 @@ export default function Queue({
   function retry(doc) {
     if (!isMockMode) return
     onRetryDocument?.(doc)
+  }
+  async function handleDelete(doc) {
+    if (!doc?.id || !onDeleteDocument) return
+    setConfirmDeleteId(null)
+    await onDeleteDocument(doc)
   }
   async function add(file) {
     if (!file || uploadingRef.current) return
@@ -332,8 +443,13 @@ export default function Queue({
                   <QueueRow
                     key={doc.id}
                     doc={doc}
+                    latestJob={jobsByDoc?.[doc.id]?.[0] || null}
                     retry={retry}
                     onOpenDocument={onOpenDocument}
+                    onDeleteDocument={handleDelete}
+                    confirmDeleteId={confirmDeleteId}
+                    setConfirmDeleteId={setConfirmDeleteId}
+                    deletingDocId={deletingDocId}
                     isMockMode={isMockMode}
                   />
                 ))}
@@ -346,8 +462,13 @@ export default function Queue({
               <QueueCard
                 key={doc.id}
                 doc={doc}
+                latestJob={jobsByDoc?.[doc.id]?.[0] || null}
                 retry={retry}
                 onOpenDocument={onOpenDocument}
+                onDeleteDocument={handleDelete}
+                confirmDeleteId={confirmDeleteId}
+                setConfirmDeleteId={setConfirmDeleteId}
+                deletingDocId={deletingDocId}
                 isMockMode={isMockMode}
               />
             ))}
