@@ -79,6 +79,7 @@ class SystemConfig:
     allowed_mime_types: List[str] = field(default_factory=lambda: ["application/pdf"])
     job_timeout_seconds: int = 300
     worker_concurrency: int = 2
+    retention_days: int = 7
     safe_logging: bool = True
 
     # Default Models & Hugging Face Hub
@@ -117,6 +118,7 @@ class SystemConfig:
         raw_max_pages = source.get("MAX_PDF_PAGES", "100")
         raw_timeout = source.get("JOB_TIMEOUT_SECONDS", "300")
         raw_concurrency = source.get("WORKER_CONCURRENCY", "2")
+        raw_retention_days = source.get("RETENTION_DAYS") or "7"
         raw_safe_logging = source.get("SAFE_LOGGING", "true").strip().lower() in ("true", "1", "yes")
         raw_allow_insecure_dev_jwt = source.get("ALLOW_INSECURE_DEV_JWT", "false").strip().lower() in (
             "true",
@@ -185,6 +187,7 @@ class SystemConfig:
             max_pdf_pages=int(raw_max_pages),
             job_timeout_seconds=int(raw_timeout),
             worker_concurrency=int(raw_concurrency),
+            retention_days=int(raw_retention_days),
             safe_logging=raw_safe_logging,
             default_ner_model=source.get("DEFAULT_NER_MODEL") or "spacy_vn_19_ner",
             default_ner_version=source.get("DEFAULT_NER_VERSION") or "1.0.0",
@@ -294,6 +297,8 @@ class SystemConfig:
             violations.append("MAX_PDF_PAGES must be between 1 and 500 pages.")
         if self.ml_max_concurrency < 1:
             violations.append("ML_MAX_CONCURRENCY must be at least 1.")
+        if self.retention_days < 1 or self.retention_days > 365:
+            violations.append("RETENTION_DAYS must be between 1 and 365 days.")
         return violations
 
     def validate_startup_security(

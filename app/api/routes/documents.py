@@ -13,10 +13,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.contracts.api import (
+    DocumentDeleteResponse,
     DocumentListItemResponse,
     DocumentListResponse,
     DocumentStatus,
     DocumentUploadResponse,
+    JobListResponse,
+    JobStatusResponse,
+    JobType,
 )
 from app.db.models import DocumentORM, DocumentPageORM, JobORM
 from app.db.session import get_db
@@ -24,12 +28,16 @@ from app.security.audit import record_audit_event
 from app.security.csrf import verify_csrf
 from app.security.errors import ApiException
 from app.security.rbac import AuthenticatedContext, get_current_user, require_document_owner
+from app.services.common import normalize_job_status
+from app.services.retention_service import delete_document_tombstone
 from app.storage.local_store import LocalDocumentStore, sanitize_filename
+from config.logger import scrub_log_text
 from config.system_config import SystemConfig
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
 
 _VALID_DOC_STATUSES = frozenset({"PENDING_INTAKE", "ANALYZED", "REJECTED", "REDACTED"})
+_VALID_JOB_TYPES = frozenset({"ANALYZE", "EXPORT"})
 
 
 def _to_iso_utc(dt: Optional[datetime.datetime]) -> str:
@@ -45,6 +53,32 @@ def _normalize_doc_status(raw: str) -> DocumentStatus:
     if upper in _VALID_DOC_STATUSES:
         return cast(DocumentStatus, upper)
     return cast(Literal["PENDING_INTAKE"], "PENDING_INTAKE")
+
+
+def _normalize_job_type(raw: str) -> JobType:
+    upper = (raw or "").upper()
+    if upper in _VALID_JOB_TYPES:
+        return cast(JobType, upper)
+    return cast(Literal["ANALYZE"], "ANALYZE")
+
+
+def _serialize_job(job: JobORM) -> JobStatusResponse:
+    safe_error = (
+        scrub_log_text(job.error_message, scrub_pii=True)
+        if job.error_message is not None
+        else None
+    )
+    return JobStatusResponse(
+        job_id=job.id,
+        document_id=job.document_id,
+        job_type=_normalize_job_type(job.job_type),
+        status=normalize_job_status(job.status),
+        attempt=max(0, int(job.attempt)),
+        max_attempts=max(1, int(job.max_attempts)),
+        error_message=safe_error,
+        created_at=_to_iso_utc(job.created_at),
+        updated_at=_to_iso_utc(job.updated_at),
+    )
 
 
 def _derive_page_type(pages: List[DocumentPageORM]) -> str:
@@ -131,8 +165,10 @@ def list_documents(
                 job_id=latest_job.id if latest_job is not None else None,
                 error_page=failed_page.page_number if failed_page is not None else None,
                 error_reason=(
-                    latest_job.error_message
-                    if latest_job is not None and latest_job.status == "FAILED"
+                    scrub_log_text(latest_job.error_message, scrub_pii=True)
+                    if latest_job is not None
+                    and latest_job.status == "FAILED"
+                    and latest_job.error_message is not None
                     else None
                 ),
             )
@@ -257,4 +293,74 @@ def get_page_preview(
             "Pragma": "no-cache",
             "Content-Security-Policy": "default-src 'none'; img-src 'self'",
         },
+    )
+
+
+@router.get("/{document_id}/jobs", response_model=JobListResponse)
+def list_document_jobs(
+    document_id: str,
+    response: Response,
+    current: AuthenticatedContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> JobListResponse:
+    """List processing jobs (ANALYZE/EXPORT) for an owned document."""
+    response.headers["Cache-Control"] = "no-store"
+    doc = require_document_owner(document_id, db, current)
+    jobs = (
+        db.execute(
+            select(JobORM)
+            .where(JobORM.document_id == doc.id)
+            .order_by(JobORM.created_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    return JobListResponse(jobs=[_serialize_job(job) for job in jobs])
+
+
+@router.get("/{document_id}/jobs/{job_id}", response_model=JobStatusResponse)
+def get_document_job(
+    document_id: str,
+    job_id: str,
+    response: Response,
+    current: AuthenticatedContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> JobStatusResponse:
+    """Inspect a single processing job belonging to an owned document."""
+    response.headers["Cache-Control"] = "no-store"
+    doc = require_document_owner(document_id, db, current)
+    job = db.execute(
+        select(JobORM).where(JobORM.id == job_id, JobORM.document_id == doc.id)
+    ).scalar_one_or_none()
+    if job is None:
+        raise ApiException(
+            status_code=404,
+            error_code="JOB_NOT_FOUND",
+            message="Processing job not found.",
+        )
+    return _serialize_job(job)
+
+
+@router.delete(
+    "/{document_id}",
+    response_model=DocumentDeleteResponse,
+    dependencies=[Depends(verify_csrf)],
+)
+def delete_document(
+    document_id: str,
+    request: Request,
+    response: Response,
+    current: AuthenticatedContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DocumentDeleteResponse:
+    """Tombstone-delete an owned document, cancel active jobs, and purge PII rows & files (BE-11)."""
+    response.headers["Cache-Control"] = "no-store"
+    doc = require_document_owner(document_id, db, current)
+    store: LocalDocumentStore = request.app.state.document_store
+    return delete_document_tombstone(
+        db,
+        doc=doc,
+        store=store,
+        actor_user_id=current.user.id,
+        reason="user_delete",
     )

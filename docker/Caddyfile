@@ -1,0 +1,26 @@
+# ==============================================================================
+# Caddy HTTPS Reverse Proxy for PII Detection & Secure PDF Redaction MVP (OPS-02)
+# TLS certificates are stored exclusively in the named Docker volume `caddy_data`
+# (never inside the repository working tree).
+# ==============================================================================
+
+{$PII_DOMAIN:localhost} {
+	encode gzip
+
+	# Block external access to internal operational metrics
+	@metrics path /metrics /metrics/*
+	respond @metrics 403
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy api:8000 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-For {remote_host}
+	}
+}

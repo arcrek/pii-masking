@@ -37,6 +37,7 @@ from app.db.models import (
 from app.security.audit import record_audit_event
 from app.security.errors import ApiException
 from app.security.rbac import AuthenticatedContext
+from app.services.common import lock_active_document
 from config.system_config import SystemConfig
 
 _VALID_CANONICAL_GROUPS = frozenset(
@@ -58,13 +59,6 @@ def _iso_or_none(dt: Optional[datetime.datetime]) -> Optional[str]:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=datetime.timezone.utc).isoformat()
     return dt.astimezone(datetime.timezone.utc).isoformat()
-
-
-def _lock_document_row(db: Session, doc_id: str) -> None:
-    """Serialize concurrent revision writes for a single document on PostgreSQL."""
-    bind = db.get_bind()
-    if bind is not None and bind.dialect.name == "postgresql":
-        db.execute(select(DocumentORM.id).where(DocumentORM.id == doc_id).with_for_update()).one_or_none()
 
 
 def _load_document_pages(db: Session, doc_id: str) -> List[DocumentPageORM]:
@@ -183,7 +177,7 @@ def _resolve_verification_status(db: Session, revision_id: str) -> VerificationS
     export_row = db.execute(
         select(ExportArtifactORM)
         .where(ExportArtifactORM.revision_id == revision_id)
-        .order_by(ExportArtifactORM.created_at.desc())
+        .order_by(ExportArtifactORM.created_at.desc().nulls_last(), ExportArtifactORM.id.desc())
         .limit(1)
     ).scalar_one_or_none()
     if export_row is None:
@@ -191,7 +185,10 @@ def _resolve_verification_status(db: Session, revision_id: str) -> VerificationS
     report = db.execute(
         select(VerificationReportORM)
         .where(VerificationReportORM.export_id == export_row.id)
-        .order_by(VerificationReportORM.created_at.desc())
+        .order_by(
+            VerificationReportORM.created_at.desc().nulls_last(),
+            VerificationReportORM.id.desc(),
+        )
         .limit(1)
     ).scalar_one_or_none()
     if report is None:
@@ -276,7 +273,7 @@ def save_review_decisions(
     config: SystemConfig,
 ) -> ReviewDocumentResponse:
     """Persist review decisions with optimistic locking (409) and CropBox bounds check (422)."""
-    _lock_document_row(db, doc.id)
+    lock_active_document(db, doc)
     pages = _load_document_pages(db, doc.id)
     pages_by_num = {int(p.page_number): p for p in pages}
 
@@ -503,7 +500,7 @@ def lock_review_revision(
     current: AuthenticatedContext,
 ) -> ReviewDocumentResponse:
     """Freeze the current DRAFT revision as an immutable LOCKED snapshot after checking all gates (BE-09)."""
-    _lock_document_row(db, doc.id)
+    lock_active_document(db, doc)
     pages = _load_document_pages(db, doc.id)
     latest_rev = _load_latest_revision(db, doc.id)
 
@@ -609,7 +606,7 @@ def retry_document_page(
     config: SystemConfig,
 ) -> ReviewDocumentResponse:
     """Reset page reviewed state, supersede any locked revision, and enqueue a retry ANALYZE job."""
-    _lock_document_row(db, doc.id)
+    lock_active_document(db, doc)
     pages = _load_document_pages(db, doc.id)
     target_page = next((p for p in pages if int(p.page_number) == page_number), None)
     if target_page is None:
