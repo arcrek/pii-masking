@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import hmac
 import re
 import uuid
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import Any, BinaryIO, Dict, List, Optional, Tuple, cast
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -34,7 +32,7 @@ from app.db.models import (
 from app.security.audit import record_audit_event
 from app.security.errors import ApiException
 from app.security.rbac import AuthenticatedContext
-from app.services.common import lock_document_row, normalize_job_status
+from app.services.common import lock_active_document, normalize_job_status
 from app.storage.local_store import LocalDocumentStore
 
 _VALID_VERIF_STATUSES = frozenset({"PASS", "FAIL", "INCONCLUSIVE"})
@@ -73,7 +71,10 @@ def _latest_report_for_export(db: Session, export_id: str) -> Optional[Verificat
     return db.execute(
         select(VerificationReportORM)
         .where(VerificationReportORM.export_id == export_id)
-        .order_by(VerificationReportORM.created_at.desc())
+        .order_by(
+            VerificationReportORM.created_at.desc().nulls_last(),
+            VerificationReportORM.id.desc(),
+        )
         .limit(1)
     ).scalar_one_or_none()
 
@@ -131,14 +132,7 @@ def request_export(
     current: AuthenticatedContext,
 ) -> ExportTriggerResponse:
     """Validate LOCKED revision preconditions and enqueue an idempotent EXPORT job (BE-10)."""
-    lock_document_row(db, doc.id)
-    db.refresh(doc)
-    if doc.deleted_at is not None:
-        raise ApiException(
-            status_code=404,
-            error_code="DOCUMENT_NOT_FOUND",
-            message="Document not found.",
-        )
+    lock_active_document(db, doc)
 
     latest_rev = _load_latest_revision(db, doc.id)
     if latest_rev is None or latest_rev.status != "LOCKED":
@@ -318,7 +312,10 @@ def list_document_exports(db: Session, *, doc: DocumentORM) -> ExportListRespons
         db.execute(
             select(ExportArtifactORM)
             .where(ExportArtifactORM.document_id == doc.id)
-            .order_by(ExportArtifactORM.created_at.desc())
+            .order_by(
+                ExportArtifactORM.created_at.desc().nulls_last(),
+                ExportArtifactORM.id.desc(),
+            )
         )
         .scalars()
         .all()
@@ -339,7 +336,10 @@ def list_document_exports(db: Session, *, doc: DocumentORM) -> ExportListRespons
         db.execute(
             select(VerificationReportORM)
             .where(VerificationReportORM.export_id.in_(export_ids))
-            .order_by(VerificationReportORM.created_at.desc())
+            .order_by(
+                VerificationReportORM.created_at.desc().nulls_last(),
+                VerificationReportORM.id.desc(),
+            )
         )
         .scalars()
         .all()
@@ -393,7 +393,10 @@ def get_latest_verification_report(
     artifact = db.execute(
         select(ExportArtifactORM)
         .where(ExportArtifactORM.document_id == doc.id)
-        .order_by(ExportArtifactORM.created_at.desc())
+        .order_by(
+            ExportArtifactORM.created_at.desc().nulls_last(),
+            ExportArtifactORM.id.desc(),
+        )
         .limit(1)
     ).scalar_one_or_none()
     if artifact is None:
@@ -432,15 +435,9 @@ def prepare_export_download(
     artifact_id: str,
     store: LocalDocumentStore,
     current: AuthenticatedContext,
-) -> Tuple[Path, str]:
+) -> Tuple[BinaryIO, int, str]:
     """Enforce BE-10 fail-closed release gates before streaming a verified export PDF."""
-    db.refresh(doc)
-    if doc.deleted_at is not None:
-        raise ApiException(
-            status_code=404,
-            error_code="DOCUMENT_NOT_FOUND",
-            message="Document not found.",
-        )
+    lock_active_document(db, doc, share=True)
 
     artifact = db.execute(
         select(ExportArtifactORM).where(
@@ -468,30 +465,55 @@ def prepare_export_download(
         )
 
     report = _latest_report_for_export(db, artifact.id)
-    if report is None or _normalize_verification_status(report.overall_status) != "PASS":
+    if (
+        report is None
+        or report.created_at is None
+        or _normalize_verification_status(report.overall_status) != "PASS"
+    ):
         raise ApiException(
             status_code=409,
             error_code="VERIFICATION_NOT_PASSED",
             message="Export cannot be downloaded because mandatory verification did not pass.",
         )
 
-    pdf_path = store.resolve_export_pdf(export_storage_path=artifact.storage_path)
-    actual_sha256 = store.compute_sha256(pdf_path)
-    if not hmac.compare_digest(actual_sha256.lower(), artifact.sha256_checksum.lower()):
+    conflicting_report = db.execute(
+        select(VerificationReportORM.id)
+        .where(
+            VerificationReportORM.export_id == artifact.id,
+            or_(
+                VerificationReportORM.overall_status.is_(None),
+                func.upper(VerificationReportORM.overall_status) != "PASS",
+            ),
+            or_(
+                VerificationReportORM.created_at.is_(None),
+                VerificationReportORM.created_at >= report.created_at,
+            ),
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if conflicting_report is not None:
         raise ApiException(
-            status_code=500,
-            error_code="ARTIFACT_INTEGRITY_ERROR",
-            message="Export artifact checksum mismatch.",
+            status_code=409,
+            error_code="VERIFICATION_NOT_PASSED",
+            message="Export cannot be downloaded because mandatory verification did not pass.",
         )
 
-    record_audit_event(
-        db,
-        action="EXPORT_DOWNLOADED",
-        resource_type="export_artifact",
-        resource_id=artifact.id,
-        user_id=current.user.id,
-        status="SUCCESS",
-        metadata={"document_id": doc.id, "revision_no": int(latest_rev.revision_no)},
+    verified_handle, content_length = store.open_verified_export_pdf(
+        export_storage_path=artifact.storage_path,
+        expected_sha256=artifact.sha256_checksum,
     )
-    download_name = _safe_download_filename(doc.original_filename, artifact.id)
-    return pdf_path, download_name
+    try:
+        record_audit_event(
+            db,
+            action="EXPORT_DOWNLOADED",
+            resource_type="export_artifact",
+            resource_id=artifact.id,
+            user_id=current.user.id,
+            status="SUCCESS",
+            metadata={"document_id": doc.id, "revision_no": int(latest_rev.revision_no)},
+        )
+        download_name = _safe_download_filename(doc.original_filename, artifact.id)
+    except Exception:
+        verified_handle.close()
+        raise
+    return verified_handle, content_length, download_name

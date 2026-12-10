@@ -2,6 +2,10 @@
 # Optional High-RAM OPF Model Profile Override (>= 16 GB RAM hosts, OPS-02/R2.1)
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.opf.yml up -d
+# Note:
+#   app/ml_service/main.py does not yet read ML_MODEL_PROFILE; this override
+#   currently provisions the env var and higher CPU/RAM container envelope ahead
+#   of ML-08 model-loader wiring and does not switch the loaded model today.
 # ==============================================================================
 
 services:

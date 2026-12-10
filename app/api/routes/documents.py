@@ -31,6 +31,7 @@ from app.security.rbac import AuthenticatedContext, get_current_user, require_do
 from app.services.common import normalize_job_status
 from app.services.retention_service import delete_document_tombstone
 from app.storage.local_store import LocalDocumentStore, sanitize_filename
+from config.logger import scrub_log_text
 from config.system_config import SystemConfig
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
@@ -62,6 +63,11 @@ def _normalize_job_type(raw: str) -> JobType:
 
 
 def _serialize_job(job: JobORM) -> JobStatusResponse:
+    safe_error = (
+        scrub_log_text(job.error_message, scrub_pii=True)
+        if job.error_message is not None
+        else None
+    )
     return JobStatusResponse(
         job_id=job.id,
         document_id=job.document_id,
@@ -69,7 +75,7 @@ def _serialize_job(job: JobORM) -> JobStatusResponse:
         status=normalize_job_status(job.status),
         attempt=max(0, int(job.attempt)),
         max_attempts=max(1, int(job.max_attempts)),
-        error_message=job.error_message,
+        error_message=safe_error,
         created_at=_to_iso_utc(job.created_at),
         updated_at=_to_iso_utc(job.updated_at),
     )
@@ -159,8 +165,10 @@ def list_documents(
                 job_id=latest_job.id if latest_job is not None else None,
                 error_page=failed_page.page_number if failed_page is not None else None,
                 error_reason=(
-                    latest_job.error_message
-                    if latest_job is not None and latest_job.status == "FAILED"
+                    scrub_log_text(latest_job.error_message, scrub_pii=True)
+                    if latest_job is not None
+                    and latest_job.status == "FAILED"
+                    and latest_job.error_message is not None
                     else None
                 ),
             )

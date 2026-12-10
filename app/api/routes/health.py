@@ -117,7 +117,7 @@ def metrics(
             func.row_number()
             .over(
                 partition_by=(JobORM.document_id, JobORM.job_type),
-                order_by=(JobORM.created_at.desc(), JobORM.id.desc()),
+                order_by=(JobORM.created_at.desc().nulls_last(), JobORM.id.desc()),
             )
             .label("rn"),
         )

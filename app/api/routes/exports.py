@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Iterator
+
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
 from app.contracts.api import (
     ExportListResponse,
@@ -81,27 +84,42 @@ def download_export(
     request: Request,
     current: AuthenticatedContext = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> FileResponse:
-    """Stream a verified redacted PDF strictly after checking lock, PASS report, and SHA-256."""
+) -> StreamingResponse:
+    """Stream a verified redacted PDF directly from its verified handle without path reopening."""
     doc = require_document_owner(document_id, db, current)
     store: LocalDocumentStore = request.app.state.document_store
-    pdf_path, download_name = prepare_export_download(
+    verified_handle, content_length, download_name = prepare_export_download(
         db,
         doc=doc,
         artifact_id=artifact_id,
         store=store,
         current=current,
     )
-    return FileResponse(
-        path=pdf_path,
+
+    def _stream_verified_pdf() -> Iterator[bytes]:
+        remaining = content_length
+        try:
+            while remaining > 0:
+                chunk = verified_handle.read(min(64 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+        finally:
+            verified_handle.close()
+
+    return StreamingResponse(
+        _stream_verified_pdf(),
         media_type="application/pdf",
         headers={
+            "Content-Length": str(content_length),
             "Content-Disposition": f'attachment; filename="{download_name}"',
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store",
             "Pragma": "no-cache",
             "Content-Security-Policy": "default-src 'none'",
         },
+        background=BackgroundTask(verified_handle.close),
     )
 
 

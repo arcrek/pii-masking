@@ -11,8 +11,7 @@ Never store `.env` files, TLS private keys, or credentials inside the git workin
 1. Create an external environment file with restricted permissions:
    ```bash
    sudo install -d -m 750 /etc/pii-masking
-   cp .env.example /etc/pii-masking/prod.env
-   chmod 600 /etc/pii-masking/prod.env
+   sudo install -m 600 .env.example /etc/pii-masking/prod.env
    ```
 2. Set mandatory production values in `/etc/pii-masking/prod.env`:
    - `APP_ENV=production`
@@ -27,10 +26,14 @@ Never store `.env` files, TLS private keys, or credentials inside the git workin
    ```bash
    docker compose --env-file /etc/pii-masking/prod.env --profile https up -d --build
    ```
-4. Apply PostgreSQL migrations and seed restricted demo accounts:
+4. Apply PostgreSQL migrations and seed restricted demo accounts (pass explicit credentials via `DEMO_ADMIN_PASSWORD`, `DEMO_REVIEWER_PASSWORD`, and `DEMO_USER_PASSWORD`; otherwise `seed_demo_users.py` generates random passwords and does not print them unless `--show-generated` is explicitly added for stderr output):
    ```bash
    docker compose --env-file /etc/pii-masking/prod.env exec api alembic upgrade head
-   docker compose --env-file /etc/pii-masking/prod.env exec api python scripts/seed_demo_users.py --apply-db
+   docker compose --env-file /etc/pii-masking/prod.env exec \
+     -e DEMO_ADMIN_PASSWORD='<strong-admin-password>' \
+     -e DEMO_REVIEWER_PASSWORD='<strong-reviewer-password>' \
+     -e DEMO_USER_PASSWORD='<strong-viewer-password>' \
+     api python scripts/seed_demo_users.py --apply-db
    ```
    *(By default `api` binds `127.0.0.1:8000:8000` via `API_BIND_HOST` so plain HTTP on port 8000 is never exposed publicly when Caddy terminates HTTPS.)*
 5. Optional high-RAM OPF profile (`>= 16 GB RAM` hosts):
@@ -39,6 +42,7 @@ Never store `.env` files, TLS private keys, or credentials inside the git workin
      -f docker-compose.yml -f docker-compose.opf.yml \
      --profile https up -d
    ```
+   *(Note: `app/ml_service/main.py` does not yet read `ML_MODEL_PROFILE`; this override currently provisions the environment variable and 12 GB RAM / 4 CPU container envelope ahead of `ML-08` model-loader wiring and does not switch models at runtime today.)*
 
 ---
 
@@ -51,8 +55,8 @@ Never store `.env` files, TLS private keys, or credentials inside the git workin
 | `GET /metrics` | Admin Session Cookie | Blocked externally by `docker/Caddyfile` (`403`) | Admin-only PII-free queue counts, active/tombstoned document counts, storage disk headroom, and alert codes |
 
 Alert codes emitted by `GET /metrics`:
-- `FAILED_JOBS_PRESENT`: One or more jobs reached `FAILED` state. Inspect `GET /api/v1/documents/{id}/jobs` and container logs (`docker compose logs worker`).
-- `QUEUE_BACKLOG_HIGH`: `QUEUED` jobs >= 25. Verify `worker` and `ml-service` healthchecks.
+- `FAILED_JOBS_PRESENT`: One or more active (non-tombstoned) documents have a latest job in `FAILED` state. Inspect `GET /api/v1/documents/{id}/jobs` and container logs (`docker compose logs worker`).
+- `QUEUE_BACKLOG_HIGH`: `QUEUED` jobs >= 25. Verify the `ml-service` healthcheck (`GET /ready`) and inspect `worker` container status and logs (`docker compose ps worker && docker compose logs worker`; note that `worker` currently declares `HEALTHCHECK NONE`).
 - `STORAGE_DISK_LOW`: Free disk space under `STORAGE_ROOT` dropped below 10%. Run retention purge immediately (Section 4).
 
 ---

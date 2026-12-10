@@ -5,10 +5,13 @@ from __future__ import annotations
 import ast
 import datetime
 import hashlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import yaml
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -344,13 +347,12 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
             self.assertEqual(outside_file.read_text(encoding="utf-8"), "must survive purge")
 
     def test_02_be11_retention_ttl_purge_and_expired_sessions_cleanup(self) -> None:
-        from unittest import mock
-
         from app.services import retention_service
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             _, engine, storage_root, temp_dir = _setup_app(tmp_dir)
             now = datetime.datetime.now(datetime.timezone.utc)
+            sweep_now = now + datetime.timedelta(minutes=5)
             _seed_locked_doc(
                 engine,
                 storage_root,
@@ -373,22 +375,26 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 created_at=now - datetime.timedelta(days=1),
             )
 
-            # Seed an aged orphaned flat export PDF (post-commit crash), a brand-new in-flight export
-            # (within 60s grace window), and an active DB-referenced export
-            import os
-
+            # Seed:
+            # 1) aged orphaned flat export PDF (both mtime & ctime > 60s older than sweep_now)
+            # 2) brand-new in-flight export (within 60s grace window relative to sweep_now)
+            # 3) active DB-referenced export
+            # 4) raced-commit export (aged on disk, committed after initial snapshot -> saved by DB re-check)
             exports_dir = storage_root / "exports"
             exports_dir.mkdir(parents=True, exist_ok=True)
             orphaned_export = exports_dir / "orphaned-crash.pdf"
             orphaned_export.write_bytes(MINIMAL_PDF_BYTES)
-            stale_ts = (now - datetime.timedelta(minutes=5)).timestamp()
-            os.utime(orphaned_export, (stale_ts, stale_ts))
 
             inflight_export = exports_dir / "inflight-commit.pdf"
             inflight_export.write_bytes(MINIMAL_PDF_BYTES)
+            fresh_ts = sweep_now.timestamp()
+            os.utime(inflight_export, (fresh_ts, fresh_ts))
 
             active_export = exports_dir / "active-keep.pdf"
             active_export.write_bytes(MINIMAL_PDF_BYTES)
+
+            raced_export = exports_dir / "raced-worker-commit.pdf"
+            raced_export.write_bytes(MINIMAL_PDF_BYTES)
 
             # Seed an expired session, an active session, and an active ExportArtifactORM
             with create_session_factory(engine)() as db:
@@ -416,7 +422,7 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                             token_jti="jti-act",
                             ip_address="127.0.0.1",
                             is_revoked=False,
-                            expires_at=now + datetime.timedelta(hours=1),
+                            expires_at=sweep_now + datetime.timedelta(hours=1),
                         ),
                     ]
                 )
@@ -438,14 +444,42 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 )
 
             store = LocalDocumentStore(storage_root=storage_root, temp_storage_dir=temp_dir)
+            real_purge_unref = store.purge_unreferenced_exports
+
+            def racing_purge_unref(
+                *, referenced_paths, min_age_seconds=60, now_timestamp=None, is_referenced=None
+            ):
+                # Worker commits raced_export AFTER retention snapshotted referenced_paths
+                with create_session_factory(engine)() as worker_db:
+                    worker_db.add(
+                        ExportArtifactORM(
+                            id="exp-raced-commit",
+                            document_id="doc-fresh-003",
+                            revision_id=fresh_rev_id,
+                            storage_path=str(raced_export.resolve()),
+                            sha256_checksum=hashlib.sha256(MINIMAL_PDF_BYTES).hexdigest(),
+                            file_size_bytes=len(MINIMAL_PDF_BYTES),
+                        )
+                    )
+                    worker_db.commit()
+                return real_purge_unref(
+                    referenced_paths=referenced_paths,
+                    min_age_seconds=min_age_seconds,
+                    now_timestamp=now_timestamp,
+                    is_referenced=is_referenced,
+                )
+
             with (
                 create_session_factory(engine)() as db,
                 mock.patch.object(
                     retention_service, "delete_document_tombstone", side_effect=racing_delete
                 ),
+                mock.patch.object(
+                    store, "purge_unreferenced_exports", side_effect=racing_purge_unref
+                ),
             ):
                 summary = purge_expired_documents(
-                    db, store=store, retention_days=7, now=now, batch_size=1
+                    db, store=store, retention_days=7, now=sweep_now, batch_size=1
                 )
 
             self.assertEqual(summary["concurrently_deleted_skipped"], 1)
@@ -456,10 +490,28 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
             self.assertFalse((storage_root / "originals" / "doc-old-001.pdf").exists())
             self.assertFalse((storage_root / "originals" / "doc-old-002.pdf").exists())
             self.assertFalse(orphaned_export.exists())
-            # Fresh document, active export, and in-flight (<60s) export remain intact
+            # Fresh document, active export, in-flight (<60s) export, and raced-commit export remain intact
             self.assertTrue((storage_root / "originals" / "doc-fresh-003.pdf").is_file())
             self.assertTrue(active_export.is_file())
             self.assertTrue(inflight_export.is_file())
+            self.assertTrue(raced_export.is_file())
+
+            # Verify os.replace() promotion with stale staging st_mtime is protected by fresh st_ctime
+            staged_old = temp_dir / "staged_old_mtime.pdf"
+            staged_old.write_bytes(MINIMAL_PDF_BYTES)
+            old_mtime = (now - datetime.timedelta(minutes=10)).timestamp()
+            os.utime(staged_old, (old_mtime, old_mtime))
+            promoted_export = exports_dir / "promoted-stale-mtime.pdf"
+            os.replace(staged_old, promoted_export)
+            self.assertEqual(
+                store.purge_unreferenced_exports(
+                    referenced_paths=[],
+                    min_age_seconds=60,
+                    now_timestamp=datetime.datetime.now(datetime.timezone.utc).timestamp(),
+                ),
+                0,
+            )
+            self.assertTrue(promoted_export.is_file())
 
             with create_session_factory(engine)() as db:
                 old_doc2 = db.get(DocumentORM, "doc-old-002")
@@ -861,22 +913,41 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
         self.assertIn("Strict-Transport-Security", caddyfile)
         self.assertIn("respond @metrics 403", caddyfile)
 
-        compose = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
-        self.assertIn("pii_storage:", compose)
-        self.assertIn("caddy_data:", compose)
-        self.assertIn("read_only: true", compose)
+        compose_data = yaml.safe_load(
+            (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+        )
+        self.assertIn("pii_storage", compose_data.get("volumes", {}))
+        self.assertIn("caddy_data", compose_data.get("volumes", {}))
+        services = compose_data.get("services", {})
+        for hardened_svc in ("api", "worker", "ml-service", "caddy"):
+            svc_cfg = services[hardened_svc]
+            self.assertIs(svc_cfg.get("read_only"), True, f"{hardened_svc} must set read_only: true")
+            self.assertIn("ALL", svc_cfg.get("cap_drop", []), f"{hardened_svc} must drop ALL caps")
+            self.assertIn(
+                "no-new-privileges:true",
+                svc_cfg.get("security_opt", []),
+                f"{hardened_svc} must enforce no-new-privileges:true",
+            )
 
         opf_compose = (repo_root / "docker-compose.opf.yml").read_text(encoding="utf-8")
         self.assertIn("ML_MODEL_PROFILE=opf_high_ram", opf_compose)
+        self.assertIn("ML-08", opf_compose)
 
         runbook = repo_root / "docs" / "ops" / "OPS-05-runbook-rollback-retention.md"
         self.assertTrue(runbook.is_file())
+        runbook_text = runbook.read_text(encoding="utf-8")
+        self.assertIn("sudo install -m 600 .env.example /etc/pii-masking/prod.env", runbook_text)
+        self.assertIn("DEMO_ADMIN_PASSWORD", runbook_text)
+        self.assertIn("HEALTHCHECK NONE", runbook_text)
+        self.assertIn("ML-08", runbook_text)
 
         # AST guard: zero PyMuPDF/fitz imports in API, services, or storage
         for py_file in (
             repo_root / "app" / "services" / "common.py",
             repo_root / "app" / "services" / "retention_service.py",
             repo_root / "app" / "services" / "export_service.py",
+            repo_root / "app" / "services" / "review_service.py",
+            repo_root / "app" / "api" / "routes" / "documents.py",
             repo_root / "app" / "api" / "routes" / "exports.py",
             repo_root / "app" / "api" / "routes" / "health.py",
             repo_root / "app" / "storage" / "local_store.py",
@@ -888,6 +959,388 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                         self.assertNotIn(alias.name.split(".")[0], ("fitz", "pymupdf"))
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     self.assertNotIn(node.module.split(".")[0], ("fitz", "pymupdf"))
+
+    def test_06_review_mutations_fail_closed_when_tombstoned_while_waiting_on_lock(self) -> None:
+        from app.services import common as services_common
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            app, engine, storage_root, temp_dir = _setup_app(tmp_dir)
+            doc_save = "doc-race-save"
+            doc_lock = "doc-race-lock"
+            doc_retry = "doc-race-retry"
+            for did in (doc_save, doc_lock, doc_retry):
+                _seed_locked_doc(
+                    engine, storage_root, temp_dir, doc_id=did, revision_status="DRAFT"
+                )
+            # Clear auto regions on doc_save so regions=[] would otherwise succeed
+            with create_session_factory(engine)() as db:
+                for reg in db.execute(
+                    select(ReviewRegionORM).where(ReviewRegionORM.revision_id == f"rev-{doc_save}-1")
+                ).scalars():
+                    db.delete(reg)
+                # Mark doc_lock region ACCEPTED so lock would otherwise succeed
+                lock_reg = db.get(ReviewRegionORM, f"reg-{doc_lock}-1")
+                assert lock_reg is not None
+                lock_reg.status = "ACCEPTED"
+                db.commit()
+
+            def tombstone_during_lock(db_sess, doc_id: str, *, share: bool = False) -> None:
+                with create_session_factory(engine)() as other_db:
+                    d = other_db.get(DocumentORM, doc_id)
+                    assert d is not None
+                    d.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+                    other_db.commit()
+
+            with TestClient(app) as client_alice:
+                csrf_alice = _login(client_alice, "alice", "AliceStrongPass!2026")
+                with mock.patch.object(
+                    services_common, "lock_document_row", side_effect=tombstone_during_lock
+                ):
+                    save_res = client_alice.patch(
+                        f"/api/v1/documents/{doc_save}/review",
+                        headers={CSRF_HEADER_NAME: csrf_alice},
+                        json={
+                            "expected_revision_no": 1,
+                            "reviewed_pages": {"1": True},
+                            "regions": [],
+                        },
+                    )
+                    self.assertEqual(save_res.status_code, 404)
+                    self.assertEqual(save_res.json()["error_code"], "DOCUMENT_NOT_FOUND")
+
+                    lock_res = client_alice.post(
+                        f"/api/v1/documents/{doc_lock}/review/lock",
+                        headers={CSRF_HEADER_NAME: csrf_alice},
+                        json={"expected_revision_no": 1},
+                    )
+                    self.assertEqual(lock_res.status_code, 404)
+                    self.assertEqual(lock_res.json()["error_code"], "DOCUMENT_NOT_FOUND")
+
+                    retry_res = client_alice.post(
+                        f"/api/v1/documents/{doc_retry}/pages/1/retry",
+                        headers={CSRF_HEADER_NAME: csrf_alice},
+                    )
+                    self.assertEqual(retry_res.status_code, 404)
+                    self.assertEqual(retry_res.json()["error_code"], "DOCUMENT_NOT_FOUND")
+
+            with create_session_factory(engine)() as db:
+                save_revs = (
+                    db.execute(
+                        select(ReviewRevisionORM).where(ReviewRevisionORM.document_id == doc_save)
+                    )
+                    .scalars()
+                    .all()
+                )
+                self.assertEqual(len(save_revs), 1)
+                lock_rev = db.get(ReviewRevisionORM, f"rev-{doc_lock}-1")
+                assert lock_rev is not None
+                self.assertEqual(lock_rev.status, "DRAFT")
+                retry_jobs = (
+                    db.execute(select(JobORM).where(JobORM.document_id == doc_retry))
+                    .scalars()
+                    .all()
+                )
+                self.assertEqual(retry_jobs, [])
+
+    def test_07_verification_report_tie_and_null_timestamp_fail_closed_and_job_error_scrubbing(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            app, engine, storage_root, temp_dir = _setup_app(tmp_dir)
+            doc_id = "doc-ver-tie"
+            rev_id, _ = _seed_locked_doc(engine, storage_root, temp_dir, doc_id=doc_id)
+
+            exports_dir = storage_root / "exports"
+            exports_dir.mkdir(parents=True, exist_ok=True)
+            pdf_bytes = b"%PDF-1.4\n%tie-check-pdf\n%%EOF\n"
+            artifact_path = exports_dir / "exp-tie.pdf"
+            artifact_path.write_bytes(pdf_bytes)
+            good_sha = hashlib.sha256(pdf_bytes).hexdigest()
+
+            tied_ts = datetime.datetime.now(datetime.timezone.utc)
+            with create_session_factory(engine)() as db:
+                db.add_all(
+                    [
+                        ExportArtifactORM(
+                            id="exp-tie",
+                            document_id=doc_id,
+                            revision_id=rev_id,
+                            storage_path=str(artifact_path),
+                            sha256_checksum=good_sha,
+                            file_size_bytes=len(pdf_bytes),
+                        ),
+                        # Higher ID is PASS, lower ID is FAIL at identical timestamp -> MUST fail closed
+                        VerificationReportORM(
+                            id="z-ver-pass",
+                            export_id="exp-tie",
+                            overall_status="PASS",
+                            details={"ver_01": "PASS"},
+                            created_at=tied_ts,
+                        ),
+                        VerificationReportORM(
+                            id="a-ver-fail",
+                            export_id="exp-tie",
+                            overall_status="FAIL",
+                            details={"ver_01": "FAIL"},
+                            created_at=tied_ts,
+                        ),
+                        JobORM(
+                            id="job-pii-err",
+                            document_id=doc_id,
+                            job_type="EXPORT",
+                            status="FAILED",
+                            error_message="Leak detected for alice.nguyen@example.com phone 0912345678",
+                        ),
+                    ]
+                )
+                db.commit()
+
+            with TestClient(app) as client_alice:
+                _login(client_alice, "alice", "AliceStrongPass!2026")
+
+                # 1. Timestamp tie between PASS and FAIL -> 409 VERIFICATION_NOT_PASSED
+                tie_res = client_alice.get(
+                    f"/api/v1/documents/{doc_id}/exports/exp-tie/download"
+                )
+                self.assertEqual(tie_res.status_code, 409)
+                self.assertEqual(tie_res.json()["error_code"], "VERIFICATION_NOT_PASSED")
+
+                # 2. NULL created_at on FAIL report with timestamped PASS -> 409 VERIFICATION_NOT_PASSED
+                with create_session_factory(engine)() as db:
+                    fail_row = db.get(VerificationReportORM, "a-ver-fail")
+                    assert fail_row is not None
+                    fail_row.created_at = None
+                    db.commit()
+                null_fail_res = client_alice.get(
+                    f"/api/v1/documents/{doc_id}/exports/exp-tie/download"
+                )
+                self.assertEqual(null_fail_res.status_code, 409)
+                self.assertEqual(null_fail_res.json()["error_code"], "VERIFICATION_NOT_PASSED")
+
+                # 3. Single PASS report with NULL created_at -> 409 VERIFICATION_NOT_PASSED
+                with create_session_factory(engine)() as db:
+                    fail_row = db.get(VerificationReportORM, "a-ver-fail")
+                    pass_row = db.get(VerificationReportORM, "z-ver-pass")
+                    assert fail_row is not None and pass_row is not None
+                    db.delete(fail_row)
+                    pass_row.created_at = None
+                    db.commit()
+                null_pass_res = client_alice.get(
+                    f"/api/v1/documents/{doc_id}/exports/exp-tie/download"
+                )
+                self.assertEqual(null_pass_res.status_code, 409)
+                self.assertEqual(null_pass_res.json()["error_code"], "VERIFICATION_NOT_PASSED")
+
+                # 4. Strictly older FAIL + newer timestamped PASS -> 200 download succeeds
+                with create_session_factory(engine)() as db:
+                    pass_row = db.get(VerificationReportORM, "z-ver-pass")
+                    assert pass_row is not None
+                    pass_row.created_at = tied_ts
+                    db.add(
+                        VerificationReportORM(
+                            id="older-fail",
+                            export_id="exp-tie",
+                            overall_status="FAIL",
+                            details={"ver_01": "FAIL"},
+                            created_at=tied_ts - datetime.timedelta(seconds=30),
+                        )
+                    )
+                    db.commit()
+                ok_res = client_alice.get(
+                    f"/api/v1/documents/{doc_id}/exports/exp-tie/download"
+                )
+                self.assertEqual(ok_res.status_code, 200)
+                self.assertEqual(ok_res.content, pdf_bytes)
+                self.assertEqual(ok_res.headers.get("content-length"), str(len(pdf_bytes)))
+
+                # 5. Job error_message is scrubbed of raw email/phone PII in jobs and documents endpoints
+                jobs_res = client_alice.get(f"/api/v1/documents/{doc_id}/jobs")
+                self.assertEqual(jobs_res.status_code, 200)
+                err_msg = jobs_res.json()["jobs"][0]["error_message"]
+                self.assertNotIn("alice.nguyen@example.com", err_msg)
+                self.assertNotIn("0912345678", err_msg)
+                self.assertIn("[REDACTED_EMAIL]", err_msg)
+                self.assertIn("[REDACTED_PHONE]", err_msg)
+
+                single_job = client_alice.get(f"/api/v1/documents/{doc_id}/jobs/job-pii-err")
+                self.assertEqual(single_job.status_code, 200)
+                self.assertNotIn("alice.nguyen@example.com", single_job.json()["error_message"])
+
+                docs_res = client_alice.get("/api/v1/documents")
+                self.assertEqual(docs_res.status_code, 200)
+                self.assertNotIn("alice.nguyen@example.com", docs_res.text)
+                self.assertNotIn("0912345678", docs_res.text)
+
+    def test_08_symlinked_managed_subdirs_cannot_escape_purge_or_reads(self) -> None:
+        from app.security.errors import ApiException
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            storage_root = root / "private"
+            temp_dir = root / "temp"
+            storage_root.mkdir(parents=True, exist_ok=True)
+            temp_dir.mkdir(parents=True, exist_ok=True)
+
+            outside_exports = root / "outside_exports"
+            outside_exports.mkdir()
+            outside_export_file = outside_exports / "keep_me.pdf"
+            outside_export_file.write_bytes(MINIMAL_PDF_BYTES)
+
+            outside_originals = root / "outside_originals"
+            outside_originals.mkdir()
+            outside_orig_file = outside_originals / "doc-sym-001.pdf"
+            outside_orig_file.write_bytes(MINIMAL_PDF_BYTES)
+
+            (storage_root / "exports").symlink_to(outside_exports, target_is_directory=True)
+            (storage_root / "originals").symlink_to(outside_originals, target_is_directory=True)
+
+            store = LocalDocumentStore(storage_root=storage_root, temp_storage_dir=temp_dir)
+
+            # Symlinked exports/ must not be walked or purged
+            self.assertEqual(
+                store.purge_unreferenced_exports(referenced_paths=[], min_age_seconds=0), 0
+            )
+            self.assertTrue(outside_export_file.is_file())
+
+            # Symlinked originals/ must not be unlinked during document purge
+            self.assertEqual(
+                store.purge_document_artifacts(
+                    doc_id="doc-sym-001",
+                    extra_paths=[str(storage_root / "originals" / "doc-sym-001.pdf")],
+                ),
+                0,
+            )
+            self.assertTrue(outside_orig_file.is_file())
+
+            # Symlinked exports/ must reject verified export open
+            with self.assertRaises(ApiException) as ctx:
+                store.open_verified_export_pdf(
+                    export_storage_path=str(storage_root / "exports" / "keep_me.pdf"),
+                    expected_sha256=hashlib.sha256(MINIMAL_PDF_BYTES).hexdigest(),
+                )
+            self.assertEqual(ctx.exception.status_code, 404)
+            self.assertEqual(ctx.exception.error_code, "EXPORT_ARTIFACT_MISSING")
+
+            # Intermediate symlinked subdir inside a real exports/ directory is also rejected
+            (storage_root / "exports").unlink()
+            real_exports = storage_root / "exports"
+            real_sub = real_exports / "real_sub"
+            real_sub.mkdir(parents=True)
+            real_pdf = real_sub / "ok.pdf"
+            real_pdf.write_bytes(MINIMAL_PDF_BYTES)
+            (real_exports / "sym_sub").symlink_to(real_sub, target_is_directory=True)
+
+            with self.assertRaises(ApiException) as sub_ctx:
+                store.open_verified_export_pdf(
+                    export_storage_path=str(real_exports / "sym_sub" / "ok.pdf"),
+                    expected_sha256=hashlib.sha256(MINIMAL_PDF_BYTES).hexdigest(),
+                )
+            self.assertEqual(sub_ctx.exception.status_code, 404)
+            self.assertEqual(sub_ctx.exception.error_code, "EXPORT_ARTIFACT_MISSING")
+
+    def test_09_export_download_streams_verified_descriptor_immune_to_path_swap_toctou(
+        self,
+    ) -> None:
+        from app.security.errors import ApiException
+        from app.security.rbac import AuthenticatedContext
+        from app.services import common as services_common
+        from app.services.export_service import prepare_export_download
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _, engine, storage_root, temp_dir = _setup_app(tmp_dir)
+            doc_id = "doc-toctou"
+            rev_id, _ = _seed_locked_doc(engine, storage_root, temp_dir, doc_id=doc_id)
+
+            exports_dir = storage_root / "exports"
+            exports_dir.mkdir(parents=True, exist_ok=True)
+            authentic_bytes = b"%PDF-1.4\n%authentic-verified-bytes\n%%EOF\n"
+            tampered_bytes = b"%PDF-1.4\n%TAMPERED-AFTER-VERIFY\n%%EOF\n"
+            artifact_path = exports_dir / "exp-toctou.pdf"
+            artifact_path.write_bytes(authentic_bytes)
+            good_sha = hashlib.sha256(authentic_bytes).hexdigest()
+
+            with create_session_factory(engine)() as db:
+                db.add_all(
+                    [
+                        ExportArtifactORM(
+                            id="exp-toctou",
+                            document_id=doc_id,
+                            revision_id=rev_id,
+                            storage_path=str(artifact_path),
+                            sha256_checksum=good_sha,
+                            file_size_bytes=len(authentic_bytes),
+                        ),
+                        VerificationReportORM(
+                            id="ver-toctou-pass",
+                            export_id="exp-toctou",
+                            overall_status="PASS",
+                            details={"ver_01": "PASS"},
+                            created_at=datetime.datetime.now(datetime.timezone.utc),
+                        ),
+                    ]
+                )
+                db.commit()
+
+            store = LocalDocumentStore(storage_root=storage_root, temp_storage_dir=temp_dir)
+            with create_session_factory(engine)() as db:
+                alice = db.get(UserORM, "u-alice-001")
+                doc = db.get(DocumentORM, doc_id)
+                assert alice is not None and doc is not None
+                sess = SessionORM(
+                    id="s-toctou-1",
+                    user_id=alice.id,
+                    token_jti="j-toctou-1",
+                    ip_address="127.0.0.1",
+                    is_revoked=False,
+                    expires_at=datetime.datetime.now(datetime.timezone.utc)
+                    + datetime.timedelta(hours=1),
+                )
+                ctx = AuthenticatedContext(user=alice, session=sess)
+
+                # 1. Verify open handle is immune to path replacement before streaming reads
+                fh, content_length, download_name = prepare_export_download(
+                    db,
+                    doc=doc,
+                    artifact_id="exp-toctou",
+                    store=store,
+                    current=ctx,
+                )
+                try:
+                    replacement = exports_dir / "exp-toctou-swap.tmp"
+                    replacement.write_bytes(tampered_bytes)
+                    os.replace(replacement, artifact_path)
+                    streamed = fh.read()
+                finally:
+                    fh.close()
+
+                self.assertEqual(content_length, len(authentic_bytes))
+                self.assertEqual(streamed, authentic_bytes)
+                self.assertTrue(download_name.endswith(".pdf"))
+
+                # 2. Concurrent tombstone during download lock acquisition fails closed with 404
+                def tombstone_on_share_lock(db_sess, target_doc_id: str, *, share: bool = False) -> None:
+                    self.assertTrue(share)
+                    with create_session_factory(engine)() as other_db:
+                        d = other_db.get(DocumentORM, target_doc_id)
+                        assert d is not None
+                        d.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+                        other_db.commit()
+
+                with (
+                    mock.patch.object(
+                        services_common, "lock_document_row", side_effect=tombstone_on_share_lock
+                    ),
+                    self.assertRaises(ApiException) as dl_ctx,
+                ):
+                    prepare_export_download(
+                        db,
+                        doc=doc,
+                        artifact_id="exp-toctou",
+                        store=store,
+                        current=ctx,
+                    )
+                self.assertEqual(dl_ctx.exception.status_code, 404)
+                self.assertEqual(dl_ctx.exception.error_code, "DOCUMENT_NOT_FOUND")
 
 
 if __name__ == "__main__":

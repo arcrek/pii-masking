@@ -15,6 +15,7 @@ Guarantees:
 from __future__ import annotations
 
 import datetime
+from pathlib import Path
 from typing import Dict, List, Optional, cast
 
 from sqlalchemy import CursorResult, delete, select, update
@@ -34,7 +35,7 @@ from app.db.models import (
 )
 from app.security.audit import record_audit_event
 from app.security.errors import ApiException
-from app.services.common import lock_document_row
+from app.services.common import lock_active_document
 from app.storage.local_store import LocalDocumentStore
 
 _TOMBSTONE_FILENAME = "[DELETED]"
@@ -71,14 +72,7 @@ def delete_document_tombstone(
     reason: str = "user_delete",
 ) -> DocumentDeleteResponse:
     """Tombstone a document, cancel active jobs, purge PII DB rows, and wipe disk artifacts."""
-    lock_document_row(db, doc.id)
-    db.refresh(doc)
-    if doc.deleted_at is not None:
-        raise ApiException(
-            status_code=404,
-            error_code="DOCUMENT_NOT_FOUND",
-            message="Document not found.",
-        )
+    lock_active_document(db, doc)
 
     now = _utc_now()
 
@@ -283,14 +277,24 @@ def purge_expired_documents(
                 purged_files_total += removed
 
     # 3. Reclaim any orphaned export PDFs left on disk after a post-commit crash
-    # (60s grace window protects concurrent in-flight export commits)
+    # (60s mtime/ctime grace window + live DB re-verification protect concurrent export commits)
     referenced_export_paths = list(
         db.execute(select(ExportArtifactORM.storage_path)).scalars().all()
     )
+
+    def _is_export_referenced(candidate_path: Path) -> bool:
+        matched = db.execute(
+            select(ExportArtifactORM.id)
+            .where(ExportArtifactORM.storage_path == str(candidate_path))
+            .limit(1)
+        ).scalar_one_or_none()
+        return matched is not None
+
     orphaned_exports_purged = store.purge_unreferenced_exports(
         referenced_paths=referenced_export_paths,
         min_age_seconds=60,
         now_timestamp=ref_now.timestamp(),
+        is_referenced=_is_export_referenced,
     )
     purged_files_total += orphaned_exports_purged
 
