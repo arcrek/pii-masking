@@ -198,6 +198,7 @@ def create_app(
                 is_degraded = False
                 not_ready_reason = None
             elif cfg.allow_rule_only_fallback:
+                engine.disable_neural_models()
                 is_ready = True
                 is_degraded = True
                 not_ready_reason = None

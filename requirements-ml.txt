@@ -1,0 +1,10 @@
+# ==============================================================================
+# ML Service English Neural NER Dependencies (Presidio + spaCy en_core_web_lg)
+# Baked ONLY into the `ml-service` Docker target for zero runtime internet
+# egress while keeping the `api` and `worker` images slim.
+# Install on top of requirements.txt when running ml-service locally:
+#   pip install -r requirements.txt -r requirements-ml.txt
+# ==============================================================================
+
+presidio-analyzer>=2.2.355,<3.0.0
+https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl
