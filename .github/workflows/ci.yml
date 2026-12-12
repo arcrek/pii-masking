@@ -29,6 +29,11 @@ jobs:
           cache: "pip"
           cache-dependency-path: "requirements*.txt"
 
+      - name: Install system PDF verification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qpdf
+
       - name: Install Python dependencies
         run: |
           pip install --upgrade pip
