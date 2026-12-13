@@ -5,20 +5,19 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
-from PIL import Image
 import pymupdf
 import pytest
+from PIL import Image
 
+from app.contracts.geometry import VisualRect
 from app.redaction import (
     PageDimensionContract,
-    RedactionError,
     RedactionRegionInput,
     RedactionRequest,
     RedactionSettings,
@@ -29,7 +28,6 @@ from app.redaction import (
     redact_pdf,
     validate_redaction_plan,
 )
-from app.contracts.geometry import VisualRect
 
 
 def _make_png_bytes(width: int, height: int, rgb: tuple[int, ...]) -> bytes:

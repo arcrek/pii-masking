@@ -20,7 +20,6 @@ from app.redaction.validator import (
     RedactionRequest,
     RedactionSettings,
     RedactionValidationError,
-    ValidatedRedactionBox,
     ValidatedRedactionPlan,
     validate_redaction_paths,
     validate_redaction_plan,
