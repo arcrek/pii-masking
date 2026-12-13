@@ -93,13 +93,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr-eng \
     poppler-utils \
     qpdf \
+    libgl1 \
+    libglib2.0-0 \
+    libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 USER appuser
 
 HEALTHCHECK NONE
 
-CMD ["python", "-c", "import time; print('Worker running...'); time.sleep(3600)"]
+CMD ["python", "-m", "app.worker.runner"]
 
 # Target 3: Internal ML Serving Layer
 FROM python-base AS ml-service

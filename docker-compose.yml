@@ -107,6 +107,7 @@ services:
       - backend_internal
     environment:
       - APP_ENV=${APP_ENV:-development}
+      - ALLOW_INSECURE_DEV_JWT=${ALLOW_INSECURE_DEV_JWT:-false}
       - WORKER_CONCURRENCY=2
       - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-pii_masking}:${POSTGRES_PASSWORD:-change-this-postgres-password-local-dev}@postgres:5432/${POSTGRES_DB:-pii_masking}}
       - STORAGE_ROOT=/app/storage/private
@@ -125,7 +126,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    command: ["python", "-c", "import time; print('Worker running...'); time.sleep(3600)"]
+    command: ["python", "-m", "app.worker.runner"]
     deploy:
       resources:
         limits:
