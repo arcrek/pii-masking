@@ -107,6 +107,12 @@ CMD ["python", "-m", "app.worker.runner"]
 # Target 3: Internal ML Serving Layer
 FROM python-base AS ml-service
 
+# Bake English neural NER dependencies (Presidio + spaCy en_core_web_lg) into
+# ml-service only for zero runtime internet egress while keeping api/worker slim.
+COPY requirements-ml.txt /tmp/requirements-ml.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-ml.txt && \
+    rm -f /tmp/requirements-ml.txt
+
 USER appuser
 
 EXPOSE 8001

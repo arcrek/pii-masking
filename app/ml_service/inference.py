@@ -2,7 +2,10 @@
 
 Production hardening:
 - Uses clean rules from app.ml_service.rules (no benchmark shortcuts)
-- Dispatches models based on language (Vietnamese model only runs on Vietnamese/mixed text)
+- Dispatches neural models strictly by language:
+  * 'vi': spacy_vn_19_ner only
+  * 'en': English neural NER (Presidio + en_core_web_lg) only
+  * 'mixed': both spacy_vn_19_ner and English neural NER
 - Excluded labels are filtered BEFORE deduplication to prevent shadowing of valid PII
 - Proper chunk overlap validation and boundary-safe sliding window deduplication
 - Explicit logging instead of silent exception swallowing
@@ -18,6 +21,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.ml_service.en_ner import EN_NER_MODEL_ID, EnglishNeuralNerDetector
 from app.ml_service.hybrid import HybridArbiter, HybridThresholds
 from app.ml_service.rules.en_rules import extract_en_production_rules
 from app.ml_service.rules.vn_rules import extract_vn_production_rules
@@ -64,6 +68,7 @@ class PiiInferenceEngine:
         chunk_overlap: int = 200,
         thresholds: Optional[HybridThresholds] = None,
         checkpoints_dir: Optional[Path | str] = None,
+        en_ner_detector: Optional[EnglishNeuralNerDetector] = None,
     ) -> None:
         if chunk_overlap <= 0 or chunk_overlap >= max_chunk_chars:
             raise ValueError(
@@ -91,6 +96,11 @@ class PiiInferenceEngine:
         self._spacy_lock = _SPACY_INFERENCE_LOCK
         self._model_load_error: Optional[str] = None
         self._try_load_spacy_model()
+        self._en_ner: EnglishNeuralNerDetector = (
+            en_ner_detector
+            if en_ner_detector is not None
+            else EnglishNeuralNerDetector()
+        )
 
     def _try_load_spacy_model(self) -> None:
         """Attempt to load the Vietnamese spaCy model from checkpoints."""
@@ -121,17 +131,38 @@ class PiiInferenceEngine:
             self._model_load_error = f"Failed to load spacy_vn_19_ner: {type(e).__name__}"
             logger.warning("Could not load spacy_vn_19_ner from %s: %s", ckpt_path, e)
 
+    def disable_neural_models(self) -> None:
+        """Disable all neural NER models so inference runs in strict rule-only mode."""
+        self._spacy_nlp = None
+        self._en_ner = EnglishNeuralNerDetector(auto_load=False)
+
     @property
     def is_spacy_loaded(self) -> bool:
         """Return True if the Vietnamese spaCy NER checkpoint is loaded."""
         return self._spacy_nlp is not None
 
     @property
+    def is_en_ner_loaded(self) -> bool:
+        """Return True if the English neural NER detector (Presidio + en_core_web_lg) is loaded."""
+        return bool(self._en_ner is not None and self._en_ner.is_loaded)
+
+    @property
+    def en_ner_load_error(self) -> Optional[str]:
+        """Return the sanitized English neural NER load failure reason, or None if loaded."""
+        if self._en_ner is None:
+            return None
+        return self._en_ner.load_error
+
+    @property
     def loaded_models(self) -> List[str]:
         """Return identifiers for currently loaded detection models and rule packs."""
+        models: List[str] = []
         if self.is_spacy_loaded:
-            return ["spacy_vn_19_ner", "vn_rules_19", "en_rules_25"]
-        return ["vn_rules_19", "en_rules_25"]
+            models.append("spacy_vn_19_ner")
+        if self.is_en_ner_loaded:
+            models.append(EN_NER_MODEL_ID)
+        models.extend(["vn_rules_19", "en_rules_25"])
+        return models
 
     @property
     def model_load_error(self) -> Optional[str]:
@@ -181,12 +212,8 @@ class PiiInferenceEngine:
 
         return results
 
-    def _extract_model(self, text: str, lang: str) -> List[Dict[str, Any]]:
-        """Run neural NER model only when language matches model capability."""
-        # Never run Vietnamese NER model on pure English text
-        if lang == "en":
-            return []
-
+    def _extract_vn_model(self, text: str) -> List[Dict[str, Any]]:
+        """Run the Vietnamese spaCy NER checkpoint."""
         if self._spacy_nlp is None:
             return []
 
@@ -208,8 +235,29 @@ class PiiInferenceEngine:
                     })
             return results
         except Exception as e:
-            logger.error("Error during spaCy model inference: %s", e)
+            logger.error("Error during Vietnamese spaCy model inference: %s", type(e).__name__)
             raise
+
+    def _extract_en_model(self, text: str) -> List[Dict[str, Any]]:
+        """Run the English neural NER detector (Presidio + en_core_web_lg)."""
+        if self._en_ner is None or not self._en_ner.is_loaded:
+            return []
+        return self._en_ner.extract(text)
+
+    def _extract_model(self, text: str, lang: str) -> List[Dict[str, Any]]:
+        """Run neural NER models strictly matched to the language routing policy.
+
+        - 'vi': runs spacy_vn_19_ner ONLY (never runs English neural NER on pure VI).
+        - 'en': runs English neural NER ONLY (never runs spacy_vn_19_ner on pure EN).
+        - 'mixed': runs BOTH spacy_vn_19_ner and English neural NER.
+        """
+        if lang == "vi":
+            return self._extract_vn_model(text)
+        if lang == "en":
+            return self._extract_en_model(text)
+        if lang == "mixed":
+            return self._extract_vn_model(text) + self._extract_en_model(text)
+        return []
 
     def predict_chunk(self, chunk_text: str, offset: int = 0, lang_hint: str = "auto") -> List[DetectedEntitySpan]:
         """Run prediction on a single chunk of text via HybridArbiter."""
@@ -258,42 +306,78 @@ class PiiInferenceEngine:
         if len(text) <= self.max_chunk_chars:
             return self.predict_chunk(text, offset=0, lang_hint=lang_hint)
 
-        # Sliding window with overlap
+        # 1. Run deterministic rules once on the full document so regex matches
+        # and context anchors are never truncated or split across chunk cuts.
+        doc_lang = self.detect_language(text) if lang_hint == "auto" else lang_hint
+        rule_spans = self._extract_rules(text, doc_lang)
+
+        # 2. Run neural NER across overlapping sliding windows. Suppress neural
+        # candidates touching an artificial chunk cut UNLESS both adjacent windows
+        # independently confirm the exact same (start, end, raw_label) span (e.g.
+        # a multi-word entity spanning the entire overlap width).
         step = self.max_chunk_chars - self.chunk_overlap
-        all_entities: List[DetectedEntitySpan] = []
+        text_len = len(text)
+        window_candidates: List[tuple[Dict[str, Any], bool]] = []
+        span_window_indices: Dict[tuple[int, int, str], set[int]] = {}
 
-        for i in range(0, len(text), step):
-            chunk = text[i : i + self.max_chunk_chars]
-            chunk_entities = self.predict_chunk(chunk, offset=i, lang_hint=lang_hint)
-            all_entities.extend(chunk_entities)
+        for win_idx, win_start in enumerate(range(0, text_len, step)):
+            win_end = min(win_start + self.max_chunk_chars, text_len)
+            chunk = text[win_start:win_end]
+            chunk_lang = self.detect_language(chunk) if lang_hint == "auto" else lang_hint
+            has_left_cut = win_start > 0
+            has_right_cut = win_end < text_len
 
-        # Deduplicate across sliding window boundaries, preserving longer matches and attribution
-        formatted_for_arbiter = [
-            {
-                "start": e.start,
-                "end": e.end,
-                "score": e.score,
-                "raw_label": e.raw_label,
-                "source": e.source,
-                "attribution": e.attribution,
-                "orig": e,
-            }
-            for e in all_entities
+            for span in self._extract_model(chunk, chunk_lang):
+                abs_start = span["start"] + win_start
+                abs_end = span["end"] + win_start
+                is_edge = (has_left_cut and abs_start <= win_start) or (
+                    has_right_cut and abs_end >= win_end
+                )
+                shifted = dict(span)
+                shifted["start"] = abs_start
+                shifted["end"] = abs_end
+                key = (abs_start, abs_end, str(shifted.get("raw_label", "")))
+                span_window_indices.setdefault(key, set()).add(win_idx)
+                window_candidates.append((shifted, is_edge))
+
+            if win_end >= text_len:
+                break
+
+        adjacent_confirmed = {
+            key
+            for key, idxs in span_window_indices.items()
+            if any((i + 1) in idxs for i in idxs)
+        }
+        model_spans: List[Dict[str, Any]] = [
+            span
+            for span, is_edge in window_candidates
+            if not is_edge
+            or (span["start"], span["end"], str(span.get("raw_label", "")))
+            in adjacent_confirmed
         ]
-        resolved = self.arbiter.resolve(formatted_for_arbiter, apply_thresholds=False)
+
+        # 3. Filter excluded labels + thresholds and deduplicate across windows
+        # in one pass against the full document text.
+        resolved = self.arbiter.resolve(
+            rule_spans + model_spans, apply_thresholds=True, source_text=text
+        )
 
         entities: List[DetectedEntitySpan] = []
-        for item in resolved:
-            orig: DetectedEntitySpan = item["orig"]
-            orig.start = item["start"]
-            orig.end = item["end"]
-            orig.text = text[item["start"]:item["end"]]
-            orig.raw_label = item["raw_label"]
-            orig.canonical_group = item["canonical_group"]
-            orig.score = float(item["score"])
-            orig.source = item["source"]
-            orig.attribution = item["attribution"]
-            entities.append(orig)
+        for s in resolved:
+            entities.append(
+                DetectedEntitySpan(
+                    entity_id=str(uuid.uuid4()),
+                    start=s["start"],
+                    end=s["end"],
+                    text=text[s["start"]:s["end"]],
+                    raw_label=s["raw_label"],
+                    canonical_group=s["canonical_group"],
+                    score=float(s.get("score", 1.0)),
+                    source=s.get("source", "rule"),
+                    model_version=self.model_version,
+                    attribution=s.get("attribution"),
+                )
+            )
         return entities
 
     def predict_batch(self, texts: List[str], lang_hint: str = "auto") -> List[List[DetectedEntitySpan]]:

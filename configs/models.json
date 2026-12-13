@@ -67,6 +67,17 @@
       "label_space": "checkpoints/en_gravitee_25_label_space.json",
       "label_count": 25,
       "description": "Deterministic regular expression and algorithmic validator for English PII"
+    },
+    {
+      "id": "presidio_en_core_web_lg",
+      "version": "3.8.0",
+      "type": "ner",
+      "framework": "presidio-spacy",
+      "language": "en",
+      "path": "app/ml_service/en_ner.py",
+      "label_space": "checkpoints/en_gravitee_25_label_space.json",
+      "label_count": 25,
+      "description": "Presidio AnalyzerEngine backed by spaCy en_core_web_lg for English neural NER"
     }
   ]
 }

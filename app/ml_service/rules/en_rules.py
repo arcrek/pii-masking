@@ -31,7 +31,7 @@ EN_PHONE_RE = re.compile(
 # US Social Security Number (SSN: 3-2-4 digits, validated against SSA rules)
 US_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 US_SSN_CTX_RE = re.compile(
-    r"(?i)\b(?:ssn|social\s+security(?:\s+number)?)\s*(?:is|#|:)?\s*(\d{3}[-\s]?\d{2}[-\s]?\d{4})\b"
+    r"(?i)\b(?:ssn|social\s+security(?:\s+number)?)(?:\s*(?:is|#|:))?\s*(\d{3}[-\s]?\d{2}[-\s]?\d{4})\b"
 )
 
 # US ITIN (9XX-XX-XXXX, validated against IRS ITIN middle ranges)
@@ -39,13 +39,13 @@ US_ITIN_RE = re.compile(r"\b9\d{2}-\d{2}-\d{4}\b")
 
 # Context-anchored Passport, Driver License, Bank Account, and Password/Secret
 US_PASSPORT_CTX_RE = re.compile(
-    r"(?i)\b(?:passport(?:\s+(?:no|number|#))?)\s*(?:is|:|#)?\s*([A-Z0-9]{8,10})\b"
+    r"(?i)\b(?:passport(?:\s+(?:no|number|#))?)(?:\s*(?:is|:|#))?\s*([A-Z0-9]{8,10})\b"
 )
 US_DRIVER_LICENSE_CTX_RE = re.compile(
-    r"(?i)\b(?:driver'?s?\s+licen[cs]e(?:\s+(?:no|number|#))?|dl\s*(?:no|#))\s*(?:is|:|#)?\s*([A-Z0-9-]{6,15})\b"
+    r"(?i)\b(?:driver'?s?\s+licen[cs]e(?:\s+(?:no|number|#))?|dl\s*(?:no|#))(?:\s*(?:is|:|#))?\s*([A-Z0-9-]{6,15})\b"
 )
 US_BANK_ACCOUNT_CTX_RE = re.compile(
-    r"(?i)\b(?:bank\s+account(?:\s+(?:no|number|#))?|account\s+(?:no|number)|acct\s*#?)\s*(?:is|:|#)?\s*(\d{6,17})\b"
+    r"(?i)\b(?:bank\s+account(?:\s+(?:no|number|#))?|account\s+(?:no|number)|acct(?:\s*#)?)(?:\s*(?:is|:|#))?\s*(\d{6,17})\b"
 )
 PASSWORD_CTX_RE = re.compile(
     r"(?i)\b(?:password|passcode|pin\s+code|secret\s+key)\s*(?P<sep>is|:|=)\s*(?P<val>[^\s,;]{4,64})"
@@ -88,7 +88,7 @@ MONTH_NAME_DATE_RE = re.compile(
     re.IGNORECASE,
 )
 EN_DOB_PREFIX_RE = re.compile(
-    r"(?i)(?:date\s+of\s+birth|birth\s*date|dob|born(?:\s+on)?)\s*[:#-]?\s*$"
+    r"(?i)(?:date\s+of\s+birth|birth\s*date|dob|born(?:\s+on)?)(?:\s*[:#-])?\s*$"
 )
 
 # IBAN Code (ISO 13616 structure + MOD-97 checksum)
