@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, List, Optional, Set, Tuple
 
 import pymupdf
 
@@ -349,7 +349,7 @@ def _sanitize_ocgs_and_streams(doc: pymupdf.Document, stats: SanitizationStats) 
                         all_ocg_props.add(pname)
                         if status == "hidden":
                             hidden_props.add(pname)
-                elif all_ocgs and f"/OCG" in vv:
+                elif all_ocgs and "/OCG" in vv:
                     hidden_props.add(pname)
                     all_ocg_props.add(pname)
 
