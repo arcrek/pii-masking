@@ -1,0 +1,101 @@
+{
+  "fixture_id": "ADV-01",
+  "case_number": 1,
+  "title": "Shared Image XObject Across Two Pages",
+  "category": "xobject_sharing",
+  "filename": "ADV-01-shared-image-xobject.pdf",
+  "page_count": 2,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    },
+    {
+      "page_number": 2,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "Single indirect RGB Image XObject referenced by both Page 1 and Page 2. In-place pixel mutation corrupts Page 2; overlay-only redaction leaves original image bytes intact.",
+  "expected_extraction_behavior": "pdfimages/pikepdf extracts one shared Image XObject referenced on both pages.",
+  "expected_redaction_behavior": "Decouple Page 1 Image XObject before blackening target box on Page 1; Page 2 image pixels remain unchanged.",
+  "expected_ver01_pre_redaction": "N/A",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-02",
+    "VER-03",
+    "VER-04"
+  ],
+  "targets": [
+    {
+      "region_id": "adv01-p1-shared-img",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 180.0,
+        "x1": 372.0,
+        "y1": 250.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "raster_image",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV01-IMG-900-00-0001"
+      ],
+      "sentinel_sha256": [
+        "b8b5288629e7f139bec3988e615bacc3915605cc1af9be9531ea211860149155"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv01-p2-shared-img-keep",
+      "page_number": 2,
+      "rect": {
+        "x0": 72.0,
+        "y0": 180.0,
+        "x1": 372.0,
+        "y1": 250.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "raster_image",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV01-IMG-900-00-0001"
+      ],
+      "sentinel_sha256": [
+        "b8b5288629e7f139bec3988e615bacc3915605cc1af9be9531ea211860149155"
+      ]
+    }
+  ],
+  "sha256": "1a7c0301f26e04cd93901941aad9521faa21d1bfa923adf82ec3cd90d9c350f9",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

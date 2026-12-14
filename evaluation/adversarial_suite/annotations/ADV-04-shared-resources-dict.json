@@ -1,0 +1,120 @@
+{
+  "fixture_id": "ADV-04",
+  "case_number": 4,
+  "title": "Shared Indirect /Resources Dictionary Across Two Pages",
+  "category": "shared_resources_dict",
+  "filename": "ADV-04-shared-resources-dict.pdf",
+  "page_count": 2,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    },
+    {
+      "page_number": 2,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "Page 1 and Page 2 share the same indirect /Resources dictionary object. Mutating Page 1's /Resources dict in-place breaks Page 2 bindings or leaks XObject references.",
+  "expected_extraction_behavior": "Page 1 and Page 2 resolve /Resources to the same indirect objgen.",
+  "expected_redaction_behavior": "Clone Page 1's /Resources dictionary before modifying resources/redacting Page 1; Page 2 text and image survive.",
+  "expected_ver01_pre_redaction": "FAIL",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-01",
+    "VER-03",
+    "VER-04"
+  ],
+  "targets": [
+    {
+      "region_id": "adv04-p1-secret",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 180.0,
+        "x1": 380.0,
+        "y1": 210.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV04-P1-SECRET-900-00-0004"
+      ],
+      "sentinel_sha256": [
+        "c487d5a829653698f5bb8adc9872084105cf2d5f4d1f55c727046af10999ec9b"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv04-p1-safe",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 55.0,
+        "x1": 360.0,
+        "y1": 85.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV04-P1-SAFE-HEADER"
+      ],
+      "sentinel_sha256": [
+        "61dcae25215dfb470e35e19c382ddb1c5dfbca765afc0900a0406dc193ce481e"
+      ]
+    },
+    {
+      "region_id": "adv04-p2-safe",
+      "page_number": 2,
+      "rect": {
+        "x0": 70.0,
+        "y0": 55.0,
+        "x1": 360.0,
+        "y1": 85.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV04-P2-SAFE-CONTENT"
+      ],
+      "sentinel_sha256": [
+        "910e53c429cf87ed5f2e2825de38911faa2b64174401fdc8d53693fe6cf228b9"
+      ]
+    }
+  ],
+  "sha256": "9aebe66b33bdf410fe5acc76acf6eeec81c72357aedcd0386838e451b55d9920",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

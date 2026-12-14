@@ -1,0 +1,195 @@
+{
+  "fixture_id": "ADV-09",
+  "case_number": 9,
+  "title": "Non-Zero /CropBox [50 50 562 742] With 90/180/270 Rotations",
+  "category": "cropbox_and_rotation",
+  "filename": "ADV-09-cropbox-rotated-multipage.pdf",
+  "page_count": 3,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        50.0,
+        50.0,
+        562.0,
+        742.0
+      ],
+      "rotation": 90,
+      "visual_width": 692.0,
+      "visual_height": 512.0
+    },
+    {
+      "page_number": 2,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        50.0,
+        50.0,
+        562.0,
+        742.0
+      ],
+      "rotation": 180,
+      "visual_width": 512.0,
+      "visual_height": 692.0
+    },
+    {
+      "page_number": 3,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        50.0,
+        50.0,
+        562.0,
+        742.0
+      ],
+      "rotation": 270,
+      "visual_width": 692.0,
+      "visual_height": 512.0
+    }
+  ],
+  "attack_vector": "Non-zero CropBox offset [50 50 562 742] combined with /Rotate 90, 180, and 270 across 3 pages. Coordinate transform bugs miss target text or redact wrong quadrants.",
+  "expected_extraction_behavior": "VER-01 maps visual CropBox coordinates accurately across all three rotations.",
+  "expected_redaction_behavior": "Redacting each visual target removes only the rotated secret text while preserving safe text on all 3 pages.",
+  "expected_ver01_pre_redaction": "FAIL",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-01",
+    "VER-03",
+    "VER-04"
+  ],
+  "targets": [
+    {
+      "region_id": "adv09-p1-rot90-secret",
+      "page_number": 1,
+      "rect": {
+        "x0": 496.0,
+        "y0": 55.0,
+        "x1": 530.0,
+        "y1": 360.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV09-P1-ROT90-SECRET"
+      ],
+      "sentinel_sha256": [
+        "1e5f80ef36344ae9ccd899b86a3cf3bf59653c5587bad547414010f4865c3ab7"
+      ]
+    },
+    {
+      "region_id": "adv09-p2-rot180-secret",
+      "page_number": 2,
+      "rect": {
+        "x0": 152.0,
+        "y0": 496.0,
+        "x1": 457.0,
+        "y1": 530.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV09-P2-ROT180-SECRET"
+      ],
+      "sentinel_sha256": [
+        "e27e5d8a8168de5ce78e979776d9388396d5171e394cd3830623b1f2fe1fc871"
+      ]
+    },
+    {
+      "region_id": "adv09-p3-rot270-secret",
+      "page_number": 3,
+      "rect": {
+        "x0": 162.0,
+        "y0": 152.0,
+        "x1": 196.0,
+        "y1": 457.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV09-P3-ROT270-SECRET"
+      ],
+      "sentinel_sha256": [
+        "6ba9c60ec64af7f2c813568029bdde3b07ec2a85b843ed2803c8244397be5b0a"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv09-p1-rot90-safe",
+      "page_number": 1,
+      "rect": {
+        "x0": 616.0,
+        "y0": 55.0,
+        "x1": 650.0,
+        "y1": 360.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV09-P1-ROT90-SAFE"
+      ],
+      "sentinel_sha256": [
+        "e19c86d24c1e520fe4a35f8cbc674b14a791977e9d64df5a573d8a8710bb7548"
+      ]
+    },
+    {
+      "region_id": "adv09-p2-rot180-safe",
+      "page_number": 2,
+      "rect": {
+        "x0": 152.0,
+        "y0": 616.0,
+        "x1": 457.0,
+        "y1": 650.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV09-P2-ROT180-SAFE"
+      ],
+      "sentinel_sha256": [
+        "d023f58d0e29b0b87f0b6d3cde5af44d56553e0c9f426b2b443e1c538dd2fe8e"
+      ]
+    },
+    {
+      "region_id": "adv09-p3-rot270-safe",
+      "page_number": 3,
+      "rect": {
+        "x0": 42.0,
+        "y0": 152.0,
+        "x1": 76.0,
+        "y1": 457.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV09-P3-ROT270-SAFE"
+      ],
+      "sentinel_sha256": [
+        "f7334d3088f3c5970766aa6f6ad450ca92336142268e7f9620b0c669bd91e565"
+      ]
+    }
+  ],
+  "sha256": "42b8add2205f3c36edcfb2cabb299f4103ff7cf2769b3fb1e9f37cae77c2e4f8",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

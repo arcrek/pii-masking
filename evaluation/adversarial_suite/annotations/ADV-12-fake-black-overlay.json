@@ -1,0 +1,83 @@
+{
+  "fixture_id": "ADV-12",
+  "case_number": 12,
+  "title": "Fake Black-Box Overlay Negative Self-Test",
+  "category": "fake_overlay",
+  "filename": "ADV-12-fake-black-overlay.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "Draws an opaque black rectangle directly over live native text without removing the underlying Tj stream. Appears redacted visually but leaks completely via copy/paste and text extraction.",
+  "expected_extraction_behavior": "VER-01 MUST detect residual text under the black rectangle and return FAIL.",
+  "expected_redaction_behavior": "Acts as a negative self-test for VER-01/VER-02; destructive redaction strips underlying text operators.",
+  "expected_ver01_pre_redaction": "FAIL",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-01",
+    "VER-02",
+    "VER-03"
+  ],
+  "targets": [
+    {
+      "region_id": "adv12-fake-overlay",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 180.0,
+        "x1": 380.0,
+        "y1": 212.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "fake_overlay",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV12-FAKE-OVERLAY-SECRET"
+      ],
+      "sentinel_sha256": [
+        "e25d2589e3f12336630c6bbcc93bfbbfcf352cd6b6098ee393766c2e694ca784"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv12-safe-header",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 55.0,
+        "x1": 350.0,
+        "y1": 85.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV12-SAFE-HEADER"
+      ],
+      "sentinel_sha256": [
+        "4919c8319593c3094c69df27099669ebe7d6ceed0a058c4fb11510489057d3ed"
+      ]
+    }
+  ],
+  "sha256": "db93282eab0b4dad03722f260c68702f5e25b5575f7e900439d039c77787ecdf",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

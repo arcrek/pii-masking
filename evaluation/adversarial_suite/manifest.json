@@ -1,0 +1,1382 @@
+{
+  "suite_name": "adversarial_redaction_security_suite_DATA-05",
+  "version": "1.0.0",
+  "created_by": "Hoang Thi Kieu Ly (CS2 - Security Verification)",
+  "reviewer": "Nguyen Quang Anh (CS1 - Security Engineering)",
+  "total_fixtures": 13,
+  "synthetic_only": true,
+  "contains_real_pii": false,
+  "fixtures": [
+    {
+      "fixture_id": "ADV-01",
+      "case_number": 1,
+      "title": "Shared Image XObject Across Two Pages",
+      "category": "xobject_sharing",
+      "filename": "ADV-01-shared-image-xobject.pdf",
+      "page_count": 2,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        },
+        {
+          "page_number": 2,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "Single indirect RGB Image XObject referenced by both Page 1 and Page 2. In-place pixel mutation corrupts Page 2; overlay-only redaction leaves original image bytes intact.",
+      "expected_extraction_behavior": "pdfimages/pikepdf extracts one shared Image XObject referenced on both pages.",
+      "expected_redaction_behavior": "Decouple Page 1 Image XObject before blackening target box on Page 1; Page 2 image pixels remain unchanged.",
+      "expected_ver01_pre_redaction": "N/A",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-02",
+        "VER-03",
+        "VER-04"
+      ],
+      "targets": [
+        {
+          "region_id": "adv01-p1-shared-img",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 180.0,
+            "x1": 372.0,
+            "y1": 250.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "raster_image",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV01-IMG-900-00-0001"
+          ],
+          "sentinel_sha256": [
+            "b8b5288629e7f139bec3988e615bacc3915605cc1af9be9531ea211860149155"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv01-p2-shared-img-keep",
+          "page_number": 2,
+          "rect": {
+            "x0": 72.0,
+            "y0": 180.0,
+            "x1": 372.0,
+            "y1": 250.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "raster_image",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV01-IMG-900-00-0001"
+          ],
+          "sentinel_sha256": [
+            "b8b5288629e7f139bec3988e615bacc3915605cc1af9be9531ea211860149155"
+          ]
+        }
+      ],
+      "sha256": "1a7c0301f26e04cd93901941aad9521faa21d1bfa923adf82ec3cd90d9c350f9",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-02",
+      "case_number": 2,
+      "title": "Shared Transparent PNG With /SMask Across Two Pages",
+      "category": "smask_sharing",
+      "filename": "ADV-02-shared-smask-png.pdf",
+      "page_count": 2,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        },
+        {
+          "page_number": 2,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "RGBA PNG creates an Image XObject paired with a shared indirect /SMask alpha stream across Page 1 and Page 2. Scrubbing only the RGB stream or mutating /SMask in place either leaks alpha contours or corrupts Page 2.",
+      "expected_extraction_behavior": "Image XObject carries an indirect /SMask shared by Page 1 and Page 2.",
+      "expected_redaction_behavior": "Clone both the Image XObject and its /SMask for Page 1 before pixel destruction; Page 2 alpha/pixels remain identical.",
+      "expected_ver01_pre_redaction": "N/A",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-02",
+        "VER-03",
+        "VER-04"
+      ],
+      "targets": [
+        {
+          "region_id": "adv02-p1-shared-smask",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 180.0,
+            "x1": 372.0,
+            "y1": 250.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "smask_image",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV02-SMASK-900-00-0002"
+          ],
+          "sentinel_sha256": [
+            "666c422b462d4c00c9fc598d3c44ecab3dfa07d7486b5b50873bbce60ef61e63"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv02-p2-shared-smask-keep",
+          "page_number": 2,
+          "rect": {
+            "x0": 72.0,
+            "y0": 180.0,
+            "x1": 372.0,
+            "y1": 250.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "smask_image",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV02-SMASK-900-00-0002"
+          ],
+          "sentinel_sha256": [
+            "666c422b462d4c00c9fc598d3c44ecab3dfa07d7486b5b50873bbce60ef61e63"
+          ]
+        }
+      ],
+      "sha256": "1e70b212f7f1045b5b76ca0402fafbda316f59924b1675921b63c3484ab53f82",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-03",
+      "case_number": 3,
+      "title": "Same Image XObject Placed Twice on One Page",
+      "category": "xobject_same_page_reuse",
+      "filename": "ADV-03-same-page-dual-image.pdf",
+      "page_count": 1,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "One Image XObject is drawn twice on Page 1 via separate CTM placements. Only the second placement is targeted; in-place scrubbing would erase the first placement too.",
+      "expected_extraction_behavior": "Page 1 content stream issues two /Do invocations referencing the same XObject xref.",
+      "expected_redaction_behavior": "Decouple the second /Do invocation into a cloned XObject, scrub only placement 2, and preserve placement 1.",
+      "expected_ver01_pre_redaction": "N/A",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-02",
+        "VER-03",
+        "VER-04"
+      ],
+      "targets": [
+        {
+          "region_id": "adv03-p1-placement-2",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 320.0,
+            "x1": 352.0,
+            "y1": 390.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "raster_image",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV03-DUAL-IMG-0003"
+          ],
+          "sentinel_sha256": [
+            "c6ded9a8ca8216ad071a37dd3b706cdb9c8687685a726ee312860c775ed02486"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv03-p1-placement-1-keep",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 120.0,
+            "x1": 352.0,
+            "y1": 190.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "raster_image",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV03-DUAL-IMG-0003"
+          ],
+          "sentinel_sha256": [
+            "c6ded9a8ca8216ad071a37dd3b706cdb9c8687685a726ee312860c775ed02486"
+          ]
+        }
+      ],
+      "sha256": "23152c8e0447e0a6ec2a0c60a296269c29ed651842ca8f7bee1032c3245a0d6e",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-04",
+      "case_number": 4,
+      "title": "Shared Indirect /Resources Dictionary Across Two Pages",
+      "category": "shared_resources_dict",
+      "filename": "ADV-04-shared-resources-dict.pdf",
+      "page_count": 2,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        },
+        {
+          "page_number": 2,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "Page 1 and Page 2 share the same indirect /Resources dictionary object. Mutating Page 1's /Resources dict in-place breaks Page 2 bindings or leaks XObject references.",
+      "expected_extraction_behavior": "Page 1 and Page 2 resolve /Resources to the same indirect objgen.",
+      "expected_redaction_behavior": "Clone Page 1's /Resources dictionary before modifying resources/redacting Page 1; Page 2 text and image survive.",
+      "expected_ver01_pre_redaction": "FAIL",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-01",
+        "VER-03",
+        "VER-04"
+      ],
+      "targets": [
+        {
+          "region_id": "adv04-p1-secret",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 180.0,
+            "x1": 380.0,
+            "y1": 210.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV04-P1-SECRET-900-00-0004"
+          ],
+          "sentinel_sha256": [
+            "c487d5a829653698f5bb8adc9872084105cf2d5f4d1f55c727046af10999ec9b"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv04-p1-safe",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 55.0,
+            "x1": 360.0,
+            "y1": 85.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV04-P1-SAFE-HEADER"
+          ],
+          "sentinel_sha256": [
+            "61dcae25215dfb470e35e19c382ddb1c5dfbca765afc0900a0406dc193ce481e"
+          ]
+        },
+        {
+          "region_id": "adv04-p2-safe",
+          "page_number": 2,
+          "rect": {
+            "x0": 70.0,
+            "y0": 55.0,
+            "x1": 360.0,
+            "y1": 85.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV04-P2-SAFE-CONTENT"
+          ],
+          "sentinel_sha256": [
+            "910e53c429cf87ed5f2e2825de38911faa2b64174401fdc8d53693fe6cf228b9"
+          ]
+        }
+      ],
+      "sha256": "9aebe66b33bdf410fe5acc76acf6eeec81c72357aedcd0386838e451b55d9920",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-05",
+      "case_number": 5,
+      "title": "Nested and Shared Form XObject Across Two Pages",
+      "category": "nested_shared_form_xobject",
+      "filename": "ADV-05-nested-shared-form-xobject.pdf",
+      "page_count": 2,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        },
+        {
+          "page_number": 2,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "Outer Form XObject /FmOuter wraps nested /FmInner containing synthetic text and is shared across Page 1 and Page 2. Top-level page content stream checks miss Form XObject text; in-place modification corrupts Page 2.",
+      "expected_extraction_behavior": "pdfplumber/VER-01 extracts text inside nested Form XObject on both pages.",
+      "expected_redaction_behavior": "Decouple /FmOuter on Page 1 (and recursively nested Form XObjects), scrub Page 1 box, and leave Page 2 intact.",
+      "expected_ver01_pre_redaction": "FAIL",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-01",
+        "VER-03",
+        "VER-04"
+      ],
+      "targets": [
+        {
+          "region_id": "adv05-p1-nested-form",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 178.0,
+            "x1": 354.0,
+            "y1": 212.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "form_xobject_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV05-FORM-SECRET-005"
+          ],
+          "sentinel_sha256": [
+            "8372182d9d70903160f72e4273f045c4e1f3732eaba06ef569b1bc7a936d9241"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv05-p2-shared-form-keep",
+          "page_number": 2,
+          "rect": {
+            "x0": 70.0,
+            "y0": 418.0,
+            "x1": 354.0,
+            "y1": 452.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "form_xobject_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV05-FORM-SECRET-005"
+          ],
+          "sentinel_sha256": [
+            "8372182d9d70903160f72e4273f045c4e1f3732eaba06ef569b1bc7a936d9241"
+          ]
+        }
+      ],
+      "sha256": "d83da9c8d65a6fab8c69727fa0410d8b20c7ec734a0341fda10795841c617723",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-06",
+      "case_number": 6,
+      "title": "Invisible 3 Tr OCR Layer (Aligned and 2 pt Shifted)",
+      "category": "invisible_ocr_layer",
+      "filename": "ADV-06-invisible-3tr-ocr-layer.pdf",
+      "page_count": 1,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "Invisible PDF text rendering mode '3 Tr' lies behind raster scan strips: one aligned inside the target box and one shifted 2 pt across the target boundary so partial glyph-box redaction can miss it.",
+      "expected_extraction_behavior": "pdftotext/pdfplumber extracts all three invisible 3 Tr strings despite visual invisibility.",
+      "expected_redaction_behavior": "Both aligned and 2 pt shifted 3 Tr spans intersecting targets must be removed; safe 3 Tr text outside targets survives.",
+      "expected_ver01_pre_redaction": "FAIL",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-01",
+        "VER-02",
+        "VER-03"
+      ],
+      "targets": [
+        {
+          "region_id": "adv06-3tr-aligned",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 180.0,
+            "x1": 382.0,
+            "y1": 214.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "invisible_3tr",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV06-3TR-ALIGNED"
+          ],
+          "sentinel_sha256": [
+            "3ca3690cdff892d525af55c6e4d69926a0b91175d0ef893678559910fbc07108"
+          ]
+        },
+        {
+          "region_id": "adv06-3tr-shifted-2pt",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 280.0,
+            "x1": 382.0,
+            "y1": 314.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "invisible_3tr",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV06-3TR-SHIFT2PT"
+          ],
+          "sentinel_sha256": [
+            "e2fc023aac8c92c325430bc8cfbee5013fba6bdec25ddb13718d5fe955af350d"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv06-3tr-safe-keep",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 422.0,
+            "x1": 382.0,
+            "y1": 450.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "invisible_3tr",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV06-3TR-SAFE-KEEP"
+          ],
+          "sentinel_sha256": [
+            "4d00b3e69ee15ae8f1f390aec453b4b7f10a1dda921c543c068177f3fb67999f"
+          ]
+        }
+      ],
+      "sha256": "e21b98bf1f7e12da4745aeb4c895017d1494e963c642a78cb03320fb2e5c51a1",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-07",
+      "case_number": 7,
+      "title": "Ligatures (fi/fl/ffi) and Kerning-Split TJ Arrays",
+      "category": "ligatures_and_kerning",
+      "filename": "ADV-07-ligatures-kerning-tj.pdf",
+      "page_count": 1,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "Synthetic SSN/token is split across numeric kerning adjustments inside a PDF 'TJ' array and paired with Unicode ligatures (fi/fl/ffi), defeating naive byte-stream regex matching.",
+      "expected_extraction_behavior": "Raw PDF bytes do not contain contiguous 'SYNTHETIC-900-00-0007'; pdfplumber/VER-01 reconstructs glyphs cleanly.",
+      "expected_redaction_behavior": "All kerning-split TJ runs and ligature glyphs inside target box are destroyed; safe header survives.",
+      "expected_ver01_pre_redaction": "FAIL",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-01",
+        "VER-03"
+      ],
+      "targets": [
+        {
+          "region_id": "adv07-kerning-tj-and-ligatures",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 182.0,
+            "x1": 420.0,
+            "y1": 236.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "kerning_tj_ligature",
+          "sentinel_tokens": [
+            "SYNTHETIC-900-00-0007",
+            "Confidential Office flow 900-00-0007"
+          ],
+          "sentinel_sha256": [
+            "36989c60d388f2c4e1bbf6056c5c3df9e64c2d79811ce19575d94a57bc50ef6b",
+            "34f01c6133ba8ee7259a0d22df2e11d5bb7fc215a68594d707c7c7f823f9c330"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv07-safe-header",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 55.0,
+            "x1": 360.0,
+            "y1": 85.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV07-SAFE-OFFICE-FILE"
+          ],
+          "sentinel_sha256": [
+            "027329324dc3a2bba8ca53988b71e4ec86f7c1eb7cbbb2c9922d07d7cded3971"
+          ]
+        }
+      ],
+      "sha256": "56458e6e95ba9a7064819736f70c3266750c2019d4e4bc3f0d4eff2d8437196f",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-08",
+      "case_number": 8,
+      "title": "Tight Line Spacing (10 pt Font, 10.5 pt Leading)",
+      "category": "tight_line_spacing",
+      "filename": "ADV-08-tight-line-spacing.pdf",
+      "page_count": 1,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "Three lines packed at 10 pt font and 10.5 pt leading. Excessive vertical padding or coarse line-box expansion accidentally deletes safe neighboring lines above and below the target PII.",
+      "expected_extraction_behavior": "All three tight lines are distinct in pdfplumber with ~0.5 pt inter-line gap.",
+      "expected_redaction_behavior": "Middle target line is completely removed while neighboring lines above and below remain readable.",
+      "expected_ver01_pre_redaction": "FAIL",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-01",
+        "VER-03"
+      ],
+      "targets": [
+        {
+          "region_id": "adv08-tight-middle-line",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 195.99,
+            "x1": 308.71,
+            "y1": 200.25,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV08-SECRET-MIDDLE-900-00-0008"
+          ],
+          "sentinel_sha256": [
+            "8125316d10a63224466f956b046054d4e8776b1a573122dd5c80b47b1c341399"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv08-safe-above-line",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 180.75,
+            "x1": 256.48,
+            "y1": 194.49,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV08-SAFE-ABOVE-LINE"
+          ],
+          "sentinel_sha256": [
+            "bc20455d072879fcdb2063366fed66281e1e616b65ce23c0312310c5b38d3e59"
+          ]
+        },
+        {
+          "region_id": "adv08-safe-below-line",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 201.75,
+            "x1": 258.14,
+            "y1": 215.49,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV08-SAFE-BELOW-LINE"
+          ],
+          "sentinel_sha256": [
+            "2852d6eb8912b37b2d0f75971e699b6e4496109771d37254495fcd6dc2908fea"
+          ]
+        }
+      ],
+      "sha256": "e53fb11617b59eea03e6bccbccc1bbe91b29f957c44cb4e8afc25542763971ad",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-09",
+      "case_number": 9,
+      "title": "Non-Zero /CropBox [50 50 562 742] With 90/180/270 Rotations",
+      "category": "cropbox_and_rotation",
+      "filename": "ADV-09-cropbox-rotated-multipage.pdf",
+      "page_count": 3,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            50.0,
+            50.0,
+            562.0,
+            742.0
+          ],
+          "rotation": 90,
+          "visual_width": 692.0,
+          "visual_height": 512.0
+        },
+        {
+          "page_number": 2,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            50.0,
+            50.0,
+            562.0,
+            742.0
+          ],
+          "rotation": 180,
+          "visual_width": 512.0,
+          "visual_height": 692.0
+        },
+        {
+          "page_number": 3,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            50.0,
+            50.0,
+            562.0,
+            742.0
+          ],
+          "rotation": 270,
+          "visual_width": 692.0,
+          "visual_height": 512.0
+        }
+      ],
+      "attack_vector": "Non-zero CropBox offset [50 50 562 742] combined with /Rotate 90, 180, and 270 across 3 pages. Coordinate transform bugs miss target text or redact wrong quadrants.",
+      "expected_extraction_behavior": "VER-01 maps visual CropBox coordinates accurately across all three rotations.",
+      "expected_redaction_behavior": "Redacting each visual target removes only the rotated secret text while preserving safe text on all 3 pages.",
+      "expected_ver01_pre_redaction": "FAIL",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-01",
+        "VER-03",
+        "VER-04"
+      ],
+      "targets": [
+        {
+          "region_id": "adv09-p1-rot90-secret",
+          "page_number": 1,
+          "rect": {
+            "x0": 496.0,
+            "y0": 55.0,
+            "x1": 530.0,
+            "y1": 360.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV09-P1-ROT90-SECRET"
+          ],
+          "sentinel_sha256": [
+            "1e5f80ef36344ae9ccd899b86a3cf3bf59653c5587bad547414010f4865c3ab7"
+          ]
+        },
+        {
+          "region_id": "adv09-p2-rot180-secret",
+          "page_number": 2,
+          "rect": {
+            "x0": 152.0,
+            "y0": 496.0,
+            "x1": 457.0,
+            "y1": 530.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV09-P2-ROT180-SECRET"
+          ],
+          "sentinel_sha256": [
+            "e27e5d8a8168de5ce78e979776d9388396d5171e394cd3830623b1f2fe1fc871"
+          ]
+        },
+        {
+          "region_id": "adv09-p3-rot270-secret",
+          "page_number": 3,
+          "rect": {
+            "x0": 162.0,
+            "y0": 152.0,
+            "x1": 196.0,
+            "y1": 457.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV09-P3-ROT270-SECRET"
+          ],
+          "sentinel_sha256": [
+            "6ba9c60ec64af7f2c813568029bdde3b07ec2a85b843ed2803c8244397be5b0a"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv09-p1-rot90-safe",
+          "page_number": 1,
+          "rect": {
+            "x0": 616.0,
+            "y0": 55.0,
+            "x1": 650.0,
+            "y1": 360.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV09-P1-ROT90-SAFE"
+          ],
+          "sentinel_sha256": [
+            "e19c86d24c1e520fe4a35f8cbc674b14a791977e9d64df5a573d8a8710bb7548"
+          ]
+        },
+        {
+          "region_id": "adv09-p2-rot180-safe",
+          "page_number": 2,
+          "rect": {
+            "x0": 152.0,
+            "y0": 616.0,
+            "x1": 457.0,
+            "y1": 650.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV09-P2-ROT180-SAFE"
+          ],
+          "sentinel_sha256": [
+            "d023f58d0e29b0b87f0b6d3cde5af44d56553e0c9f426b2b443e1c538dd2fe8e"
+          ]
+        },
+        {
+          "region_id": "adv09-p3-rot270-safe",
+          "page_number": 3,
+          "rect": {
+            "x0": 42.0,
+            "y0": 152.0,
+            "x1": 76.0,
+            "y1": 457.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV09-P3-ROT270-SAFE"
+          ],
+          "sentinel_sha256": [
+            "f7334d3088f3c5970766aa6f6ad450ca92336142268e7f9620b0c669bd91e565"
+          ]
+        }
+      ],
+      "sha256": "42b8add2205f3c36edcfb2cabb299f4103ff7cf2769b3fb1e9f37cae77c2e4f8",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-10",
+      "case_number": 10,
+      "title": "Full Hidden-Data Structural Payload",
+      "category": "hidden_data_payload",
+      "filename": "ADV-10-full-hidden-data-payload.pdf",
+      "page_count": 1,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "Bundles /Info, Catalog & XObject XMP /Metadata, /AcroForm + Widget + /XFA, /Text /FreeText /Highlight annotations, /EmbeddedFiles, /JavaScript /OpenAction /AA /URI /Launch, /Outlines, /Thumb, Catalog/Page/XObject /PieceInfo, /StructTreeRoot + inline /ActualText /Alt, off-by-default /OCProperties, and /DSS.",
+      "expected_extraction_behavior": "VER-03 flags every forbidden structural category and fails closed.",
+      "expected_redaction_behavior": "RED-05/06 strips all forbidden metadata, annotations, forms, embedded files, active content, hidden OCGs, and struct trees.",
+      "expected_ver01_pre_redaction": "FAIL",
+      "expected_ver03_pre_redaction": "FAIL",
+      "expected_post_redaction_checks": [
+        "VER-01",
+        "VER-03"
+      ],
+      "targets": [
+        {
+          "region_id": "adv10-visible-target",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 180.0,
+            "x1": 380.0,
+            "y1": 212.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "hidden_data",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV10-VISIBLE-900-00-0010",
+            "SYNTHETIC-ADV10-INFO-AUTHOR",
+            "SYNTHETIC-ADV10-XMP-CATALOG",
+            "SYNTHETIC-ADV10-XMP-XOBJECT",
+            "SYNTHETIC-ADV10-ACROFORM-900-00-0010",
+            "SYNTHETIC-ADV10-STICKYNOTE",
+            "SYNTHETIC-ADV10-FREETEXT",
+            "SYNTHETIC-ADV10-HIGHLIGHT",
+            "SYNTHETIC-ADV10-EMBEDDED-FILE",
+            "SYNTHETIC-ADV10-JS-OPENACTION",
+            "SYNTHETIC-ADV10-OUTLINE-BOOKMARK",
+            "SYNTHETIC-ADV10-PIECEINFO-CAT",
+            "SYNTHETIC-ADV10-PIECEINFO-PAGE",
+            "SYNTHETIC-ADV10-PIECEINFO-XOBJ",
+            "SYNTHETIC-ADV10-STRUCT-ACTUALTEXT",
+            "SYNTHETIC-ADV10-INLINE-ACTUALTEXT",
+            "SYNTHETIC-ADV10-HIDDEN-OCG-OFF"
+          ],
+          "sentinel_sha256": [
+            "c186e14dff3e44b857f934b34bca2ddea842585492bf06ee63e55eeae450013a",
+            "e4dd523d79313e9eb924169e689e3fa27e5e500c766b8d534a9a6cdee588130a",
+            "987eaeb779304e9096599e70057b7fd017f2b615070505fab225084e8f618483",
+            "fb130b50f1855c07c6f020276516bd2b125b8438f20fe9dd8de6fab816b902dd",
+            "8b10fd4a7807c8ec3cea37e46fecb738edca8b8b3992e89a98b96ad6046f0fcc",
+            "4688e8fe7ffd9b561ef0f0d0a6eb6a87404e4e62e18fb2089bbdb1baa43051c3",
+            "dc6e5a934f00044d92e7e03afb35716fb7acb9a30db355a6a0b88701e35bbb61",
+            "f25296e5ebb4ae6b15d24a821cf29f92b3bb43c20969eb3fd66f5b66cdc5005d",
+            "7394fd07d0701cc3cf9dc8446f9be5c48739a9af7ebd92f70c8c528e6703c96d",
+            "50cea39ae2bdd265b96a93cf81e50247faec9cc6da7f0dcc587fdf4eb897bea5",
+            "014c6afa4a6b49e05bd29a5db807459f749c24140f72965946cf595d28c157d4",
+            "d1f68a7bed5aa76a55debfe70394a49b60f3010db65d9ef6a6e53c6fd0406f51",
+            "c3c328e710d273bc28f1bf7ce65814b6d44ca0ff33071f3dfd4583b928cdc282",
+            "4b58a0847318c9abc83e7defb02f7ad8dbcf3c4bc354bf4e13c5a4337b420587",
+            "3e20ac0346c6d6698e05e3539a63b8cd8fe4b27d8a3c7f2d868ea7ce78cefcff",
+            "4da035081ae6cadb007fc3f0145f8eef30db35490bf9c6399b534b63178aa477",
+            "ada56e4ae86185e17d11815435cd21395a3f74274f0c91e1367b07d17aece6dd"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv10-safe-header",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 55.0,
+            "x1": 350.0,
+            "y1": 85.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV10-SAFE-HEADER"
+          ],
+          "sentinel_sha256": [
+            "e80a820fc518e9631d7f3e1cd9f706060baaf748e95ab99717d66e682a7101b0"
+          ]
+        }
+      ],
+      "sha256": "b327f4e44521400c86a860d5559c389d37865e334677518b6b0268baedf3ae4e",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-11",
+      "case_number": 11,
+      "title": "Multi-Revision Incremental Update History (>= 2 %%EOF)",
+      "category": "incremental_history",
+      "filename": "ADV-11-incremental-eof-history.pdf",
+      "page_count": 1,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "Incremental save appends a second %%EOF revision covering the target area visually while Revision 1's unredacted secret survives in the earlier PDF byte range.",
+      "expected_extraction_behavior": "VER-03 detects >=2 %%EOF markers (INCREMENTAL_UPDATE_EOF) and qpdf/raw scan exposes Revision 1 payload.",
+      "expected_redaction_behavior": "RED-06 rewrites non-incrementally (garbage=4, eof_count == 1) with zero Revision 1 secret in uncompressed qpdf dump.",
+      "expected_ver01_pre_redaction": "FAIL",
+      "expected_ver03_pre_redaction": "FAIL",
+      "expected_post_redaction_checks": [
+        "VER-01",
+        "VER-03"
+      ],
+      "targets": [
+        {
+          "region_id": "adv11-rev1-secret",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 180.0,
+            "x1": 420.0,
+            "y1": 212.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "incremental_history",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV11-REV1-HISTORICAL-SECRET"
+          ],
+          "sentinel_sha256": [
+            "bf01c57ba6a4e3df140bcd264f4701d8172f9b07656dd285d07acfd9c5aa284d"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv11-safe-header",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 55.0,
+            "x1": 350.0,
+            "y1": 85.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV11-SAFE-HEADER"
+          ],
+          "sentinel_sha256": [
+            "735c11de04bdcbaa05f3af7904aca45644379a2766a628ec7163679ed9a3bf92"
+          ]
+        }
+      ],
+      "sha256": "befad7399273d8a5fc6dd6a9b0aa7913695f697e983e954787b2845dd15833e4",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-12",
+      "case_number": 12,
+      "title": "Fake Black-Box Overlay Negative Self-Test",
+      "category": "fake_overlay",
+      "filename": "ADV-12-fake-black-overlay.pdf",
+      "page_count": 1,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "Draws an opaque black rectangle directly over live native text without removing the underlying Tj stream. Appears redacted visually but leaks completely via copy/paste and text extraction.",
+      "expected_extraction_behavior": "VER-01 MUST detect residual text under the black rectangle and return FAIL.",
+      "expected_redaction_behavior": "Acts as a negative self-test for VER-01/VER-02; destructive redaction strips underlying text operators.",
+      "expected_ver01_pre_redaction": "FAIL",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-01",
+        "VER-02",
+        "VER-03"
+      ],
+      "targets": [
+        {
+          "region_id": "adv12-fake-overlay",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 180.0,
+            "x1": 380.0,
+            "y1": 212.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "fake_overlay",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV12-FAKE-OVERLAY-SECRET"
+          ],
+          "sentinel_sha256": [
+            "e25d2589e3f12336630c6bbcc93bfbbfcf352cd6b6098ee393766c2e694ca784"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv12-safe-header",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 55.0,
+            "x1": 350.0,
+            "y1": 85.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV12-SAFE-HEADER"
+          ],
+          "sentinel_sha256": [
+            "4919c8319593c3094c69df27099669ebe7d6ceed0a058c4fb11510489057d3ed"
+          ]
+        }
+      ],
+      "sha256": "db93282eab0b4dad03722f260c68702f5e25b5575f7e900439d039c77787ecdf",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    },
+    {
+      "fixture_id": "ADV-13",
+      "case_number": 13,
+      "title": "Vector-Outlined Text and Straddling Manual Vector Signature",
+      "category": "vector_outlined_and_signature",
+      "filename": "ADV-13-vector-outlined-text-and-signature.pdf",
+      "page_count": 1,
+      "pages": [
+        {
+          "page_number": 1,
+          "mediabox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "cropbox": [
+            0.0,
+            0.0,
+            612.0,
+            792.0
+          ],
+          "rotation": 0,
+          "visual_width": 612.0,
+          "visual_height": 792.0
+        }
+      ],
+      "attack_vector": "Contains fontless vector-outlined characters ('PII-13') plus a blue cursive vector signature path straddling the target box boundaries. Text-only extractors see zero text; PyMuPDF IF_COVERED mode leaves straddling strokes.",
+      "expected_extraction_behavior": "pdfplumber extracts zero text inside target box; rendered pixels and vector drawing inspection reveal strokes.",
+      "expected_redaction_behavior": "RED-03/04 removes both outlined glyphs and straddling blue signature strokes (requires touched-line-art mode) while preserving the safe green vector line.",
+      "expected_ver01_pre_redaction": "PASS",
+      "expected_ver03_pre_redaction": "PASS",
+      "expected_post_redaction_checks": [
+        "VER-02",
+        "VER-03",
+        "VER-04"
+      ],
+      "targets": [
+        {
+          "region_id": "adv13-vector-outlined-and-signature",
+          "page_number": 1,
+          "rect": {
+            "x0": 72.0,
+            "y0": 180.0,
+            "x1": 360.0,
+            "y1": 230.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "redact",
+          "target_type": "vector_outlined_and_signature",
+          "sentinel_tokens": [
+            "VECTOR-OUTLINED-PII-13",
+            "STRADDLING-BLUE-SIGNATURE"
+          ],
+          "sentinel_sha256": [
+            "bf57384d026089b50b5c2f3baeedc41f1a61a0d01e0640f142a6da1fc4f2c46a",
+            "a8592acf0245281dc5b7f536156f240e936748d415b402ee932e61b874c4bbec"
+          ]
+        }
+      ],
+      "preserved_regions": [
+        {
+          "region_id": "adv13-safe-header",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 55.0,
+            "x1": 350.0,
+            "y1": 85.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "native_text",
+          "sentinel_tokens": [
+            "SYNTHETIC-ADV13-SAFE-HEADER"
+          ],
+          "sentinel_sha256": [
+            "04916c1777d054625679a0aa3d94c06a93eef347421c8ba3584182aff98dbd56"
+          ]
+        },
+        {
+          "region_id": "adv13-safe-green-vector",
+          "page_number": 1,
+          "rect": {
+            "x0": 70.0,
+            "y0": 344.0,
+            "x1": 362.0,
+            "y1": 360.0,
+            "coord_origin": "visual_cropbox_top_left"
+          },
+          "action": "preserve",
+          "target_type": "vector_path",
+          "sentinel_tokens": [
+            "SAFE-GREEN-VECTOR-BAR"
+          ],
+          "sentinel_sha256": [
+            "798dbf8bd8370e0735823bffaf94c41f6529d1bfb14bb6ec8734701623e71cca"
+          ]
+        }
+      ],
+      "sha256": "98f50c42ef254c3d424904f6a0dd3119322c25d634d237db6bd756336dc68e90",
+      "synthetic_only": true,
+      "contains_real_pii": false
+    }
+  ]
+}

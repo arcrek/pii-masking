@@ -1,0 +1,101 @@
+{
+  "fixture_id": "ADV-02",
+  "case_number": 2,
+  "title": "Shared Transparent PNG With /SMask Across Two Pages",
+  "category": "smask_sharing",
+  "filename": "ADV-02-shared-smask-png.pdf",
+  "page_count": 2,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    },
+    {
+      "page_number": 2,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "RGBA PNG creates an Image XObject paired with a shared indirect /SMask alpha stream across Page 1 and Page 2. Scrubbing only the RGB stream or mutating /SMask in place either leaks alpha contours or corrupts Page 2.",
+  "expected_extraction_behavior": "Image XObject carries an indirect /SMask shared by Page 1 and Page 2.",
+  "expected_redaction_behavior": "Clone both the Image XObject and its /SMask for Page 1 before pixel destruction; Page 2 alpha/pixels remain identical.",
+  "expected_ver01_pre_redaction": "N/A",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-02",
+    "VER-03",
+    "VER-04"
+  ],
+  "targets": [
+    {
+      "region_id": "adv02-p1-shared-smask",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 180.0,
+        "x1": 372.0,
+        "y1": 250.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "smask_image",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV02-SMASK-900-00-0002"
+      ],
+      "sentinel_sha256": [
+        "666c422b462d4c00c9fc598d3c44ecab3dfa07d7486b5b50873bbce60ef61e63"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv02-p2-shared-smask-keep",
+      "page_number": 2,
+      "rect": {
+        "x0": 72.0,
+        "y0": 180.0,
+        "x1": 372.0,
+        "y1": 250.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "smask_image",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV02-SMASK-900-00-0002"
+      ],
+      "sentinel_sha256": [
+        "666c422b462d4c00c9fc598d3c44ecab3dfa07d7486b5b50873bbce60ef61e63"
+      ]
+    }
+  ],
+  "sha256": "1e70b212f7f1045b5b76ca0402fafbda316f59924b1675921b63c3484ab53f82",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

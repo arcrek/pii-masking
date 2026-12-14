@@ -1,0 +1,82 @@
+{
+  "fixture_id": "ADV-11",
+  "case_number": 11,
+  "title": "Multi-Revision Incremental Update History (>= 2 %%EOF)",
+  "category": "incremental_history",
+  "filename": "ADV-11-incremental-eof-history.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "Incremental save appends a second %%EOF revision covering the target area visually while Revision 1's unredacted secret survives in the earlier PDF byte range.",
+  "expected_extraction_behavior": "VER-03 detects >=2 %%EOF markers (INCREMENTAL_UPDATE_EOF) and qpdf/raw scan exposes Revision 1 payload.",
+  "expected_redaction_behavior": "RED-06 rewrites non-incrementally (garbage=4, eof_count == 1) with zero Revision 1 secret in uncompressed qpdf dump.",
+  "expected_ver01_pre_redaction": "FAIL",
+  "expected_ver03_pre_redaction": "FAIL",
+  "expected_post_redaction_checks": [
+    "VER-01",
+    "VER-03"
+  ],
+  "targets": [
+    {
+      "region_id": "adv11-rev1-secret",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 180.0,
+        "x1": 420.0,
+        "y1": 212.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "incremental_history",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV11-REV1-HISTORICAL-SECRET"
+      ],
+      "sentinel_sha256": [
+        "bf01c57ba6a4e3df140bcd264f4701d8172f9b07656dd285d07acfd9c5aa284d"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv11-safe-header",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 55.0,
+        "x1": 350.0,
+        "y1": 85.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV11-SAFE-HEADER"
+      ],
+      "sentinel_sha256": [
+        "735c11de04bdcbaa05f3af7904aca45644379a2766a628ec7163679ed9a3bf92"
+      ]
+    }
+  ],
+  "sha256": "befad7399273d8a5fc6dd6a9b0aa7913695f697e983e954787b2845dd15833e4",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

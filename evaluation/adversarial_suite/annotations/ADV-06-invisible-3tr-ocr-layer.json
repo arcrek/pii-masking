@@ -1,0 +1,102 @@
+{
+  "fixture_id": "ADV-06",
+  "case_number": 6,
+  "title": "Invisible 3 Tr OCR Layer (Aligned and 2 pt Shifted)",
+  "category": "invisible_ocr_layer",
+  "filename": "ADV-06-invisible-3tr-ocr-layer.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "Invisible PDF text rendering mode '3 Tr' lies behind raster scan strips: one aligned inside the target box and one shifted 2 pt across the target boundary so partial glyph-box redaction can miss it.",
+  "expected_extraction_behavior": "pdftotext/pdfplumber extracts all three invisible 3 Tr strings despite visual invisibility.",
+  "expected_redaction_behavior": "Both aligned and 2 pt shifted 3 Tr spans intersecting targets must be removed; safe 3 Tr text outside targets survives.",
+  "expected_ver01_pre_redaction": "FAIL",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-01",
+    "VER-02",
+    "VER-03"
+  ],
+  "targets": [
+    {
+      "region_id": "adv06-3tr-aligned",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 180.0,
+        "x1": 382.0,
+        "y1": 214.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "invisible_3tr",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV06-3TR-ALIGNED"
+      ],
+      "sentinel_sha256": [
+        "3ca3690cdff892d525af55c6e4d69926a0b91175d0ef893678559910fbc07108"
+      ]
+    },
+    {
+      "region_id": "adv06-3tr-shifted-2pt",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 280.0,
+        "x1": 382.0,
+        "y1": 314.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "invisible_3tr",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV06-3TR-SHIFT2PT"
+      ],
+      "sentinel_sha256": [
+        "e2fc023aac8c92c325430bc8cfbee5013fba6bdec25ddb13718d5fe955af350d"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv06-3tr-safe-keep",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 422.0,
+        "x1": 382.0,
+        "y1": 450.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "invisible_3tr",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV06-3TR-SAFE-KEEP"
+      ],
+      "sentinel_sha256": [
+        "4d00b3e69ee15ae8f1f390aec453b4b7f10a1dda921c543c068177f3fb67999f"
+      ]
+    }
+  ],
+  "sha256": "e21b98bf1f7e12da4745aeb4c895017d1494e963c642a78cb03320fb2e5c51a1",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

@@ -1,0 +1,83 @@
+{
+  "fixture_id": "ADV-03",
+  "case_number": 3,
+  "title": "Same Image XObject Placed Twice on One Page",
+  "category": "xobject_same_page_reuse",
+  "filename": "ADV-03-same-page-dual-image.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "One Image XObject is drawn twice on Page 1 via separate CTM placements. Only the second placement is targeted; in-place scrubbing would erase the first placement too.",
+  "expected_extraction_behavior": "Page 1 content stream issues two /Do invocations referencing the same XObject xref.",
+  "expected_redaction_behavior": "Decouple the second /Do invocation into a cloned XObject, scrub only placement 2, and preserve placement 1.",
+  "expected_ver01_pre_redaction": "N/A",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-02",
+    "VER-03",
+    "VER-04"
+  ],
+  "targets": [
+    {
+      "region_id": "adv03-p1-placement-2",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 320.0,
+        "x1": 352.0,
+        "y1": 390.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "raster_image",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV03-DUAL-IMG-0003"
+      ],
+      "sentinel_sha256": [
+        "c6ded9a8ca8216ad071a37dd3b706cdb9c8687685a726ee312860c775ed02486"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv03-p1-placement-1-keep",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 120.0,
+        "x1": 352.0,
+        "y1": 190.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "raster_image",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV03-DUAL-IMG-0003"
+      ],
+      "sentinel_sha256": [
+        "c6ded9a8ca8216ad071a37dd3b706cdb9c8687685a726ee312860c775ed02486"
+      ]
+    }
+  ],
+  "sha256": "23152c8e0447e0a6ec2a0c60a296269c29ed651842ca8f7bee1032c3245a0d6e",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

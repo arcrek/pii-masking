@@ -1,0 +1,114 @@
+{
+  "fixture_id": "ADV-10",
+  "case_number": 10,
+  "title": "Full Hidden-Data Structural Payload",
+  "category": "hidden_data_payload",
+  "filename": "ADV-10-full-hidden-data-payload.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "Bundles /Info, Catalog & XObject XMP /Metadata, /AcroForm + Widget + /XFA, /Text /FreeText /Highlight annotations, /EmbeddedFiles, /JavaScript /OpenAction /AA /URI /Launch, /Outlines, /Thumb, Catalog/Page/XObject /PieceInfo, /StructTreeRoot + inline /ActualText /Alt, off-by-default /OCProperties, and /DSS.",
+  "expected_extraction_behavior": "VER-03 flags every forbidden structural category and fails closed.",
+  "expected_redaction_behavior": "RED-05/06 strips all forbidden metadata, annotations, forms, embedded files, active content, hidden OCGs, and struct trees.",
+  "expected_ver01_pre_redaction": "FAIL",
+  "expected_ver03_pre_redaction": "FAIL",
+  "expected_post_redaction_checks": [
+    "VER-01",
+    "VER-03"
+  ],
+  "targets": [
+    {
+      "region_id": "adv10-visible-target",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 180.0,
+        "x1": 380.0,
+        "y1": 212.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "hidden_data",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV10-VISIBLE-900-00-0010",
+        "SYNTHETIC-ADV10-INFO-AUTHOR",
+        "SYNTHETIC-ADV10-XMP-CATALOG",
+        "SYNTHETIC-ADV10-XMP-XOBJECT",
+        "SYNTHETIC-ADV10-ACROFORM-900-00-0010",
+        "SYNTHETIC-ADV10-STICKYNOTE",
+        "SYNTHETIC-ADV10-FREETEXT",
+        "SYNTHETIC-ADV10-HIGHLIGHT",
+        "SYNTHETIC-ADV10-EMBEDDED-FILE",
+        "SYNTHETIC-ADV10-JS-OPENACTION",
+        "SYNTHETIC-ADV10-OUTLINE-BOOKMARK",
+        "SYNTHETIC-ADV10-PIECEINFO-CAT",
+        "SYNTHETIC-ADV10-PIECEINFO-PAGE",
+        "SYNTHETIC-ADV10-PIECEINFO-XOBJ",
+        "SYNTHETIC-ADV10-STRUCT-ACTUALTEXT",
+        "SYNTHETIC-ADV10-INLINE-ACTUALTEXT",
+        "SYNTHETIC-ADV10-HIDDEN-OCG-OFF"
+      ],
+      "sentinel_sha256": [
+        "c186e14dff3e44b857f934b34bca2ddea842585492bf06ee63e55eeae450013a",
+        "e4dd523d79313e9eb924169e689e3fa27e5e500c766b8d534a9a6cdee588130a",
+        "987eaeb779304e9096599e70057b7fd017f2b615070505fab225084e8f618483",
+        "fb130b50f1855c07c6f020276516bd2b125b8438f20fe9dd8de6fab816b902dd",
+        "8b10fd4a7807c8ec3cea37e46fecb738edca8b8b3992e89a98b96ad6046f0fcc",
+        "4688e8fe7ffd9b561ef0f0d0a6eb6a87404e4e62e18fb2089bbdb1baa43051c3",
+        "dc6e5a934f00044d92e7e03afb35716fb7acb9a30db355a6a0b88701e35bbb61",
+        "f25296e5ebb4ae6b15d24a821cf29f92b3bb43c20969eb3fd66f5b66cdc5005d",
+        "7394fd07d0701cc3cf9dc8446f9be5c48739a9af7ebd92f70c8c528e6703c96d",
+        "50cea39ae2bdd265b96a93cf81e50247faec9cc6da7f0dcc587fdf4eb897bea5",
+        "014c6afa4a6b49e05bd29a5db807459f749c24140f72965946cf595d28c157d4",
+        "d1f68a7bed5aa76a55debfe70394a49b60f3010db65d9ef6a6e53c6fd0406f51",
+        "c3c328e710d273bc28f1bf7ce65814b6d44ca0ff33071f3dfd4583b928cdc282",
+        "4b58a0847318c9abc83e7defb02f7ad8dbcf3c4bc354bf4e13c5a4337b420587",
+        "3e20ac0346c6d6698e05e3539a63b8cd8fe4b27d8a3c7f2d868ea7ce78cefcff",
+        "4da035081ae6cadb007fc3f0145f8eef30db35490bf9c6399b534b63178aa477",
+        "ada56e4ae86185e17d11815435cd21395a3f74274f0c91e1367b07d17aece6dd"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv10-safe-header",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 55.0,
+        "x1": 350.0,
+        "y1": 85.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV10-SAFE-HEADER"
+      ],
+      "sentinel_sha256": [
+        "e80a820fc518e9631d7f3e1cd9f706060baaf748e95ab99717d66e682a7101b0"
+      ]
+    }
+  ],
+  "sha256": "b327f4e44521400c86a860d5559c389d37865e334677518b6b0268baedf3ae4e",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

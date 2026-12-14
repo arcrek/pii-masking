@@ -1,0 +1,84 @@
+{
+  "fixture_id": "ADV-07",
+  "case_number": 7,
+  "title": "Ligatures (fi/fl/ffi) and Kerning-Split TJ Arrays",
+  "category": "ligatures_and_kerning",
+  "filename": "ADV-07-ligatures-kerning-tj.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "Synthetic SSN/token is split across numeric kerning adjustments inside a PDF 'TJ' array and paired with Unicode ligatures (fi/fl/ffi), defeating naive byte-stream regex matching.",
+  "expected_extraction_behavior": "Raw PDF bytes do not contain contiguous 'SYNTHETIC-900-00-0007'; pdfplumber/VER-01 reconstructs glyphs cleanly.",
+  "expected_redaction_behavior": "All kerning-split TJ runs and ligature glyphs inside target box are destroyed; safe header survives.",
+  "expected_ver01_pre_redaction": "FAIL",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-01",
+    "VER-03"
+  ],
+  "targets": [
+    {
+      "region_id": "adv07-kerning-tj-and-ligatures",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 182.0,
+        "x1": 420.0,
+        "y1": 236.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "kerning_tj_ligature",
+      "sentinel_tokens": [
+        "SYNTHETIC-900-00-0007",
+        "Confidential Office flow 900-00-0007"
+      ],
+      "sentinel_sha256": [
+        "36989c60d388f2c4e1bbf6056c5c3df9e64c2d79811ce19575d94a57bc50ef6b",
+        "34f01c6133ba8ee7259a0d22df2e11d5bb7fc215a68594d707c7c7f823f9c330"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv07-safe-header",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 55.0,
+        "x1": 360.0,
+        "y1": 85.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV07-SAFE-OFFICE-FILE"
+      ],
+      "sentinel_sha256": [
+        "027329324dc3a2bba8ca53988b71e4ec86f7c1eb7cbbb2c9922d07d7cded3971"
+      ]
+    }
+  ],
+  "sha256": "56458e6e95ba9a7064819736f70c3266750c2019d4e4bc3f0d4eff2d8437196f",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

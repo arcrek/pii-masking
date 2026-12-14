@@ -1,0 +1,101 @@
+{
+  "fixture_id": "ADV-08",
+  "case_number": 8,
+  "title": "Tight Line Spacing (10 pt Font, 10.5 pt Leading)",
+  "category": "tight_line_spacing",
+  "filename": "ADV-08-tight-line-spacing.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "Three lines packed at 10 pt font and 10.5 pt leading. Excessive vertical padding or coarse line-box expansion accidentally deletes safe neighboring lines above and below the target PII.",
+  "expected_extraction_behavior": "All three tight lines are distinct in pdfplumber with ~0.5 pt inter-line gap.",
+  "expected_redaction_behavior": "Middle target line is completely removed while neighboring lines above and below remain readable.",
+  "expected_ver01_pre_redaction": "FAIL",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-01",
+    "VER-03"
+  ],
+  "targets": [
+    {
+      "region_id": "adv08-tight-middle-line",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 195.99,
+        "x1": 308.71,
+        "y1": 200.25,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV08-SECRET-MIDDLE-900-00-0008"
+      ],
+      "sentinel_sha256": [
+        "8125316d10a63224466f956b046054d4e8776b1a573122dd5c80b47b1c341399"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv08-safe-above-line",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 180.75,
+        "x1": 256.48,
+        "y1": 194.49,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV08-SAFE-ABOVE-LINE"
+      ],
+      "sentinel_sha256": [
+        "bc20455d072879fcdb2063366fed66281e1e616b65ce23c0312310c5b38d3e59"
+      ]
+    },
+    {
+      "region_id": "adv08-safe-below-line",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 201.75,
+        "x1": 258.14,
+        "y1": 215.49,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV08-SAFE-BELOW-LINE"
+      ],
+      "sentinel_sha256": [
+        "2852d6eb8912b37b2d0f75971e699b6e4496109771d37254495fcd6dc2908fea"
+      ]
+    }
+  ],
+  "sha256": "e53fb11617b59eea03e6bccbccc1bbe91b29f957c44cb4e8afc25542763971ad",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}
