@@ -200,6 +200,14 @@ function mapLoginErrorMessage(err) {
   return 'Không thể kết nối dịch vụ xác thực. Vui lòng thử lại sau.'
 }
 
+function ArrowIcon() {
+  return (
+    <svg width="1em" height="1em" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3 13 13 3M4 3h9v9" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  )
+}
+
 function LoginPreview() {
   const mockMode = isMockMode()
   const [motion, setMotion] = useState(() => {
@@ -303,8 +311,7 @@ function LoginPreview() {
       window.location.replace('/#queue')
     } catch (err) {
       setPassword('')
-      setNotice({ type: 'error', text: mapLoginErrorMessage(err) })
-      passwordInputRef.current?.focus()
+      setNotice({ type: 'error', text: mapLoginErrorMessage(err), focusPassword: true })
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -312,6 +319,10 @@ function LoginPreview() {
   }
 
   const formDisabled = mockMode || checkingSession || submitting
+
+  useEffect(() => {
+    if (notice?.focusPassword && !formDisabled) passwordInputRef.current?.focus()
+  }, [notice, formDisabled])
 
   return (
     <div className="shell" data-motion={motion ? 'on' : 'off'}>
@@ -363,12 +374,12 @@ function LoginPreview() {
               />
               <button className="submit" type="submit">
                 {submitting ? 'Đang đăng nhập...' : checkingSession ? 'Đang kiểm tra phiên...' : 'Đăng nhập'}{' '}
-                <span aria-hidden="true">↗</span>
+                <ArrowIcon />
               </button>
             </fieldset>
           </form>
           {mockMode && (
-            <a className="preview-link" href="/#studio">Mở Studio với hợp đồng mẫu ↗</a>
+            <a className="preview-link" href="/#studio">Mở Studio với hợp đồng mẫu <ArrowIcon /></a>
           )}
         </section>
         <DocumentSample motion={motion}/>
