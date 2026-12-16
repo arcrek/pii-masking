@@ -735,6 +735,7 @@ test('FE-01 /login/ clears password on 401/429 and stays usable when /auth/me re
   await expect(page.locator('.login-alert--error')).toContainText('Tên đăng nhập hoặc mật khẩu không đúng.')
   await expect(page.locator('.login-alert--error')).not.toContainText('RAW_ENGLISH_ERROR')
   await expect(page.locator('#password')).toHaveValue('')
+  await expect(page.locator('#password')).toBeFocused()
 
   await page.locator('#password').fill('still-wrong')
   await page.locator('button.submit').click()
