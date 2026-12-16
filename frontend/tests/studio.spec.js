@@ -366,14 +366,11 @@ test('all 4 sample docs load 5 PNG images cleanly with zero console/page errors 
   async function expectLoadedImage() {
     const img = page.locator('.pdf-page-image')
     await expect(img).toBeVisible()
-    const dims = await img.evaluate((el) => ({
-      complete: el.complete,
+    await expect.poll(() => img.evaluate((el) => el.complete && el.naturalWidth > 0)).toBe(true)
+    return img.evaluate((el) => ({
       naturalWidth: el.naturalWidth,
       naturalHeight: el.naturalHeight,
     }))
-    expect(dims.complete).toBe(true)
-    expect(dims.naturalWidth).toBeGreaterThan(0)
-    return dims
   }
 
   await expectLoadedImage()
