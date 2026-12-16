@@ -39,7 +39,7 @@ Vá sạch **toàn bộ 7 lỗi Critical và 7 mục Important** đã được c
 
 ## Implementation Steps
 
-### Sóng 1 — Vá trọn bộ PR #48 & Merge (Thứ 5 – Thứ 6, `17–18/12` — Hard Gate 1)
+### Phase 1 — Vá trọn bộ PR #48 & Merge (Thứ 5 – Thứ 6, `17–18/12` — Hard Gate 1)
 1. Rebase `feat/red-01-07-redaction-engine` lên `origin/main` (chờ PR `DATA-05` của `CS2` merge trong `17/12` hoặc kéo sẵn fixture để test chéo).
 2. **Vá `_stream_tokens.py` & `sanitizer.py` (C1, C2, C3):**
    - Bổ sung hàm giải mã `#XX` cho PDF name và `max_depth` cho `PdfObjectParser`.
@@ -55,7 +55,7 @@ Vá sạch **toàn bộ 7 lỗi Critical và 7 mục Important** đã được c
    - Thêm regression tests cho đủ C1–C7, I1–I6, raw `extract_image` pixel verification (lưu ý làm rõ hợp đồng pixel trắng `255` vs đen `0` với `ML1` cho `VER-02`), và integration test gọi trực tiếp `verify_text_redaction` (`VER-01`) + `verify_pdf_structure` (`VER-03`) trên output `RedactionEngine` + **13/13 `DATA-05`**.
    - Yêu cầu `@RalfRicardo`, `@arcrek`, `@lyly-1811` re-review và merge `--merge` trước `22:00 18/12`.
 
-### Sóng 2–3 — Tích hợp `BE-06` Sandbox & Phối hợp Audit (Thứ 7 – Thứ 3, `19–22/12`)
+### Phase 2–3 — Tích hợp `BE-06` Sandbox & Phối hợp Audit (Thứ 7 – Thứ 3, `19–22/12`)
 6. Phối hợp `SE2` (Phase 5) kiểm chứng `python -m app.redaction.engine --input ... --plan ... --output ... --report ...` chạy sạch trong `app/worker/sandbox.py` (`env={}` scrubbed, `read_only` rootfs, staging dir `/tmp`, RSS cap).
 7. Phối hợp `ML1` (Phase 6) và `CS2` (Phase 1) sửa tức thì mọi ca biên lộ ra khi chạy `VER-02/04/05/06` và audit CLI độc lập trên **13/13 `DATA-05`** + **40/40 `DATA-04`**.
 
@@ -88,5 +88,5 @@ python3 -m app.redaction.engine --help
 
 ## Risks & Fallback (Hard Gate 1 — `22:00 T6 18/12`)
 
-- **Rủi ro lớn nhất:** C1 + C2 + C3 trong `sanitizer.py` là phần phức tạp nhất toàn sprint; nếu `SE4` kẹt quá `22:00 18/12`, toàn bộ Sóng 2 (`BE-06` export, `VER-02..06` integration, `CS2` audit) bị đóng băng.
+- **Rủi ro lớn nhất:** C1 + C2 + C3 trong `sanitizer.py` là phần phức tạp nhất toàn sprint; nếu `SE4` kẹt quá `22:00 18/12`, toàn bộ Phase 2 (`BE-06` export, `VER-02..06` integration, `CS2` audit) bị đóng băng.
 - **Kịch bản leo thang:** Sáng `19/12`, nếu PR #48 vẫn còn lỗi Critical chưa pass `VER-03`, `ML1` (người viết `structure_check.py`) tham gia pair/commit trực tiếp lên nhánh PR #48 để hoàn tất phần `sanitizer.py` trong ngày `19/12`.

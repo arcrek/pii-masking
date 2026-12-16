@@ -12,7 +12,7 @@ dependencies: [3, 4]
 
 ## Goal
 
-Đóng toàn bộ 2 open issues backend **`#40`** (gồm lỗi Critical lock gate & test PostgreSQL 16 thật) và **`#41`** trong **Sóng 1 (`17–18/12`)**, sau đó chủ trì nối pipeline **`BE-06`/`BE-07`** thật (`ANALYZE` và `EXPORT`) vào `app/worker/runner.py` chạy ổn định trên **PostgreSQL 16 thật (`SKIP LOCKED`)**, đồng thời soạn `docs/security/BE-12-audit-log-spec.md` để `CS1` ký duyệt. *(Giữ triển khai `OPS-02` VPS HTTPS ở trạng thái `PENDING`.)*
+Đóng toàn bộ 2 open issues backend **`#40`** (gồm lỗi Critical lock gate & test PostgreSQL 16 thật) và **`#41`** trong **Phase 1 (`17–18/12`)**, sau đó chủ trì nối pipeline **`BE-06`/`BE-07`** thật (`ANALYZE` và `EXPORT`) vào `app/worker/runner.py` chạy ổn định trên **PostgreSQL 16 thật (`SKIP LOCKED`)**, đồng thời soạn `docs/security/BE-12-audit-log-spec.md` để `CS1` ký duyệt. *(Giữ triển khai `OPS-02` VPS HTTPS ở trạng thái `PENDING`.)*
 
 ## Context & Current State (Verified `2026-12-16`)
 
@@ -31,11 +31,11 @@ dependencies: [3, 4]
 
 ## Files to Create / Modify
 
-- **PR 1 (`fix/se2-issues-40-41-pg16-hardening` — Sóng 1, merge trước `22:00 18/12`):**
+- **PR 1 (`fix/se2-issues-40-41-pg16-hardening` — Phase 1, merge trước `22:00 18/12`):**
   - Create: `alembic/versions/0003_add_page_warnings_and_nullable_verif_export.py` (thêm cột `document_pages.warnings JSONB`, làm `verification_reports.export_id` nullable + thêm FK `document_id` & `revision_id` để lưu báo cáo `FAIL`/`INCONCLUSIVE` fail-closed mà không tạo `ExportArtifactORM` giả). <!-- Red Team 2026-12-16: F1, F2 -->
   - Modify: `app/db/models.py`, `app/services/review_service.py` (thêm guard `409 ANALYSIS_ALREADY_IN_PROGRESS` vào `save_review_decisions()`, nối `p.warnings or []` tại `:217`, cập nhật `_resolve_verification_status`), `app/contracts/api.py`, `app/main.py`, `app/security/csrf.py`, `app/security/auth_db.py`, `app/api/routes/auth.py`, `app/api/routes/documents.py` (sửa `_derive_page_type` nhận `SCANNED_FLATTENED`), `app/api/routes/health.py`, `app/services/export_service.py` (cập nhật `get_latest_verification_report` & resolver `INCONCLUSIVE` theo `(document_id, revision_id)`), `app/api/routes/exports.py`, `docker-compose.yml` (thêm service one-shot `migrate` + `worker.depends_on: ml-service: service_healthy`), `.github/workflows/ci.yml` (thêm `services: postgres:16-alpine`, `TEST_DATABASE_URL`, `REQUIRE_PG16_TESTS=1`), `.env.example`, `docs/ops/OPS-05-runbook-rollback-retention.md`. <!-- Red Team 2026-12-16: F1, F2, F5, F6, F8, F13, F14 -->
   - Modify/Create tests: `tests/test_phase02_auth_rbac_api.py`, `tests/test_phase02_documents_and_review_api.py`, `tests/test_phase02_lifecycle_exports_ops.py`, và `tests/test_pg16_integration.py` (fail cứng nếu `REQUIRE_PG16_TESTS=1` mà thiếu `TEST_DATABASE_URL`, tuyệt đối không skip âm thầm trên CI). <!-- Red Team 2026-12-16: F6 -->
-- **PR 2 (`feat/se2-be06-worker-pipeline-orchestrator` — Sóng 2, merge trước `22:00 21/12`):**
+- **PR 2 (`feat/se2-be06-worker-pipeline-orchestrator` — Phase 2, merge trước `22:00 21/12`):**
   - Create: `app/worker/stages/__init__.py`, `app/worker/stages/analyze_subprocess.py` (CLI chạy `SE3` `process_page_to_ir` + render ảnh preview PNG trong `OPS-03` sandbox, xuất JSON `PageIR` & PNG vào `staging_dir`), `app/worker/stages/analyze_stage.py`, `app/worker/stages/export_stage.py`. <!-- Red Team 2026-12-16: F10 -->
   - Modify: `app/storage/local_store.py` (bổ sung `write_preview_png_atomic()` và `promote_export_pdf_atomic()` với `O_NOFOLLOW`, `0640`, `fsync`, per-doc `fcntl.flock`, đúng bố cục `previews/{doc_id}/page_{n}.png` và `exports/{doc_id}/{export_id}.pdf` mà `purge_document_artifacts` dọn; giữ 0 import `fitz`). <!-- Red Team 2026-12-16: F7 -->
   - Modify: `app/worker/runner.py` (`main()` `:1996-2027` bật `require_ml_token=True` và đăng ký `ANALYZE`/`EXPORT`; nhánh `EXPORT` `:1845-1882` tái sử dụng `_resolve_originals_dir_and_dest` + `_stage_verified_snapshot_from_path` xác thực `O_NOFOLLOW`/SHA-256 giống `ANALYZE`; hỗ trợ CAS-fenced commit hoặc idempotent handler+job completion). <!-- Red Team 2026-12-16: F3, F5, F7, F8 -->
@@ -45,9 +45,9 @@ dependencies: [3, 4]
 
 ## Implementation Steps
 
-### Sóng 1 — Đóng trọn `#40` & `#41` (Thứ 5 – Thứ 6, `17–18/12`)
+### Phase 1 — Đóng trọn `#40` & `#41` (Thứ 5 – Thứ 6, `17–18/12`)
 1. Vá Critical lock gate trong `app/services/review_service.py:495-597`: bắt buộc `doc.status == "ANALYZED"`, `doc.page_count > 0`, và `{int(p.page_number) for p in pages} == set(range(1, doc.page_count + 1))`.
-2. Vá các mục Important `#40` & nền DB cho Sóng 2:
+2. Vá các mục Important `#40` & nền DB cho Phase 2:
    - Tạo Alembic migration `0003_add_page_warnings_and_nullable_verif_export.py` thêm `document_pages.warnings JSONB` và làm `verification_reports.export_id` nullable (+ `document_id`, `revision_id` FKs); nối `p.warnings or []` ở `review_service.py:217`. <!-- Red Team 2026-12-16: F1, F2 -->
    - Thêm `entity_id: Optional[str]` (read-only) vào `ReviewRegionDTO` (`app/contracts/api.py:109-120`) và giữ ổn định qua các revision; chặn đổi `page_number` & giữ geometry bất biến cho auto region; chặn `PATCH /review` trên `PENDING_INTAKE`/`REJECTED` **và** thêm guard `409 ANALYSIS_ALREADY_IN_PROGRESS` trong `save_review_decisions()` khi còn job `ANALYZE` `QUEUED`/`RUNNING`. <!-- Red Team 2026-12-16: F8, F14 -->
    - Trong `RequestBodyLimitMiddleware._check_upload_preauth` (`app/main.py:110-180`), xác thực `Origin`/`Sec-Fetch-Site` và truy vấn nhanh `SessionORM.is_revoked` + `UserORM.is_active` trước khi spool multipart; chuẩn hóa so sánh UTF-8 bytes ở `csrf.py:117-124` và `main.py:142-152` trả `403 CSRF_VALIDATION_FAILED` thay vì `500`.
@@ -57,7 +57,7 @@ dependencies: [3, 4]
 3. Vá đủ 4 mục `#41`: hợp nhất resolver `INCONCLUSIVE` trong `export_service.py` & `review_service.py`, bọc đóng `verified_handle` trong `finally` ở `app/api/routes/exports.py:80-123`, sửa `docs/ops/OPS-05-runbook-rollback-retention.md`, và siết `test_07` assertion.
 4. Mở PR 1 với `Closes #40` và `Closes #41`, chạy CI + test PG16 thật, gán `ML1` + `CS1` review, merge `--merge` trước `22:00 18/12`.
 
-### Sóng 2 — Nối `BE-06`/`BE-07` Worker Pipeline & Viết `BE-12` Spec (Thứ 7 – Thứ 2, `19–21/12`)
+### Phase 2 — Nối `BE-06`/`BE-07` Worker Pipeline & Viết `BE-12` Spec (Thứ 7 – Thứ 2, `19–21/12`)
 5. **Xây `app/worker/stages/analyze_subprocess.py` + `analyze_stage.py` (`handle_analyze(ctx: StageContext)`):**
    - Chạy `python -m app.worker.stages.analyze_subprocess --input <pdf> --output-json <pages.json> --previews-dir <staging/previews> [--page <n>]` qua `run_isolated_subprocess` (`app/worker/sandbox.py:467-654`, có `ctx.on_heartbeat()` & `ctx.is_cancelled()`): bên trong subprocess gọi `SE3` (`process_page_to_ir` khi PR 2 sẵn sàng, hoặc PR 1 extractors) và render preview PNG 150–200 DPI vào `staging_dir/previews/`. <!-- Red Team 2026-12-16: F10 -->
    - Parent worker ghi preview PNG vào `previews/{doc_id}/page_{n}.png` qua `ctx.store.write_preview_png_atomic(...)` (`0640`, `O_NOFOLLOW`, per-doc `flock`), gọi `MlServiceClient.detect_blocks()` (`app/ml_service/client.py:294-330`, tuân thủ cap `MAX_DETECT_BLOCKS=64`, `MAX_CHARS_PER_BLOCK=50_000`, `MAX_TOTAL_CHARS=250_000`, gọi `ctx.on_heartbeat()` giữa các batch), rồi gọi `SE3` `map_entities_to_regions()` (`ML-08`). <!-- Red Team 2026-12-16: F7 -->
@@ -73,7 +73,7 @@ dependencies: [3, 4]
 7. Đăng ký `handlers={"ANALYZE": handle_analyze, "EXPORT": handle_export}` và bật `require_ml_token=True` trong `app/worker/runner.py:2000-2027`; chạy kiểm thử đầy đủ trên **PostgreSQL 16 thật** (gồm 2 worker cạnh tranh `SKIP LOCKED`, retry idempotency `BE-07`, crash giữa `handler` và `_mark_job_succeeded`, tombstone giữa job). <!-- Red Team 2026-12-16: F5, F8 -->
 8. Soạn `docs/security/BE-12-audit-log-spec.md` khớp 100% với **22 unique audit actions** hiện có (+ các action mới của `BE-06`), 12 forbidden keys trong `app/security/audit.py:14-29`, và ghi rõ phạm vi defense-in-depth của `SafeFormatter`, chuyển `CS1` (Phase 7) review & sign-off. <!-- Red Team 2026-12-16: F15 -->
 
-### Sóng 3 — Chủ trì `QA-02` Local Compose & Đo RAM (Thứ 3 – Thứ 4, `22–23/12`)
+### Phase 3 — Chủ trì `QA-02` Local Compose & Đo RAM (Thứ 3 – Thứ 4, `22–23/12`)
 9. Khởi chạy đủ stack Docker Compose local (`postgres`, `api`, `worker`, `ml-service`) cùng `SE1` và toàn đội trong Phase 8, đo `docker stats --no-stream` làm cơ sở chọn cấu hình VPS cho `OPS-02` sau này.
 
 ## Todo

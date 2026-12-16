@@ -15,7 +15,7 @@ created: 2026-12-16
 
 ## Overview
 
-Tính đến `main` @ `cc52744` (`2026-12-16`), dự án đã đạt **~48–52%** tiến độ trên `main` (~62–65% nếu tính cả 4 nhánh đã code xong nhưng chưa merge với >14.600 LOC). Kế hoạch này phân rã công việc cụ thể cho **từng thành viên trong 7 ngày liên tiếp (`17/12 → 23/12/2026`)** theo 3 sóng phụ thuộc nhằm chốt trọn **100% Phase 2 Core MVP chạy thật trên Docker Compose local (PostgreSQL 16)**, đóng sạch toàn bộ 4 open issues (`#40`, `#41`, `#45`, `#49`), pass **13/13 fixture đối kháng `DATA-05`**, và chốt `docs/security/`. Triển khai **Demo Server HTTPS live (`OPS-02`)** được đặt ở trạng thái **PENDING** cho đến khi hoàn tất toàn bộ task dự án.
+Tính đến `main` @ `cc52744` (`2026-12-16`), dự án đã đạt **~48–52%** tiến độ trên `main` (~62–65% nếu tính cả 4 nhánh đã code xong nhưng chưa merge với >14.600 LOC). Kế hoạch này phân rã công việc cụ thể cho **từng thành viên trong 7 ngày liên tiếp (`17/12 → 23/12/2026`)** theo 3 phase phụ thuộc nhằm chốt trọn **100% Phase 2 Core MVP chạy thật trên Docker Compose local (PostgreSQL 16)**, đóng sạch toàn bộ 4 open issues (`#40`, `#41`, `#45`, `#49`), pass **13/13 fixture đối kháng `DATA-05`**, và chốt `docs/security/`. Triển khai **Demo Server HTTPS live (`OPS-02`)** được đặt ở trạng thái **PENDING** cho đến khi hoàn tất toàn bộ task dự án.
 
 ## Cross-Plan Dependencies
 
@@ -47,11 +47,11 @@ Tính đến `main` @ `cc52744` (`2026-12-16`), dự án đã đạt **~48–52%
 | 7 | [Phase 7: CS1 (Nguyễn Quang Anh) — Security Review PR #40/#48 & Sign-off docs/security/](./phase-07-cs1-security-review-and-docs-signoff.md) | `CS1` | Pending |
 | 8 | [Phase 8: Toàn đội — QA-02 Local Compose E2E, Đo RAM & Đồng bộ Đóng cổng Phase 2](./phase-08-qa02-local-compose-e2e-and-phase2-closure.md) | `ALL` | Pending |
 
-## Lịch 3 Sóng & Đồ thị Phụ thuộc (`17/12 → 23/12/2026`)
+## Lịch 3 Phase & Đồ thị Phụ thuộc (`17/12 → 23/12/2026`)
 
 ```mermaid
 flowchart LR
-    subgraph W1["Sóng 1: Mở khóa & Merge (T5-T6: 17-18/12 — Hard Gate 1: 22:00 18/12)"]
+    subgraph W1["Phase 1: Mở khóa & Merge (T5-T6: 17-18/12 — Hard Gate 1: 22:00 18/12)"]
         P1["P1 CS2: Merge DATA-05<br/>(13/13 PDFs)"]
         P2["P2 SE1: Merge FE-04/11/12<br/>+ đóng #45 & #49"]
         P3["P3 SE4: Vá Critical PR #48<br/>(RED-01..07) & merge"]
@@ -59,14 +59,14 @@ flowchart LR
         P5A["P5a SE2: Đóng #40 & #41<br/>(PG16 + Alembic)"]
     end
 
-    subgraph W2["Sóng 2: Đóng 100% Core MVP (T7-T2: 19-21/12 — Hard Gate 2: 22:00 21/12)"]
+    subgraph W2["Phase 2: Đóng 100% Core MVP (T7-T2: 19-21/12 — Hard Gate 2: 22:00 21/12)"]
         P5B["P5b SE2: BE-06/07 worker<br/>(ANALYZE + EXPORT trên PG16)"]
         P4B["P4b SE3: PR 2 OCR-06/08/09<br/>(40/40 DATA-04)"]
         P6["P6 ML1: VER-02/04/05/06<br/>(0 fitz) + CI 13/13 DATA-05"]
         P7["P7 CS1: Review & sign-off<br/>CORE-01, QA-01, BE-12"]
     end
 
-    subgraph W3["Sóng 3: Kiểm định & Đóng cổng (T3-T4: 22-23/12)"]
+    subgraph W3["Phase 3: Kiểm định & Đóng cổng (T3-T4: 22-23/12)"]
         P1B["P1b CS2 + SE4: Audit CLI<br/>13/13 DATA-05 + 5 DATA-04"]
         P8["P8 Toàn đội: QA-02 E2E Local Compose<br/>+ docker stats + Sync backlog CSV"]
     end

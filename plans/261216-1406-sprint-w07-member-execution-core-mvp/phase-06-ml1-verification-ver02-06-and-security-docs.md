@@ -26,7 +26,7 @@ Hoàn thiện trọn bộ **Independent Verification Engine (`VER-02`, `VER-04`,
 - **PR 1 (dọn nhanh ngày `17/12` — hoặc gộp vào PR docs/security):**
   - Commit untracked: `plans/journals/2026-12-12-ml1-sprint-w06-parallel-delivery-and-cross-provider-codex-re.md`
   - Review: PR `DATA-05` (`CS2`), PR #48 (`SE4`), PR 1 `OCR` (`SE3`), PR `#40/#41` (`SE2`).
-- **PR 2 (`feat/ml1-verification-ver02-ver04-ver05-ver06` — Sóng 2, merge trước `22:00 21/12`):**
+- **PR 2 (`feat/ml1-verification-ver02-ver04-ver05-ver06` — Phase 2, merge trước `22:00 21/12`):**
   - Create: `app/verification/image_check.py` (`VER-02`: ánh xạ CTM từ `pdfplumber` `page.images` + giải mã trực tiếp raw Image XObject & `/SMask` bằng `pikepdf`/`Pillow`/`numpy` để cắt kiểm tra pixel vùng `RedactionTarget` độc lập với mọi hộp đen phủ trên mặt; kết hợp `pdftoppm` + `tesseract` kiểm biên cho `ADV-06`/`ADV-13` — 0 import `fitz`). <!-- Red Team 2026-12-16: F4 -->
   - Create: `app/verification/integrity_check.py` (`VER-04`: kiểm tra độ toàn vẹn trang bằng `pikepdf` — số trang, kích thước CropBox/MediaBox, `/Rotate`, `/UserUnit`, không rỗng trang bất thường).
   - Create: `app/verification/pii_rescan.py` (`VER-06`: tách 2 bước — bước 1 chạy trong subprocess sandbox trích text toàn trang bằng `pdfplumber` trong `suppress_parser_logs()`; bước 2 chạy tại parent worker gọi `MlServiceClient.detect_blocks()` bắt buộc ở production (fail-closed `INCONCLUSIVE` khi mất kết nối) để tìm PII **ngoài vùng đã chọn**, loại trừ các span đã bị người dùng `REJECTED` trên nội dung không đổi, đánh `FAIL` và chặn xuất file khi phát hiện PII mới chưa duyệt nhưng **giữ nguyên trạng thái `LOCKED`** để người dùng tự mở lại Studio duyệt thêm — chỉ lưu `sha256_text` + loại nhãn + vị trí trang). <!-- Updated: Validation Session 1 - VER-06 fail keeps LOCKED snapshot -->
@@ -43,12 +43,12 @@ Hoàn thiện trọn bộ **Independent Verification Engine (`VER-02`, `VER-04`,
 
 ## Implementation Steps
 
-### Sóng 1 — Review Mở khóa & Commit Journal W06 (Thứ 5 – Thứ 6, `17–18/12`)
+### Phase 1 — Review Mở khóa & Commit Journal W06 (Thứ 5 – Thứ 6, `17–18/12`)
 1. Commit sạch file `plans/journals/2026-12-12-ml1-sprint-w06-parallel-delivery-and-cross-provider-codex-re.md` lên nhánh docs/chore nhỏ và merge `--merge`.
 2. Review nhanh PR `DATA-05` của `CS2` (ngày `17/12`), re-review bản vá PR #48 của `SE4` (tập trung kiểm tra `sanitizer.py` khớp 100% với `app/verification/structure_check.py`), và review PR `#40/#41` của `SE2`.
 3. Chốt rõ hợp đồng raw-pixel với `SE4`: xác nhận `VER-02` kiểm tra đồng nhất vùng pixel đã bị xóa (chấp nhận nền đồng nhất 0 hoặc 255 sau khi `RED` ghi đè pixel thật và `pdftoppm` render hộp đen, đồng thời kiểm tra `pdfimages`/raw stream không còn pixel chữ PII gốc).
 
-### Sóng 2 — Implement `VER-02/04/05/06`, CI `DATA-05` & Soạn `CORE-01`/`QA-01` (Thứ 7 – Thứ 2, `19–21/12`)
+### Phase 2 — Implement `VER-02/04/05/06`, CI `DATA-05` & Soạn `CORE-01`/`QA-01` (Thứ 7 – Thứ 2, `19–21/12`)
 4. **Implement `VER-02` (`app/verification/image_check.py`):**
    - Ánh xạ CTM vị trí đặt ảnh trên trang (`pdfplumber` `page.images` kết hợp `pikepdf` Image XObject & `/SMask`), giải mã trực tiếp buffer raw ảnh + `/SMask` bằng `Pillow`/`numpy` và cắt đúng vùng `RedactionTarget` để xác nhận pixel gốc đã bị ghi đè đồng nhất (chống hoàn toàn fake black overlay phủ lên ảnh raster chưa xóa ở `ADV-01/02/03/12/13`, đồng thời giữ ảnh không bị redact nguyên vẹn). <!-- Red Team 2026-12-16: F4 -->
    - Kết hợp render `pdftoppm -png -r 150` + OCR nhẹ (`tesseract`) trên crop vùng xóa/biên để bắt lớp chữ ẩn hoặc vector-outlined sót (`ADV-06`, `ADV-13`), ghi `VerificationFinding` hoàn toàn không chứa raw text. (Mọi `subprocess` chạy bên trong `app/verification/cli.py` dưới `OPS-03` `run_isolated_subprocess`). <!-- Red Team 2026-12-16: F3, F4 -->
@@ -64,7 +64,7 @@ Hoàn thiện trọn bộ **Independent Verification Engine (`VER-02`, `VER-04`,
    - Viết `tests/test_verification_ver02_ver04_ver05_ver06.py` chạy tự động chuỗi `RedactionEngine -> run_verification (VER-01..06)` trên toàn bộ **13/13 `DATA-05`** (`12/12` redacted ca `PASS`, `ADV-12` fake overlay `FAIL`), thêm test fake raster overlay + `/SMask` + `VER-06` outside-region/`REJECTED` suppression, và chạy lại `TestZeroPyMuPDFIsolation` xác nhận `0` import `fitz`/`pymupdf`. <!-- Red Team 2026-12-16: F4, F11 -->
 9. **Soạn `docs/security/CORE-01-pii-policy.md` & `QA-01-acceptance-matrix.md`:** Mở PR chung với `BE-12-audit-log-spec.md` của `SE2` ngày `20/12`, gán `CS1` (`@nguyen-quang-anh205`) làm approver chính thức (Phase 7).
 
-### Sóng 3 — Hỗ trợ `BE-06`, Audit `CS2` & Đồng bộ Backlog (Thứ 3 – Thứ 4, `22–23/12`)
+### Phase 3 — Hỗ trợ `BE-06`, Audit `CS2` & Đồng bộ Backlog (Thứ 3 – Thứ 4, `22–23/12`)
 10. Hỗ trợ `SE2` nối `VER-01..06` vào `export_stage.py` và hỗ trợ `CS2` đối chiếu biên bản audit CLI 13/13 `DATA-05`.
 11. Chủ trì đồng bộ `plans/261101-1815-mvp-function-breakdown/function-backlog.csv` ở Phase 8.
 

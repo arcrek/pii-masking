@@ -12,7 +12,7 @@ dependencies: [5]
 
 ## Goal
 
-Đưa nhánh `origin/feat/fe-pr38-jobs-exports-delete` (`FE-04/11/12` + fix Vite `/api/` proxy) lên `main`, đóng dứt điểm cả 2 open issues **`#45`** và **`#49`** trong **Sóng 1 (`17–18/12`)**, sau đó đồng bộ giao diện với luồng `BE-06`/`OCR-08`/`VER-01..06` thật và chủ trì chạy kịch bản Playwright/E2E không mock cho **`QA-02`** trên Docker Compose local.
+Đưa nhánh `origin/feat/fe-pr38-jobs-exports-delete` (`FE-04/11/12` + fix Vite `/api/` proxy) lên `main`, đóng dứt điểm cả 2 open issues **`#45`** và **`#49`** trong **Phase 1 (`17–18/12`)**, sau đó đồng bộ giao diện với luồng `BE-06`/`OCR-08`/`VER-01..06` thật và chủ trì chạy kịch bản Playwright/E2E không mock cho **`QA-02`** trên Docker Compose local.
 
 ## Context & Current State (Verified `2026-12-16`)
 
@@ -27,13 +27,13 @@ dependencies: [5]
   - Modify: `frontend/login/main.jsx` (`:304-314, 344, 366, 371`) — sửa focus `#password` sau khi `<fieldset>` được bật lại (dùng state/effect hoặc `useEffect` theo cờ `focusPasswordPending` sau khi `submitting === false`), thay `↗` bằng inline `<svg aria-hidden="true">`.
   - Modify: `frontend/tests/studio.spec.js` (`:366-377`) — dùng `expect.poll(...)` hoặc `waitForFunction` chờ `el.complete && el.naturalWidth > 0` để trị dứt điểm flake `#45`.
   - Modify: `frontend/tests/api-errors.spec.js` — thêm regression test assert `expect(page.locator('#password')).toBeFocused()` sau khi login thất bại `401 INVALID_CREDENTIALS`.
-- **PR 2 (Sóng 2–3: `20–23/12`, sau khi `SE2` merge `#40`/`#41`/`BE-06`):**
+- **PR 2 (Phase 2–3: `20–23/12`, sau khi `SE2` merge `#40`/`#41`/`BE-06`):**
   - Modify: `frontend/App.jsx`, `frontend/Dlp.jsx`, `frontend/reviewAdapter.js`, `frontend/Studio.jsx` (nếu cần) — giữ `entity_id` read-only trên `ReviewRegionDTO` để đối chiếu Undo/Redo nội bộ và **không gửi `entity_id` trong payload `PATCH /review`** (`RegionUpdatePayload` có `extra="forbid"`, `app/contracts/api.py:37, 146-154`); hiển thị trạng thái `INCONCLUSIVE` từ `#41`; đọc đúng `page.quality === 'NEEDS_ATTENTION'` + `page.warnings` từ `OCR-08` (`app/contracts/document_ir.py:25-28`, `Studio.jsx:542`); đọc `matchingVerification.details.checks` theo từng chốt `VER-01..06` thay vì `Object.entries` phẳng trên `Dlp.jsx:75-78`. <!-- Red Team 2026-12-16: F2, F14 -->
   - Create: `frontend/tests-live/qa02-live-e2e.spec.js` + `frontend/playwright.live.config.js` (và script `test:e2e:live` trong `frontend/package.json`) để tách khỏi `frontend/tests/` auto-discovery của `frontend/playwright.config.js:5-8`, tuyệt đối không làm vỡ CI `npm run test:e2e`. <!-- Red Team 2026-12-16: F12 -->
 
 ## Implementation Steps
 
-### Sóng 1 — Merge PR `FE-04/11/12` & Đóng `#45`, `#49` (Thứ 5 – Thứ 6, `17–18/12`)
+### Phase 1 — Merge PR `FE-04/11/12` & Đóng `#45`, `#49` (Thứ 5 – Thứ 6, `17–18/12`)
 1. Rebase `origin/feat/fe-pr38-jobs-exports-delete` lên `origin/main` (`cc52744`) và xác nhận `frontend/vite.config.js:9` giữ proxy `'/api/'`.
 2. Trên `frontend/login/main.jsx`:
    - Sửa lỗi mất focus `#password` (issue `#49` mục #2): đặt một ref/state `shouldFocusPassword` khi `catch` lỗi đăng nhập và gọi `passwordInputRef.current?.focus()` trong `useEffect` ngay sau khi `submitting` về `false` (khi `<fieldset>` không còn `disabled`).
@@ -42,13 +42,13 @@ dependencies: [5]
 4. Thêm test hồi quy focus `#password` sau `401` vào `frontend/tests/api-errors.spec.js`.
 5. Chạy đủ 4 cổng Frontend CI (`test:unit`, `build`, `test:e2e`, `test:e2e:api`) và mở PR với `Closes #45` và `Closes #49`; gán `SE2` + `SE3` review, merge `--merge` trước `22:00 18/12`.
 
-### Sóng 2 — Tương thích `BE-06`, `#40/#41`, `OCR-08` & `VER-01..06` (Thứ 7 – Thứ 2, `19–21/12`)
+### Phase 2 — Tương thích `BE-06`, `#40/#41`, `OCR-08` & `VER-01..06` (Thứ 7 – Thứ 2, `19–21/12`)
 6. Sau khi `SE2` chốt `entity_id` trên `ReviewRegionDTO` (`#40`) và trạng thái `INCONCLUSIVE` trên read endpoints (`#41`), kiểm tra `frontend/App.jsx`, `frontend/reviewAdapter.js` & `frontend/Dlp.jsx`:
    - Trong `reviewAdapter.js:211-225` (`normalizeRegion`), giữ lại `entity_id` (read-only) phục vụ đối chiếu Undo/Redo & sau `409 Conflict`, nhưng **lược bỏ `entity_id` khi serialize body `PATCH /api/v1/documents/{id}/review`** (giữ `region_id` là key gửi lên để khớp `RegionUpdatePayload` `extra="forbid"`). <!-- Red Team 2026-12-16: F14 -->
    - Đảm bảo `Dlp.jsx` khóa nút `#downloadExportBtn` và hiện lý do rõ khi `verificationStatus` là `INCONCLUSIVE` hoặc `FAIL` (không hiện badge `"Đã xuất"` xanh khi export chưa verified `PASS`), đồng thời đọc `matchingVerification.details.checks` hiển thị trạng thái/`leak_count`/`findings.length` cho từng chốt `VER-01..06`. <!-- Red Team 2026-12-16: F1, F14 -->
 7. Kiểm tra hiển thị cảnh báo chất lượng trang từ `OCR-08` (`page.quality === 'NEEDS_ATTENTION' | 'FAILED'` và mảng `page.warnings` có từ migration `0003` + `review_service.py:217`) trong `Studio.jsx:542, 756-765` & Queue để người dùng thấy rõ trang mờ/scan kém/chữ viết tay trước khi bấm Lock (`FE-10`). <!-- Red Team 2026-12-16: F2 -->
 
-### Sóng 3 — Viết & Chạy `QA-02` E2E không mock (Thứ 3 – Thứ 4, `22–23/12`)
+### Phase 3 — Viết & Chạy `QA-02` E2E không mock (Thứ 3 – Thứ 4, `22–23/12`)
 8. Xây dựng bộ test Playwright sống tại `frontend/tests-live/qa02-live-e2e.spec.js` + `frontend/playwright.live.config.js` (chạy qua `npm --prefix frontend run test:e2e:live`, tách hoàn toàn khỏi `npm run test:e2e` mock CI) trỏ trực tiếp Docker Compose local (`http://127.0.0.1:8000`):
    - Login tài khoản demo 1 (`reviewer` theo `scripts/seed_demo_users.py`) → Upload 1 PDF native + 1 PDF scan + 1 PDF mixed → chờ polling `FE-04` tới `ANALYZED` → mở Studio kiểm tra ảnh preview & bounding box → Accept/Reject + vẽ 1 vùng thủ công `FE-09` → Lock `FE-10` → Trigger Export `FE-11` → chờ `VER-01..06 PASS` → Download PDF sạch → Login tài khoản demo 2 (`demo_user` hoặc `reviewer_b` sau khi cập nhật seed) xác nhận không thấy/không truy cập được tài liệu tài khoản 1 (`403/404`) → Xóa tài liệu `FE-12`. <!-- Red Team 2026-12-16: F5, F12 -->
 9. Chạy nghiệm thu cùng `SE2` và toàn đội trong Phase 8.

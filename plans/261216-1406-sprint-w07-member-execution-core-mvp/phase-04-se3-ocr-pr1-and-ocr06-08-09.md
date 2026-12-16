@@ -46,7 +46,7 @@ Giải phóng ngay nhánh `origin/feat/se3-ocr-core-pipeline` dưới dạng **P
 
 ## Implementation Steps
 
-### Sóng 1 — Mở PR 1 & Merge Mở khóa `BE-06` (Thứ 5 – Thứ 6, `17–18/12` — Hard Gate 1)
+### Phase 1 — Mở PR 1 & Merge Mở khóa `BE-06` (Thứ 5 – Thứ 6, `17–18/12` — Hard Gate 1)
 1. Rebase `origin/feat/se3-ocr-core-pipeline` lên `origin/main` (`cc52744`); bỏ phần diff trên `function-backlog.csv` để tránh xung đột.
 2. Kiểm tra lại toàn bộ review comments còn mở từ PR #16 (`CORE-02`, `OCR-01`) để bảo đảm đã xử lý triệt để trong `geometry.py` và `classifier.py`.
 3. Chạy kiểm chứng đầy đủ trên môi trường Python 3.11 có đủ `tesseract-ocr`, `tesseract-ocr-vie`, `tesseract-ocr-eng`, `Pillow`, `numpy`, và `opencv-python-headless` (cập nhật `.github/workflows/ci.yml` + `requirements.txt`/`Dockerfile` để CI và `worker` không skip ngầm các test live OCR/OpenCV): <!-- Red Team 2026-12-16: F9 -->
@@ -55,7 +55,7 @@ Giải phóng ngay nhánh `origin/feat/se3-ocr-core-pipeline` dưới dạng **P
    - Xác nhận pass tối thiểu **28/40 PDF** (`12 Native + 12 Scanned + 2 Rotated + 2 Landscape`) với sai số round-trip tọa độ `<= 1.5 pt`.
 4. Mở PR 1 ngay sáng `17/12`, gán reviewer `SE4`, `SE1`, `ML1`; xử lý comment nhanh và merge `--merge` trước `22:00 18/12`. **Tuyệt đối không chờ viết xong `OCR-06/08/09` mới mở PR 1.**
 
-### Sóng 2 — Xây PR 2 (`OCR-06`, `OCR-08`, `OCR-09`) & Nối `BE-06` (Thứ 7 – Thứ 2, `19–21/12`)
+### Phase 2 — Xây PR 2 (`OCR-06`, `OCR-08`, `OCR-09`) & Nối `BE-06` (Thứ 7 – Thứ 2, `19–21/12`)
 5. **Implement `OCR-06` (`app/ocr/layout_order.py`):**
    - Phân tích phân bố chiếu ngang (horizontal projection / vertical gutter detection) trên tập token trong hệ tọa độ đọc (`reading_rects`) để phân tách vùng header/footer toàn trang và các cột dọc (2–3 cột), cũng như gom ô bảng đơn giản theo hàng/cột.
    - Đảm bảo `normalize_tokens_to_page_text()` không bao giờ chèn lẫn token giữa cột trái và cột phải trên cùng một dải `y`, và bảo toàn 100% ánh xạ `char_offset -> token_ids` cho `ML-08`.
@@ -68,7 +68,7 @@ Giải phóng ngay nhánh `origin/feat/se3-ocr-core-pipeline` dưới dạng **P
      - `MIXED` → chạy song song trích xuất native (đã lọc `3 Tr` ẩn) + OCR trên các vùng ảnh nhúng (hoặc render trang đã mask vùng native), khử trùng lặp token giao nhau theo IoU `>= 0.5` ưu tiên provenance `native`, sắp thứ tự đọc `OCR-06`, chấm chất lượng `OCR-08` và trả về `PageIR` hoàn chỉnh. <!-- Red Team 2026-12-16: F2, F10 -->
 8. Viết `tests/test_ocr06_ocr08_ocr09.py` xác nhận pass **40/40 PDF `DATA-04`** (bao gồm các PDF 2 cột & mixed còn lại), mở PR 2 và merge `--merge` trước `22:00 21/12`.
 
-### Sóng 3 — Hỗ trợ tinh chỉnh `QA-02` (Thứ 3 – Thứ 4, `22–23/12`)
+### Phase 3 — Hỗ trợ tinh chỉnh `QA-02` (Thứ 3 – Thứ 4, `22–23/12`)
 9. Phối hợp `SE1` và `SE2` kiểm tra hiển thị bounding box trên Studio cho PDF xoay, đa cột và mixed trong phiên `QA-02` (Phase 8).
 
 ## Todo

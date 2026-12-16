@@ -26,15 +26,15 @@ dependencies: []
   - `engine/data/adversarial_suite_builder.py`
   - `evaluation/adversarial_suite/manifest.json` + `pdfs/ADV-01..13.pdf` + `annotations/ADV-01..13.json`
   - `tests/test_data05_adversarial_suite.py`
-- **Review targets (Sóng 2: `19–21/12`):**
+- **Review targets (Phase 2: `19–21/12`):**
   - PR #48 (`app/redaction/*` sau khi `SE4` vá lỗi)
   - PR `VER-02/04/05/06` (`app/verification/*` của `ML1`)
-- **Audit artifact (Sóng 3: `22/12`):**
+- **Audit artifact (Phase 3: `22/12`):**
   - Create: `plans/reports/261222-cs2-data05-independent-cli-audit.md` (biên bản audit CLI độc lập — chỉ ghi mã fixture, SHA-256, mã lỗi, tuyệt đối không ghi raw PII thật).
 
 ## Implementation Steps
 
-### Sóng 1 — Mở PR & Merge `DATA-05` (Thứ 5, `17/12`)
+### Phase 1 — Mở PR & Merge `DATA-05` (Thứ 5, `17/12`)
 1. Xác nhận lời mời collaborator GitHub `@lyly-1811` trên repo `arcrek/pii-masking`.
 2. Rebase `feat/cs2-data05-adversarial-suite` lên `origin/main` (`cc52744`), chạy kiểm tra sạch trước khi mở PR:
    - `ruff check engine/data/adversarial_suite_builder.py tests/test_data05_adversarial_suite.py`
@@ -42,11 +42,11 @@ dependencies: []
    - `python3 -m pytest tests/test_data05_adversarial_suite.py -v`
 3. Mở PR `feat(data-05): add 13 synthetic adversarial PDF security fixtures` vào `main`, gán reviewer `ML1` (`@arcrek`) và `SE4` (`@duongduc017`), nhận approve và merge bằng standard merge commit (`--merge`) ngay trong ngày `17/12`.
 
-### Sóng 2 — Review chéo `PR #48` & `VER-02..06` (Thứ 7 – Thứ 2, `19–21/12`)
+### Phase 2 — Review chéo `PR #48` & `VER-02..06` (Thứ 7 – Thứ 2, `19–21/12`)
 4. Review bản vá PR #48 của `SE4` tập trung vào đối chiếu với các kịch bản `ADV-01..05` (XObject/SMask/Form decoupling), `ADV-06` (`3 Tr` lệch 2 pt), `ADV-10` (hidden payload), `ADV-11` (incremental `%%EOF`), `ADV-13` (vector outlined + chữ ký đè cạnh).
 5. Review PR `VER-02/04/05/06` của `ML1`, xác nhận negative self-test `ADV-12` (`fake_overlay`) bị `VER-01`/`VER-02` đánh `FAIL` và `VER-03` bắt được mọi hidden payload chưa xóa.
 
-### Sóng 3 — Audit CLI độc lập trên output thật (Thứ 3, `22/12`)
+### Phase 3 — Audit CLI độc lập trên output thật (Thứ 3, `22/12`)
 6. Sau khi `SE4` + `ML1` hoàn tất tích hợp `RED-01..07 -> VER-01..06`, chạy quy trình redaction trên toàn bộ **12 ca cần xóa (`ADV-01..11, ADV-13`)**, kiểm tra negative gate trên **`ADV-12`** (chưa redact phải `FAIL`), và chạy trên **5 mẫu đại diện `DATA-04`** (1 native VI, 1 native EN, 1 scanned, 1 rotated 90°/270°, 1 mixed).
 7. Trên mỗi PDF xuất sạch, chạy bộ công cụ CLI độc lập (không dùng `PyMuPDF`):
    - `pdftotext <clean.pdf> -` → xác nhận `0` chuỗi target PII còn trích xuất được, đồng thời safe neighbor text (đặc biệt `ADV-08` tight line spacing và `ADV-01..05` trang không bị redact) còn nguyên vẹn.
