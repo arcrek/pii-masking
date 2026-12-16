@@ -21,19 +21,19 @@ Tận dụng tối đa quỹ thời gian hạn chế của `CS1` (~6–8 giờ t
 
 ## Files to Review / Edit / Approve
 
-- **PRs cần review bảo mật (Sóng 1: `18/12`):**
+- **PRs cần review bảo mật (Phase 1: `18/12`):**
   - PR đóng `#40` & `#41` của `SE2` (`app/services/review_service.py`, `app/main.py`, `app/security/csrf.py`, `app/security/auth_db.py`, `app/services/export_service.py`)
   - PR #48 của `SE4` sau khi vá lỗi (`app/redaction/sanitizer.py`, `app/redaction/engine.py`)
-- **PR tài liệu bảo mật cần review, hiệu đính & ký duyệt (Sóng 2: `20–21/12`):**
+- **PR tài liệu bảo mật cần review, hiệu đính & ký duyệt (Phase 2: `20–21/12`):**
   - `docs/security/CORE-01-pii-policy.md`
   - `docs/security/QA-01-acceptance-matrix.md`
   - `docs/security/BE-12-audit-log-spec.md`
-- **Kiểm tra nghiệm thu bảo mật (Sóng 3: `22–23/12`):**
+- **Kiểm tra nghiệm thu bảo mật (Phase 3: `22–23/12`):**
   - Kiểm tra log/audit thực tế sinh ra trong phiên `QA-02` (Phase 8).
 
 ## Implementation Steps
 
-### Sóng 1 — Kích hoạt quyền Repo & Review PR `#40`, PR #48 (Thứ 5 – Thứ 6, `17–18/12`)
+### Phase 1 — Kích hoạt quyền Repo & Review PR `#40`, PR #48 (Thứ 5 – Thứ 6, `17–18/12`)
 1. Chấp nhận lời mời collaborator GitHub cho `@nguyen-quang-anh205` trên repo `arcrek/pii-masking` ngay trong ngày `17/12`.
 2. Review bảo mật PR đóng `#40` của `SE2` theo checklist 5 điểm:
    - Lock gate từ chối triệt để tài liệu chưa `ANALYZED` hoặc thiếu trang `1..page_count`.
@@ -43,14 +43,14 @@ Tận dụng tối đa quỹ thời gian hạn chế của `CS1` (~6–8 giờ t
    - `INCONCLUSIVE` nhất quán trên cả endpoint đọc và download (`#41`).
 3. Review bảo mật mục `RED-05` (ẩn dữ liệu, OCG, `#XX` escape, pre-existing `/Redact` annotations) trên bản vá PR #48 của `SE4`.
 
-### Sóng 2 — Hiệu đính & Ký duyệt `docs/security/` (Chủ nhật – Thứ 2, `20–21/12`)
+### Phase 2 — Hiệu đính & Ký duyệt `docs/security/` (Chủ nhật – Thứ 2, `20–21/12`)
 4. Rà soát và hiệu đính trực tiếp (hoặc comment cụ thể) trên PR `docs/security/`:
    - **`CORE-01-pii-policy.md`:** Đối chiếu 6 `CanonicalGroup`, 13 `EXCLUDED_LABELS`, ranh giới giữa `ID_NUMBER` vs số thông thường, ví dụ dương/âm tiếng Việt & tiếng Anh, quy tắc xử lý chữ viết tay/chữ ký (cảnh báo manual review `FE-09`/`FE-10`).
    - **`QA-01-acceptance-matrix.md`:** Kiểm tra ngưỡng F1/Recall NER, giới hạn PDF bomb (`100 pages`, `50k xrefs`, `256 MB uncompressed`, `50M/200M image pixels`), yêu cầu `0` leak trên `13/13 DATA-05`, điều kiện chặn xuất `VER-01..06`, và ánh xạ truy vết ngược về mã function `CORE/BE/FE/OCR/RED/VER/QA/OPS`.
    - **`BE-12-audit-log-spec.md`:** Đối chiếu đủ **22 unique action events** hiện có trong `app/` (+ các action mới từ `BE-06`), 12 forbidden keys trong `app/security/audit.py:14-29` (`password`, `token`, `cookie`, `raw_text`, `pii`, `original_filename`, `filename`, ...), và xác nhận rõ `SafeFormatter` (`config/logger.py:154-179`) chỉ là lớp defense-in-depth cho 6 mẫu regex (không tự scrub tên người/địa chỉ/`original_filename`) nên mọi caller bắt buộc không bao giờ truyền PII thô vào log. <!-- Red Team 2026-12-16: F15 -->
 5. Ký duyệt (`Approve`) PR `docs/security/` trước `22:00 21/12` để đóng chính thức cổng `CORE-01` (`P0`), `QA-01`, `BE-12`.
 
-### Sóng 3 — Xác nhận Cổng Bảo mật `QA-02` (Thứ 4, `23/12`)
+### Phase 3 — Xác nhận Cổng Bảo mật `QA-02` (Thứ 4, `23/12`)
 6. Trong phiên `QA-02` (Phase 8), xác nhận 2 kiểm tra bảo mật trực tiếp trên Docker Compose local:
    - Cô lập đa tài khoản: User B không đọc được metadata, ảnh preview, review, export, hay xóa tài liệu của User A (`403/404` + sinh event `ACCESS_DENIED`).
    - Kiểm tra bảng `audit_logs` và `docker compose logs` sau trọn 1 vòng upload → redact → export → delete: xác nhận `0` raw PII, `0` JWT/CSRF token, `0` original filename nhạy cảm trong log.
