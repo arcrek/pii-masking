@@ -291,7 +291,13 @@ class TestPostgres16Integration(unittest.TestCase):
                     details={"ver_01": "FAIL", "finding_count": 1},
                     created_at=datetime.datetime.now(datetime.timezone.utc),
                 )
-                db.add_all([user, doc, page, rev, verif])
+                db.add(user)
+                db.flush()
+                db.add(doc)
+                db.flush()
+                db.add_all([page, rev])
+                db.flush()
+                db.add(verif)
                 db.commit()
 
             app = create_app(config=cfg, engine=self.engine)
