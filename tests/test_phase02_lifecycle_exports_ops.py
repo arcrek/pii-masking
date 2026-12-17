@@ -919,7 +919,7 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
         self.assertIn("pii_storage", compose_data.get("volumes", {}))
         self.assertIn("caddy_data", compose_data.get("volumes", {}))
         services = compose_data.get("services", {})
-        for hardened_svc in ("api", "worker", "ml-service", "caddy"):
+        for hardened_svc in ("migrate", "api", "worker", "ml-service", "caddy"):
             svc_cfg = services[hardened_svc]
             self.assertIs(svc_cfg.get("read_only"), True, f"{hardened_svc} must set read_only: true")
             self.assertIn("ALL", svc_cfg.get("cap_drop", []), f"{hardened_svc} must drop ALL caps")
@@ -928,6 +928,19 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 svc_cfg.get("security_opt", []),
                 f"{hardened_svc} must enforce no-new-privileges:true",
             )
+        self.assertEqual(services["migrate"].get("restart"), "no")
+        self.assertEqual(
+            services["api"]["depends_on"]["migrate"]["condition"],
+            "service_completed_successfully",
+        )
+        self.assertEqual(
+            services["worker"]["depends_on"]["migrate"]["condition"],
+            "service_completed_successfully",
+        )
+        self.assertEqual(
+            services["worker"]["depends_on"]["ml-service"]["condition"],
+            "service_healthy",
+        )
 
         opf_compose = (repo_root / "docker-compose.opf.yml").read_text(encoding="utf-8")
         self.assertIn("ML_MODEL_PROFILE=opf_high_ram", opf_compose)
@@ -936,7 +949,11 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
         runbook = repo_root / "docs" / "ops" / "OPS-05-runbook-rollback-retention.md"
         self.assertTrue(runbook.is_file())
         runbook_text = runbook.read_text(encoding="utf-8")
-        self.assertIn("sudo install -m 600 .env.example /etc/pii-masking/prod.env", runbook_text)
+        self.assertIn(
+            'sudo install -o "$USER" -g "$USER" -m 600 .env.example /etc/pii-masking/prod.env',
+            runbook_text,
+        )
+        self.assertIn("hf_models.py download --model all --force", runbook_text)
         self.assertIn("DEMO_ADMIN_PASSWORD", runbook_text)
         self.assertIn("HEALTHCHECK NONE", runbook_text)
         self.assertIn("ML-08", runbook_text)
@@ -1098,14 +1115,38 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
             with TestClient(app) as client_alice:
                 _login(client_alice, "alice", "AliceStrongPass!2026")
 
-                # 1. Timestamp tie between PASS and FAIL -> 409 VERIFICATION_NOT_PASSED
+                # 1. Timestamp tie between PASS and FAIL -> 409 on download AND INCONCLUSIVE across all read endpoints
                 tie_res = client_alice.get(
                     f"/api/v1/documents/{doc_id}/exports/exp-tie/download"
                 )
                 self.assertEqual(tie_res.status_code, 409)
                 self.assertEqual(tie_res.json()["error_code"], "VERIFICATION_NOT_PASSED")
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/exports").json()["exports"][0][
+                        "verification_status"
+                    ],
+                    "INCONCLUSIVE",
+                )
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/exports/exp-tie").json()[
+                        "verification_status"
+                    ],
+                    "INCONCLUSIVE",
+                )
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/verification").json()[
+                        "overall_status"
+                    ],
+                    "INCONCLUSIVE",
+                )
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/review").json()[
+                        "locked_revision"
+                    ]["verification_status"],
+                    "INCONCLUSIVE",
+                )
 
-                # 2. NULL created_at on FAIL report with timestamped PASS -> 409 VERIFICATION_NOT_PASSED
+                # 2. NULL created_at on FAIL report with timestamped PASS -> 409 & INCONCLUSIVE everywhere
                 with create_session_factory(engine)() as db:
                     fail_row = db.get(VerificationReportORM, "a-ver-fail")
                     assert fail_row is not None
@@ -1116,8 +1157,26 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 )
                 self.assertEqual(null_fail_res.status_code, 409)
                 self.assertEqual(null_fail_res.json()["error_code"], "VERIFICATION_NOT_PASSED")
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/exports/exp-tie").json()[
+                        "verification_status"
+                    ],
+                    "INCONCLUSIVE",
+                )
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/verification").json()[
+                        "overall_status"
+                    ],
+                    "INCONCLUSIVE",
+                )
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/review").json()[
+                        "locked_revision"
+                    ]["verification_status"],
+                    "INCONCLUSIVE",
+                )
 
-                # 3. Single PASS report with NULL created_at -> 409 VERIFICATION_NOT_PASSED
+                # 3. Single PASS report with NULL created_at -> 409 & INCONCLUSIVE everywhere
                 with create_session_factory(engine)() as db:
                     fail_row = db.get(VerificationReportORM, "a-ver-fail")
                     pass_row = db.get(VerificationReportORM, "z-ver-pass")
@@ -1130,8 +1189,26 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 )
                 self.assertEqual(null_pass_res.status_code, 409)
                 self.assertEqual(null_pass_res.json()["error_code"], "VERIFICATION_NOT_PASSED")
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/exports/exp-tie").json()[
+                        "verification_status"
+                    ],
+                    "INCONCLUSIVE",
+                )
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/verification").json()[
+                        "overall_status"
+                    ],
+                    "INCONCLUSIVE",
+                )
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/review").json()[
+                        "locked_revision"
+                    ]["verification_status"],
+                    "INCONCLUSIVE",
+                )
 
-                # 4. Strictly older FAIL + newer timestamped PASS -> 200 download succeeds
+                # 4. Strictly older FAIL + newer timestamped PASS -> 200 download & PASS across all read endpoints
                 with create_session_factory(engine)() as db:
                     pass_row = db.get(VerificationReportORM, "z-ver-pass")
                     assert pass_row is not None
@@ -1152,6 +1229,24 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 self.assertEqual(ok_res.status_code, 200)
                 self.assertEqual(ok_res.content, pdf_bytes)
                 self.assertEqual(ok_res.headers.get("content-length"), str(len(pdf_bytes)))
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/exports/exp-tie").json()[
+                        "verification_status"
+                    ],
+                    "PASS",
+                )
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/verification").json()[
+                        "overall_status"
+                    ],
+                    "PASS",
+                )
+                self.assertEqual(
+                    client_alice.get(f"/api/v1/documents/{doc_id}/review").json()[
+                        "locked_revision"
+                    ]["verification_status"],
+                    "PASS",
+                )
 
                 # 5. Job error_message is scrubbed of raw email/phone PII in jobs and documents endpoints
                 jobs_res = client_alice.get(f"/api/v1/documents/{doc_id}/jobs")
@@ -1170,6 +1265,15 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 self.assertEqual(docs_res.status_code, 200)
                 self.assertNotIn("alice.nguyen@example.com", docs_res.text)
                 self.assertNotIn("0912345678", docs_res.text)
+                matching_doc = next(
+                    (d for d in docs_res.json()["documents"] if d["document_id"] == doc_id),
+                    None,
+                )
+                self.assertIsNotNone(matching_doc)
+                assert matching_doc is not None
+                self.assertIsNotNone(matching_doc["error_reason"])
+                self.assertIn("[REDACTED_EMAIL]", matching_doc["error_reason"])
+                self.assertIn("[REDACTED_PHONE]", matching_doc["error_reason"])
 
     def test_08_symlinked_managed_subdirs_cannot_escape_purge_or_reads(self) -> None:
         from app.security.errors import ApiException
@@ -1341,6 +1445,84 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                     )
                 self.assertEqual(dl_ctx.exception.status_code, 404)
                 self.assertEqual(dl_ctx.exception.error_code, "DOCUMENT_NOT_FOUND")
+
+    def test_10_issue41_deterministic_handle_close_on_initial_asgi_send_failure_and_null_export_report(
+        self,
+    ) -> None:
+        import asyncio
+        import io
+
+        from app.api.routes.exports import _ClosingStreamingResponse
+
+        # 1. Initial ASGI send failure MUST deterministically close verified_handle in finally
+        handle = io.BytesIO(b"%PDF-1.4\n%%EOF\n")
+
+        def _body_iter():
+            yield handle.read()
+
+        resp = _ClosingStreamingResponse(
+            _body_iter(),
+            closable_handle=handle,
+            media_type="application/pdf",
+        )
+
+        async def _blocking_receive():
+            await asyncio.Future()
+            return {"type": "http.disconnect"}
+
+        async def _failing_initial_send(message):
+            if message["type"] == "http.response.start":
+                raise ConnectionResetError("Simulated client disconnect before response start")
+
+        scope = {"type": "http", "method": "GET", "path": "/api/v1/documents/doc/exports/e/download"}
+        with self.assertRaises(Exception) as exc_ctx:
+            asyncio.run(resp(scope, _blocking_receive, _failing_initial_send))
+        raised = exc_ctx.exception
+        sub_excs = getattr(raised, "exceptions", (raised,))
+        self.assertTrue(any(isinstance(e, ConnectionResetError) for e in sub_excs))
+        self.assertTrue(handle.closed)
+
+        # 2. Migration 0003: FAIL report with export_id=None (0 ExportArtifactORM) is visible and cleanly purged on tombstone
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            app, engine, storage_root, temp_dir = _setup_app(tmp_dir)
+            doc_id = "doc-null-exp-ver"
+            rev_id, _ = _seed_locked_doc(engine, storage_root, temp_dir, doc_id=doc_id)
+
+            with create_session_factory(engine)() as db:
+                db.add(
+                    VerificationReportORM(
+                        id="ver-fail-no-export",
+                        export_id=None,
+                        document_id=doc_id,
+                        revision_id=rev_id,
+                        overall_status="FAIL",
+                        details={"ver_01": "FAIL", "finding_count": 2},
+                        created_at=datetime.datetime.now(datetime.timezone.utc),
+                    )
+                )
+                db.commit()
+
+            with TestClient(app) as client_alice:
+                csrf = _login(client_alice, "alice", "AliceStrongPass!2026")
+                ver_res = client_alice.get(f"/api/v1/documents/{doc_id}/verification")
+                self.assertEqual(ver_res.status_code, 200)
+                self.assertIsNone(ver_res.json()["export_id"])
+                self.assertEqual(ver_res.json()["overall_status"], "FAIL")
+
+                rev_res = client_alice.get(f"/api/v1/documents/{doc_id}/review")
+                self.assertEqual(rev_res.status_code, 200)
+                self.assertEqual(rev_res.json()["locked_revision"]["verification_status"], "FAIL")
+
+                del_res = client_alice.delete(
+                    f"/api/v1/documents/{doc_id}",
+                    headers={CSRF_HEADER_NAME: csrf},
+                )
+                self.assertEqual(del_res.status_code, 200)
+
+            with create_session_factory(engine)() as db:
+                self.assertEqual(
+                    db.execute(select(VerificationReportORM)).scalars().all(), []
+                )
 
 
 if __name__ == "__main__":

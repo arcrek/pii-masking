@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Iterator
+from typing import BinaryIO, Iterator
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
-from starlette.background import BackgroundTask
+from starlette.types import Receive, Scope, Send
 
 from app.contracts.api import (
     ExportListResponse,
@@ -29,6 +29,20 @@ from app.services.export_service import (
 from app.storage.local_store import LocalDocumentStore
 
 router = APIRouter(prefix="/api/v1/documents", tags=["exports"])
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """StreamingResponse that deterministically closes a file handle even if initial ASGI send fails."""
+
+    def __init__(self, *args, closable_handle: BinaryIO, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._closable_handle = closable_handle
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._closable_handle.close()
 
 
 @router.post(
@@ -108,8 +122,9 @@ def download_export(
         finally:
             verified_handle.close()
 
-    return StreamingResponse(
+    return _ClosingStreamingResponse(
         _stream_verified_pdf(),
+        closable_handle=verified_handle,
         media_type="application/pdf",
         headers={
             "Content-Length": str(content_length),
@@ -119,7 +134,6 @@ def download_export(
             "Pragma": "no-cache",
             "Content-Security-Policy": "default-src 'none'",
         },
-        background=BackgroundTask(verified_handle.close),
     )
 
 
