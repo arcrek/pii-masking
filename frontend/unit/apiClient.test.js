@@ -620,13 +620,24 @@ describe('PR #38 apiDownloadBlob and FE-04/FE-11/FE-12 adapter endpoints', () =>
       ok: true,
       status: 200,
       headers: new Headers({
-        'content-type': 'application/pdf',
+        'content-type': 'application/pdf; charset=utf-8',
         'content-disposition': 'attachment; filename="clean.pdf"',
       }),
       blob: async () => new Blob(['%PDF-1.7'], { type: 'application/pdf' }),
     }
     const pdf = await downloadDocumentExport('doc-1', 'exp-1')
     assert.equal(pdf.filename, 'clean.pdf')
+
+    nextFetchResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-type': 'application/pdf-fake',
+        'content-disposition': 'attachment; filename="fake.pdf"',
+      }),
+      blob: async () => new Blob(['fake'], { type: 'application/pdf-fake' }),
+    }
+    await assert.rejects(() => downloadDocumentExport('doc-1', 'exp-1'), ValidationError)
 
     nextFetchResponse = {
       ok: true,

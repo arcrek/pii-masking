@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import './view-layout.css'
 import Landing from './Landing'
 import Queue from './Queue'
@@ -336,6 +336,7 @@ export default function App() {
       setDlpExports([])
       setDlpVerification(null)
       setDlpError(null)
+      setDlpLoading(false)
     }
   }
 
@@ -347,7 +348,7 @@ export default function App() {
     }
     if (authExpiredRef.current || loggingOutRef.current) return
     if (err instanceof NotFoundError) {
-      if (docId) {
+      if (docId && (!err.errorCode || err.errorCode === 'DOCUMENT_NOT_FOUND')) {
         revokeDeletedDocState(docId)
       }
       setAdapterError({ kind: 'error', message: err.message })
@@ -710,7 +711,10 @@ export default function App() {
       await refreshDlpState(docId)
     } catch (err) {
       if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== docId) return
-      if (err instanceof AuthError || err instanceof NotFoundError) {
+      if (
+        err instanceof AuthError ||
+        (err instanceof NotFoundError && (!err.errorCode || err.errorCode === 'DOCUMENT_NOT_FOUND'))
+      ) {
         handleAdapterError(err, { docId })
         return
       }
@@ -746,7 +750,10 @@ export default function App() {
       notify(`Đã tải xuống tệp PDF đã che (${filename}).`)
     } catch (err) {
       if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== docId) return
-      if (err instanceof AuthError || err instanceof NotFoundError) {
+      if (
+        err instanceof AuthError ||
+        (err instanceof NotFoundError && (!err.errorCode || err.errorCode === 'DOCUMENT_NOT_FOUND'))
+      ) {
         handleAdapterError(err, { docId })
         return
       }
@@ -798,38 +805,38 @@ export default function App() {
     refreshDlpState(activeDocId)
   }, [mockMode, view, docsLoaded, activeDocId, activeDoc?.id, authExpired, loggingOut, currentUser, refreshDlpState])
 
-  useEffect(() => {
-    if (mockMode || !isWorkspaceView || !currentUser || authExpired || loggingOut) return
-
-    const trackedDocIds = new Set()
+  const trackedPollKey = useMemo(() => {
+    if (mockMode || !isWorkspaceView || !currentUser || authExpired || loggingOut) return ''
+    const tracked = new Set()
     for (const doc of documents) {
       const docJobs = jobsByDoc[doc.id] || []
       const hasActiveJob = docJobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')
       if (doc.status === 'processing' || hasActiveJob) {
-        trackedDocIds.add(doc.id)
+        tracked.add(doc.id)
       }
     }
     if (view === 'dlp' && activeDocId) {
       const activeJobs = jobsByDoc[activeDocId] || []
       if (activeJobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')) {
-        trackedDocIds.add(activeDocId)
+        tracked.add(activeDocId)
       }
     }
-    if (trackedDocIds.size === 0) return
+    return Array.from(tracked).sort().join(',')
+  }, [mockMode, isWorkspaceView, currentUser, authExpired, loggingOut, documents, jobsByDoc, view, activeDocId])
 
-    let cancelled = false
+  useEffect(() => {
+    if (!trackedPollKey) return
+
+    let effectDisposed = false
     const pollEpoch = sessionEpochRef.current
-    const pollIds = Array.from(trackedDocIds)
+    const pollIds = trackedPollKey.split(',')
+    const terminalStatuses = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED'])
 
     async function pollOnce() {
-      if (cancelled || document.visibilityState === 'hidden') return
+      if (effectDisposed || document.visibilityState === 'hidden') return
       if (pollEpoch !== sessionEpochRef.current || authExpiredRef.current || loggingOutRef.current) {
         return
       }
-      const prevMap = jobsByDocRef.current
-      let anyFinished = false
-      let finishedActiveAnalyze = false
-      let finishedActiveExport = false
 
       const updates = await Promise.all(
         pollIds.map(async (docId) => {
@@ -841,12 +848,7 @@ export default function App() {
           }
         }),
       )
-      if (
-        cancelled ||
-        pollEpoch !== sessionEpochRef.current ||
-        authExpiredRef.current ||
-        loggingOutRef.current
-      ) {
+      if (pollEpoch !== sessionEpochRef.current || authExpiredRef.current || loggingOutRef.current) {
         return
       }
 
@@ -857,36 +859,51 @@ export default function App() {
         }
       }
 
-      setJobsByDoc((prev) => {
-        const next = { ...prev }
-        for (const { docId, nextJobs } of updates) {
-          if (!nextJobs) continue
-          const oldJobs = prevMap[docId] || []
-          const oldById = new Map(oldJobs.map((j) => [j.jobId, j]))
-          for (const job of nextJobs) {
-            const prevJob = oldById.get(job.jobId)
-            const wasActive = prevJob
-              ? prevJob.status === 'QUEUED' || prevJob.status === 'RUNNING'
-              : true
-            const nowTerminal = job.status === 'SUCCEEDED' || job.status === 'FAILED'
-            if (wasActive && nowTerminal) {
-              anyFinished = true
-              if (docId === activeDocIdRef.current) {
-                if (job.jobType === 'EXPORT') finishedActiveExport = true
-                else finishedActiveAnalyze = true
-              }
+      const deletedDocIds = []
+      for (const { docId, err } of updates) {
+        if (err instanceof NotFoundError && (!err.errorCode || err.errorCode === 'DOCUMENT_NOT_FOUND')) {
+          deletedDocIds.push(docId)
+        }
+      }
+      const deletedSet = new Set(deletedDocIds)
+
+      const prevMap = jobsByDocRef.current
+      const nextMap = { ...prevMap }
+      let anyFinished = false
+      let finishedActiveAnalyze = false
+      let finishedActiveExport = false
+
+      for (const { docId, nextJobs } of updates) {
+        if (!nextJobs) continue
+        const oldJobs = prevMap[docId] || []
+        const oldById = new Map(oldJobs.map((j) => [j.jobId, j]))
+        for (const job of nextJobs) {
+          const prevJob = oldById.get(job.jobId)
+          const wasActive = prevJob
+            ? prevJob.status === 'QUEUED' || prevJob.status === 'RUNNING'
+            : true
+          const nowTerminal = terminalStatuses.has(job.status)
+          if (wasActive && nowTerminal) {
+            anyFinished = true
+            if (docId === activeDocIdRef.current) {
+              if (job.jobType === 'EXPORT') finishedActiveExport = true
+              else finishedActiveAnalyze = true
             }
           }
-          next[docId] = nextJobs
         }
-        jobsByDocRef.current = next
-        return next
-      })
+        nextMap[docId] = nextJobs
+      }
+      jobsByDocRef.current = nextMap
+      setJobsByDoc(nextMap)
+
+      for (const docId of deletedDocIds) {
+        revokeDeletedDocState(docId)
+      }
 
       if (anyFinished) {
         try {
           const freshList = await listReviewDocuments()
-          if (!cancelled && pollEpoch === sessionEpochRef.current && !authExpiredRef.current) {
+          if (pollEpoch === sessionEpochRef.current && !authExpiredRef.current && !loggingOutRef.current) {
             setDocList(freshList)
             setDocuments(freshList)
           }
@@ -897,31 +914,21 @@ export default function App() {
           }
         }
       }
-      if (finishedActiveAnalyze && activeDocIdRef.current) {
-        fetchAndActivateDoc(activeDocIdRef.current)
+      const currentActiveDocId = activeDocIdRef.current
+      if (finishedActiveAnalyze && currentActiveDocId && !deletedSet.has(currentActiveDocId)) {
+        fetchAndActivateDoc(currentActiveDocId)
       }
-      if (finishedActiveExport && activeDocIdRef.current) {
-        refreshDlpState(activeDocIdRef.current)
+      if (finishedActiveExport && currentActiveDocId && !deletedSet.has(currentActiveDocId)) {
+        refreshDlpState(currentActiveDocId)
       }
     }
 
     const intervalId = setInterval(pollOnce, 3500)
     return () => {
-      cancelled = true
+      effectDisposed = true
       clearInterval(intervalId)
     }
-  }, [
-    mockMode,
-    isWorkspaceView,
-    currentUser,
-    authExpired,
-    loggingOut,
-    documents,
-    jobsByDoc,
-    view,
-    activeDocId,
-    refreshDlpState,
-  ])
+  }, [trackedPollKey, refreshDlpState])
 
   function setSelected(regionId) {
     setSelectedByDoc((prev) => {
@@ -934,6 +941,11 @@ export default function App() {
   function selectDoc(nextDocId) {
     if (authExpiredRef.current || loggingOutRef.current) return
     clearHistory()
+    dlpSeqRef.current += 1
+    setDlpExports([])
+    setDlpVerification(null)
+    setDlpError(null)
+    setDlpLoading(false)
     activeDocIdRef.current = nextDocId
     setActiveDocId(nextDocId)
     fetchAndActivateDoc(nextDocId)

@@ -21,10 +21,17 @@ export default function Dlp({
   const isLocked = Boolean(isCurrentDoc && revision.status === 'LOCKED')
 
   const matchingExport = !isMockMode && isLocked
-    ? exportsList.find((item) => item.revisionNo === revision.revisionNo) || null
+    ? exportsList.find(
+        (item) => item.documentId === activeDocId && item.revisionNo === revision.revisionNo,
+      ) || null
     : null
   const matchingVerification =
-    !isMockMode && verification && isLocked && verification.revisionNo === revision.revisionNo
+    !isMockMode &&
+    verification &&
+    isLocked &&
+    verification.documentId === activeDocId &&
+    verification.revisionNo === revision.revisionNo &&
+    (!matchingExport || !verification.exportId || verification.exportId === matchingExport.exportId)
       ? verification
       : null
   const latestExportJob = !isMockMode
