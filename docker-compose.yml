@@ -41,6 +41,31 @@ services:
           cpus: '1.0'
           memory: 1024M
 
+  migrate:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: api
+    container_name: pii-masking-migrate
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend_internal
+    environment:
+      - APP_ENV=${APP_ENV:-development}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-pii_masking}:${POSTGRES_PASSWORD:-change-this-postgres-password-local-dev}@postgres:5432/${POSTGRES_DB:-pii_masking}}
+      - SAFE_LOGGING=true
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command: ["alembic", "upgrade", "head"]
+
   api:
     build:
       context: .
@@ -51,6 +76,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks:
       - frontend_net
       - backend_internal
@@ -102,6 +129,10 @@ services:
     restart: unless-stopped
     depends_on:
       postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      ml-service:
         condition: service_healthy
     networks:
       - backend_internal
