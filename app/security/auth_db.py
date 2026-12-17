@@ -6,12 +6,13 @@ import datetime
 import hashlib
 import ipaddress
 import threading
+import time
 import uuid
 from typing import Any, Iterable, Optional, Tuple, cast
 
 import jwt
 from fastapi import Request
-from sqlalchemy import CursorResult, case, delete, select, update
+from sqlalchemy import CursorResult, and_, case, delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -43,6 +44,19 @@ def _ensure_utc(dt: Optional[datetime.datetime]) -> Optional[datetime.datetime]:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=datetime.timezone.utc)
     return dt.astimezone(datetime.timezone.utc)
+
+
+def _dialect_timestamp(db: Session, dt: datetime.datetime) -> datetime.datetime:
+    """Adapt UTC datetime to naive UTC for SQLite comparisons and aware UTC for PostgreSQL."""
+    utc_dt = (
+        dt.astimezone(datetime.timezone.utc)
+        if dt.tzinfo
+        else dt.replace(tzinfo=datetime.timezone.utc)
+    )
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "sqlite":
+        return utc_dt.replace(tzinfo=None)
+    return utc_dt
 
 
 def is_trusted_proxy(ip_str: str, trusted_cidrs: Iterable[str]) -> bool:
@@ -95,11 +109,11 @@ def extract_client_ip(request: Request, trusted_proxy_cidrs: Iterable[str] = ())
 
 
 class DbLoginRateLimiter:
-    """Atomic DB-backed login rate limiter keyed by SHA-256(username::client_ip).
+    """Atomic DB-backed login rate limiter enforcing both per-IP and per-(username, IP) budgets.
 
-    Uses PostgreSQL `INSERT ... ON CONFLICT DO UPDATE` for lock-free atomic
-    pre-reservation on PostgreSQL, and a serialized retry loop on SQLite so
-    concurrent bursts cannot cause TOCTOU bypasses, lost updates, or PK 500s.
+    Uses PostgreSQL `INSERT ... ON CONFLICT DO UPDATE ... WHERE (not locked) RETURNING`
+    for lock-free atomic pre-reservation immune to microsecond timestamp collisions, and
+    a serialized retry loop on SQLite. Periodically prunes expired rows in bounded batches.
     """
 
     def __init__(
@@ -108,64 +122,110 @@ class DbLoginRateLimiter:
         max_attempts: int = 5,
         window_seconds: int = 300,
         lockout_seconds: int = 900,
+        ip_max_attempts: int = 20,
+        ip_window_seconds: int = 300,
+        ip_lockout_seconds: int = 900,
+        prune_batch_size: int = 500,
+        prune_interval_seconds: int = 60,
     ) -> None:
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
         self.lockout_seconds = lockout_seconds
+        self.ip_max_attempts = ip_max_attempts
+        self.ip_window_seconds = ip_window_seconds
+        self.ip_lockout_seconds = ip_lockout_seconds
+        self.prune_batch_size = max(1, prune_batch_size)
+        self.prune_interval_seconds = max(0, prune_interval_seconds)
         self._sqlite_lock = threading.Lock()
+        self._prune_lock = threading.Lock()
+        self._last_prune_monotonic: float = 0.0
 
     @staticmethod
     def _make_key(username: str, client_ip: str) -> str:
         raw = f"{username.strip().lower()}::{client_ip.strip()}".encode("utf-8")
-        return hashlib.sha256(raw).hexdigest()
+        return "u:" + hashlib.sha256(raw).hexdigest()
 
-    def is_locked(self, db: Session, username: str, client_ip: str) -> Tuple[bool, Optional[int]]:
-        """Check whether (username, client_ip) is currently locked out."""
-        key = self._make_key(username, client_ip)
-        now = _utc_now()
-        record = db.get(LoginRateLimitORM, key)
-        if record is None:
-            return False, None
+    @staticmethod
+    def _make_ip_key(client_ip: str) -> str:
+        raw = client_ip.strip().encode("utf-8")
+        return "ip:" + hashlib.sha256(raw).hexdigest()
 
-        locked_until = _ensure_utc(record.locked_until)
-        if locked_until is not None and locked_until > now:
-            remaining = int((locked_until - now).total_seconds())
-            return True, max(1, remaining)
-
-        last_attempt = _ensure_utc(record.last_attempt_at)
-        if last_attempt is not None and (now - last_attempt).total_seconds() > self.window_seconds:
-            db.execute(delete(LoginRateLimitORM).where(LoginRateLimitORM.key == key))
-            db.commit()
-            return False, None
-
-        return False, None
-
-    def reserve_attempt(
+    def prune_expired(
         self,
         db: Session,
-        username: str,
-        client_ip: str,
-    ) -> Tuple[bool, int, Optional[int]]:
-        """Atomically check lockout and reserve an attempt slot before password verification.
+        *,
+        now: Optional[datetime.datetime] = None,
+        limit: Optional[int] = None,
+    ) -> int:
+        """Delete a bounded batch of expired `login_rate_limits` rows."""
+        ref_now = _ensure_utc(now) or _utc_now()
+        max_window = max(self.window_seconds, self.ip_window_seconds)
+        cutoff = ref_now - datetime.timedelta(seconds=max_window)
+        now_sql = _dialect_timestamp(db, ref_now)
+        cutoff_sql = _dialect_timestamp(db, cutoff)
+        batch_limit = max(1, limit if limit is not None else self.prune_batch_size)
 
-        Returns:
-            (blocked_before_verify, attempt_count, retry_after_seconds)
-            - If already locked: returns (True, attempts, remaining_seconds) without incrementing.
-            - Otherwise atomically increments attempts (setting `locked_until` when reaching
-              `max_attempts` so subsequent concurrent requests are blocked immediately) and
-              returns (False, new_attempts, None).
-        """
-        key = self._make_key(username, client_ip)
-        now = _utc_now()
-        window_cutoff = now - datetime.timedelta(seconds=self.window_seconds)
-        next_locked_until = now + datetime.timedelta(seconds=self.lockout_seconds)
+        expired_keys_subq = (
+            select(LoginRateLimitORM.key)
+            .where(
+                or_(
+                    and_(
+                        LoginRateLimitORM.locked_until.is_not(None),
+                        LoginRateLimitORM.locked_until <= now_sql,
+                    ),
+                    and_(
+                        LoginRateLimitORM.locked_until.is_(None),
+                        LoginRateLimitORM.last_attempt_at.is_not(None),
+                        LoginRateLimitORM.last_attempt_at < cutoff_sql,
+                    ),
+                )
+            )
+            .limit(batch_limit)
+        )
+        bind = db.get_bind()
+        dialect_name = bind.dialect.name if bind is not None else ""
+        stmt = delete(LoginRateLimitORM).where(LoginRateLimitORM.key.in_(expired_keys_subq))
+        if dialect_name == "sqlite":
+            with self._sqlite_lock:
+                res = cast(CursorResult[Any], db.execute(stmt))
+                db.commit()
+        else:
+            res = cast(CursorResult[Any], db.execute(stmt))
+            db.commit()
+        return int(res.rowcount or 0)
+
+    def _maybe_prune_expired(self, db: Session, now: datetime.datetime) -> None:
+        mono = time.monotonic()
+        with self._prune_lock:
+            if (mono - self._last_prune_monotonic) < self.prune_interval_seconds:
+                return
+            self._last_prune_monotonic = mono
+        try:
+            self.prune_expired(db, now=now)
+        except Exception:
+            db.rollback()
+
+    def _reserve_key(
+        self,
+        db: Session,
+        *,
+        key: str,
+        max_attempts: int,
+        window_seconds: int,
+        lockout_seconds: int,
+        now: datetime.datetime,
+    ) -> Tuple[bool, int, Optional[int]]:
+        window_cutoff = now - datetime.timedelta(seconds=window_seconds)
+        next_locked_until = now + datetime.timedelta(seconds=lockout_seconds)
+        reset_locked_until = next_locked_until if max_attempts <= 1 else None
 
         bind = db.get_bind()
         dialect_name = bind.dialect.name if bind is not None else ""
 
         if dialect_name == "postgresql":
-            is_currently_locked = (LoginRateLimitORM.locked_until.is_not(None)) & (
-                LoginRateLimitORM.locked_until > now
+            not_currently_locked = (
+                LoginRateLimitORM.locked_until.is_(None)
+                | (LoginRateLimitORM.locked_until <= now)
             )
             should_reset = (
                 LoginRateLimitORM.locked_until.is_not(None)
@@ -175,49 +235,48 @@ class DbLoginRateLimiter:
                 & (LoginRateLimitORM.last_attempt_at < window_cutoff)
             )
             next_attempts = case(
-                (is_currently_locked, LoginRateLimitORM.attempts),
                 (should_reset, 1),
                 else_=LoginRateLimitORM.attempts + 1,
             )
             computed_locked_until = case(
-                (is_currently_locked, LoginRateLimitORM.locked_until),
-                (should_reset, None),
-                (LoginRateLimitORM.attempts + 1 >= self.max_attempts, next_locked_until),
+                (should_reset, reset_locked_until),
+                (LoginRateLimitORM.attempts + 1 >= max_attempts, next_locked_until),
                 else_=None,
             )
-            stmt = (
-                pg_insert(LoginRateLimitORM)
-                .values(
-                    key=key,
-                    attempts=1,
-                    locked_until=next_locked_until if self.max_attempts <= 1 else None,
-                    last_attempt_at=now,
+            for _ in range(2):
+                stmt = (
+                    pg_insert(LoginRateLimitORM)
+                    .values(
+                        key=key,
+                        attempts=1,
+                        locked_until=reset_locked_until,
+                        last_attempt_at=now,
+                    )
+                    .on_conflict_do_update(
+                        index_elements=[LoginRateLimitORM.key],
+                        set_={
+                            "attempts": next_attempts,
+                            "locked_until": computed_locked_until,
+                            "last_attempt_at": now,
+                        },
+                        where=not_currently_locked,
+                    )
+                    .returning(LoginRateLimitORM.attempts)
                 )
-                .on_conflict_do_update(
-                    index_elements=[LoginRateLimitORM.key],
-                    set_={
-                        "attempts": next_attempts,
-                        "locked_until": computed_locked_until,
-                        "last_attempt_at": case(
-                            (is_currently_locked, LoginRateLimitORM.last_attempt_at),
-                            else_=now,
-                        ),
-                    },
-                )
-                .returning(
-                    LoginRateLimitORM.attempts,
-                    LoginRateLimitORM.locked_until,
-                    LoginRateLimitORM.last_attempt_at,
-                )
-            )
-            attempts_val, locked_until_raw, last_attempt_raw = db.execute(stmt).one()
-            db.commit()
-            locked_until = _ensure_utc(locked_until_raw)
-            last_attempt = _ensure_utc(last_attempt_raw)
-            if locked_until is not None and locked_until > now and last_attempt != now:
-                remaining = max(1, int((locked_until - now).total_seconds()))
-                return True, int(attempts_val), remaining
-            return False, int(attempts_val), None
+                reserved = db.execute(stmt).one_or_none()
+                db.commit()
+                if reserved is not None:
+                    return False, int(reserved[0]), None
+
+                # Row existed and failed the `not_currently_locked` predicate -> inspect remaining lockout
+                existing = db.get(LoginRateLimitORM, key)
+                if existing is not None:
+                    existing_locked = _ensure_utc(existing.locked_until)
+                    if existing_locked is not None and existing_locked > now:
+                        remaining = max(1, int((existing_locked - now).total_seconds()))
+                        return True, int(existing.attempts), remaining
+                # Lock expired or row was pruned between statements; retry once
+            return True, max_attempts, lockout_seconds
 
         # SQLite / generic fallback: serialize in-process and retry on PK race
         with self._sqlite_lock:
@@ -229,7 +288,7 @@ class DbLoginRateLimiter:
                         LoginRateLimitORM(
                             key=key,
                             attempts=1,
-                            locked_until=next_locked_until if self.max_attempts <= 1 else None,
+                            locked_until=reset_locked_until,
                             last_attempt_at=now,
                         )
                     )
@@ -249,34 +308,102 @@ class DbLoginRateLimiter:
                 lockout_elapsed = locked_until is not None and locked_until <= now
                 window_elapsed = (
                     last_attempt is not None
-                    and (now - last_attempt).total_seconds() > self.window_seconds
+                    and (now - last_attempt).total_seconds() > window_seconds
                 )
                 if lockout_elapsed or window_elapsed:
                     record.attempts = 1
-                    record.locked_until = next_locked_until if self.max_attempts <= 1 else None
+                    record.locked_until = reset_locked_until
                     record.last_attempt_at = now
                     db.commit()
                     return False, 1, None
 
                 record.attempts += 1
                 record.last_attempt_at = now
-                if record.attempts >= self.max_attempts:
+                if record.attempts >= max_attempts:
                     record.locked_until = next_locked_until
                 db.commit()
                 return False, record.attempts, None
 
-            return True, self.max_attempts, self.lockout_seconds
+            return True, max_attempts, lockout_seconds
 
-    def record_failure(self, db: Session, username: str, client_ip: str) -> Tuple[bool, int]:
-        """Record a failed login attempt atomically (legacy helper delegating to reserve_attempt)."""
-        blocked, attempts, _ = self.reserve_attempt(db, username, client_ip)
-        return blocked or attempts >= self.max_attempts, attempts
+    def reserve_attempt(
+        self,
+        db: Session,
+        username: str,
+        client_ip: str,
+    ) -> Tuple[bool, int, Optional[int]]:
+        """Atomically enforce per-IP and per-(username, IP) rate-limit budgets before verification.
+
+        Returns:
+            (blocked_before_verify, attempt_count, retry_after_seconds)
+            - Checks per-IP budget first so username-rotation sprays from a single IP cannot
+              create unbounded rows or trigger Argon2id dummy verification once capped.
+            - Then reserves the per-(username, IP) slot.
+        """
+        now = _utc_now()
+        self._maybe_prune_expired(db, now)
+
+        ip_key = self._make_ip_key(client_ip)
+        ip_locked, ip_attempts, ip_retry_after = self._reserve_key(
+            db,
+            key=ip_key,
+            max_attempts=self.ip_max_attempts,
+            window_seconds=self.ip_window_seconds,
+            lockout_seconds=self.ip_lockout_seconds,
+            now=now,
+        )
+        if ip_locked:
+            return True, ip_attempts, ip_retry_after
+
+        user_key = self._make_key(username, client_ip)
+        return self._reserve_key(
+            db,
+            key=user_key,
+            max_attempts=self.max_attempts,
+            window_seconds=self.window_seconds,
+            lockout_seconds=self.lockout_seconds,
+            now=now,
+        )
 
     def record_success(self, db: Session, username: str, client_ip: str) -> None:
-        """Clear failed-attempt tracking after successful authentication without StaleDataError."""
-        key = self._make_key(username, client_ip)
-        db.execute(delete(LoginRateLimitORM).where(LoginRateLimitORM.key == key))
-        db.commit()
+        """Clear per-(username, IP) failure tracking and refund the single IP attempt slot if unlocked."""
+        user_key = self._make_key(username, client_ip)
+        ip_key = self._make_ip_key(client_ip)
+        now = _utc_now()
+        now_sql = _dialect_timestamp(db, now)
+
+        def _apply_success() -> None:
+            db.execute(delete(LoginRateLimitORM).where(LoginRateLimitORM.key == user_key))
+            # Refund only this successful request's IP attempt when not locked so valid logins
+            # do not accumulate toward IP lockout, while preventing attackers from resetting prior failures.
+            unlocked_cond = or_(
+                LoginRateLimitORM.locked_until.is_(None),
+                LoginRateLimitORM.locked_until <= now_sql,
+            )
+            db.execute(
+                delete(LoginRateLimitORM).where(
+                    LoginRateLimitORM.key == ip_key,
+                    LoginRateLimitORM.attempts <= 1,
+                    unlocked_cond,
+                )
+            )
+            db.execute(
+                update(LoginRateLimitORM)
+                .where(
+                    LoginRateLimitORM.key == ip_key,
+                    LoginRateLimitORM.attempts > 1,
+                    unlocked_cond,
+                )
+                .values(attempts=LoginRateLimitORM.attempts - 1)
+            )
+            db.commit()
+
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "sqlite":
+            with self._sqlite_lock:
+                _apply_success()
+        else:
+            _apply_success()
 
 
 class DbSessionService:

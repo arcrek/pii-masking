@@ -6,10 +6,10 @@ import datetime
 import uuid
 from typing import Dict, List, Literal, Optional, cast
 
-from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi import Path as ApiPath
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.contracts.api import (
@@ -87,7 +87,7 @@ def _derive_page_type(pages: List[DocumentPageORM]) -> str:
     classes = {p.classification.upper() for p in pages if p.classification}
     if classes == {"NATIVE"}:
         return "NATIVE"
-    if classes == {"SCANNED"}:
+    if classes and classes <= {"SCANNED", "SCANNED_FLATTENED"}:
         return "SCANNED"
     return "MIXED"
 
@@ -95,10 +95,12 @@ def _derive_page_type(pages: List[DocumentPageORM]) -> str:
 @router.get("", response_model=DocumentListResponse)
 def list_documents(
     response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     current: AuthenticatedContext = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DocumentListResponse:
-    """List non-deleted documents owned by the authenticated user."""
+    """List non-deleted documents owned by the authenticated user with pagination."""
     response.headers["Cache-Control"] = "no-store"
     docs = (
         db.execute(
@@ -107,7 +109,9 @@ def list_documents(
                 DocumentORM.owner_id == current.user.id,
                 DocumentORM.deleted_at.is_(None),
             )
-            .order_by(DocumentORM.created_at.desc())
+            .order_by(DocumentORM.created_at.desc().nulls_last(), DocumentORM.id.desc())
+            .offset(offset)
+            .limit(limit)
         )
         .scalars()
         .all()
@@ -130,26 +134,42 @@ def list_documents(
     for page in all_pages:
         pages_by_doc.setdefault(page.document_id, []).append(page)
 
-    all_jobs = (
-        db.execute(
-            select(JobORM)
-            .where(JobORM.document_id.in_(doc_ids))
-            .order_by(JobORM.created_at.desc())
+    ranked_jobs = (
+        select(
+            JobORM.id.label("id"),
+            JobORM.document_id.label("document_id"),
+            JobORM.status.label("status"),
+            JobORM.error_message.label("error_message"),
+            func.row_number()
+            .over(
+                partition_by=JobORM.document_id,
+                order_by=(JobORM.created_at.desc().nulls_last(), JobORM.id.desc()),
+            )
+            .label("rn"),
         )
-        .scalars()
-        .all()
+        .where(JobORM.document_id.in_(doc_ids))
+        .subquery()
     )
-    latest_job_by_doc: Dict[str, JobORM] = {}
-    for job in all_jobs:
-        latest_job_by_doc.setdefault(job.document_id, job)
+    latest_job_rows = db.execute(
+        select(
+            ranked_jobs.c.document_id,
+            ranked_jobs.c.id,
+            ranked_jobs.c.status,
+            ranked_jobs.c.error_message,
+        ).where(ranked_jobs.c.rn == 1)
+    ).all()
+    latest_job_by_doc = {
+        str(row.document_id): (str(row.id), str(row.status or ""), row.error_message)
+        for row in latest_job_rows
+    }
 
     items: List[DocumentListItemResponse] = []
     for doc in docs:
         doc_pages = pages_by_doc.get(doc.id, [])
-        failed_page = next((p for p in doc_pages if p.quality == "FAILED"), None)
+        failed_page = next((p for p in doc_pages if (p.quality or "").upper() == "FAILED"), None)
         latest_job = latest_job_by_doc.get(doc.id)
         total_pages = max(doc.page_count, len(doc_pages))
-        processed_pages = sum(1 for p in doc_pages if p.quality != "FAILED")
+        processed_pages = sum(1 for p in doc_pages if (p.quality or "").upper() != "FAILED")
         items.append(
             DocumentListItemResponse(
                 document_id=doc.id,
@@ -162,13 +182,13 @@ def list_documents(
                 total_pages=total_pages,
                 file_size_bytes=int(doc.file_size_bytes),
                 status=_normalize_doc_status(doc.status),
-                job_id=latest_job.id if latest_job is not None else None,
+                job_id=latest_job[0] if latest_job is not None else None,
                 error_page=failed_page.page_number if failed_page is not None else None,
                 error_reason=(
-                    scrub_log_text(latest_job.error_message, scrub_pii=True)
+                    scrub_log_text(latest_job[2], scrub_pii=True)
                     if latest_job is not None
-                    and latest_job.status == "FAILED"
-                    and latest_job.error_message is not None
+                    and latest_job[1].upper() == "FAILED"
+                    and latest_job[2] is not None
                     else None
                 ),
             )

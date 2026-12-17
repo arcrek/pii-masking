@@ -108,6 +108,7 @@ class ReviewPageDTO(_CoreApiModel):
 
 class ReviewRegionDTO(_CoreApiModel):
     region_id: str = Field(..., min_length=1, max_length=64)
+    entity_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     page_number: StrictInt = Field(..., ge=1)
     canonical_group: CanonicalGroupName
     visual_rects: List[List[StrictFloat]]
@@ -255,7 +256,7 @@ class ExportListResponse(_CoreApiModel):
 
 class VerificationReportResponse(_CoreApiModel):
     report_id: str = Field(..., min_length=1, max_length=64)
-    export_id: str = Field(..., min_length=1, max_length=64)
+    export_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     document_id: str = Field(..., min_length=1, max_length=64)
     revision_no: StrictInt = Field(..., ge=1)
     overall_status: VerificationStatus
