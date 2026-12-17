@@ -18,7 +18,7 @@ import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, cast
 
-from sqlalchemy import CursorResult, delete, select, update
+from sqlalchemy import CursorResult, delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.contracts.api import DocumentDeleteResponse
@@ -129,12 +129,14 @@ def delete_document_tombstone(
     )
 
     # Purge PII-bearing DB child rows in strict FK dependency order
+    verif_conditions = [VerificationReportORM.document_id == doc.id]
     if export_ids:
-        db.execute(
-            delete(VerificationReportORM).where(
-                VerificationReportORM.export_id.in_(export_ids)
-            )
-        )
+        verif_conditions.append(VerificationReportORM.export_id.in_(export_ids))
+    if revision_ids:
+        verif_conditions.append(VerificationReportORM.revision_id.in_(revision_ids))
+    db.execute(delete(VerificationReportORM).where(or_(*verif_conditions)))
+
+    if export_ids:
         db.execute(delete(ExportArtifactORM).where(ExportArtifactORM.document_id == doc.id))
 
     if revision_ids:
