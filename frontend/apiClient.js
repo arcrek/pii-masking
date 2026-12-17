@@ -311,7 +311,7 @@ export async function apiDownloadBlob(
   const res = await executeApiFetch(path, { method: 'GET', signal })
   const rawType = res.headers?.get?.('content-type') || ''
   const normalizedType = rawType.split(';', 1)[0].trim().toLowerCase()
-  if (expectedContentType && !normalizedType.startsWith(expectedContentType.toLowerCase())) {
+  if (expectedContentType && normalizedType !== expectedContentType.toLowerCase()) {
     throw new ValidationError('Định dạng tệp tải xuống từ máy chủ không hợp lệ.')
   }
   const filename = sanitizeDownloadFilename(
