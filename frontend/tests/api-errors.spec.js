@@ -735,6 +735,7 @@ test('FE-01 /login/ clears password on 401/429 and stays usable when /auth/me re
   await expect(page.locator('.login-alert--error')).toContainText('Tên đăng nhập hoặc mật khẩu không đúng.')
   await expect(page.locator('.login-alert--error')).not.toContainText('RAW_ENGLISH_ERROR')
   await expect(page.locator('#password')).toHaveValue('')
+  await expect(page.locator('#password')).toBeFocused()
 
   await page.locator('#password').fill('still-wrong')
   await page.locator('button.submit').click()
@@ -1304,6 +1305,529 @@ test('PATCH returning jumped revision (N+2) clears Undo history to protect concu
   await page.locator('#hideField').click()
   await expect(page.locator('#cntAccepted')).toHaveText('2')
   await expect(page.locator('#undoBtn')).toBeDisabled()
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('FE-04, FE-11 & FE-12: jobs polling, export/verification + fail-closed 409 download, and inline delete revocation', async ({
+  page,
+}) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [404, 409])
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+
+  let deleted = false
+  let exportTriggered = false
+  let downloadAttempts = 0
+
+  const DOC_LOCKED = {
+    document_id: 'doc-pr38-1',
+    filename: 'hop-dong-pr38.pdf',
+    status: 'ANALYZED',
+    page_count: 1,
+    processed_pages: 1,
+    total_pages: 1,
+    file_size_bytes: 2048,
+    page_type: 'NATIVE',
+  }
+
+  await page.route('**/api/v1/documents', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ documents: deleted ? [] : [DOC_LOCKED] }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1/review', async (route) => {
+    if (deleted) {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ error_code: 'DOCUMENT_NOT_FOUND', message: 'Not found' }),
+      })
+      return
+    }
+    const payload = makeReviewPayload(2)
+    payload.document_id = 'doc-pr38-1'
+    payload.filename = 'hop-dong-pr38.pdf'
+    payload.revision_status = 'LOCKED'
+    payload.locked_revision = {
+      revision_id: 'rev-locked-2',
+      revision_no: 2,
+      document_id: 'doc-pr38-1',
+      filename: 'hop-dong-pr38.pdf',
+      status: 'LOCKED',
+      verification_status: 'INCONCLUSIVE',
+      locked_at: '2026-12-10T00:00:00Z',
+      regions: payload.regions.map((r) => ({ ...r, status: 'ACCEPTED' })),
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(payload),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1/jobs', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        jobs: [
+          {
+            job_id: exportTriggered ? 'job-exp-1' : 'job-ana-1',
+            document_id: 'doc-pr38-1',
+            job_type: exportTriggered ? 'EXPORT' : 'ANALYZE',
+            status: 'SUCCEEDED',
+            attempt: 1,
+            max_attempts: 3,
+            error_message: null,
+          },
+        ],
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1/exports', async (route) => {
+    if (route.request().method() === 'POST') {
+      exportTriggered = true
+      await route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          job_id: 'job-exp-1',
+          document_id: 'doc-pr38-1',
+          revision_no: 2,
+          status: 'QUEUED',
+          idempotency_key: 'export:doc-pr38-1:r2',
+          reused: false,
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        exports: exportTriggered
+          ? [
+              {
+                export_id: 'exp-pr38-1',
+                document_id: 'doc-pr38-1',
+                revision_no: 2,
+                download_url: '/api/v1/documents/doc-pr38-1/exports/exp-pr38-1/download',
+                sha256_checksum: 'deadbeef1234567890',
+                verification_status: 'PASS',
+                created_at: '2026-12-10T00:01:00Z',
+              },
+            ]
+          : [],
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1/verification', async (route) => {
+    if (!exportTriggered) {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error_code: 'VERIFICATION_REPORT_NOT_FOUND',
+          message: 'Verification report not found.',
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        report_id: 'rep-pr38-1',
+        export_id: 'exp-pr38-1',
+        document_id: 'doc-pr38-1',
+        revision_no: 2,
+        overall_status: 'PASS',
+        details: { text_leaks: 0, metadata_purged: true },
+        created_at: '2026-12-10T00:01:00Z',
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1/exports/exp-pr38-1/download', async (route) => {
+    downloadAttempts += 1
+    if (downloadAttempts === 1) {
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error_code: 'VERIFICATION_NOT_PASSED',
+          message: 'Kiểm định DLP chưa đạt chuẩn PASS (fail-closed).',
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': 'attachment; filename="hop-dong-pr38_redacted.pdf"',
+      },
+      body: '%PDF-1.4\n%%EOF\n',
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-pr38-1', async (route) => {
+    if (route.request().method() === 'DELETE') {
+      deleted = true
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          document_id: 'doc-pr38-1',
+          status: 'DELETED',
+          deleted_at: '2026-12-10T00:05:00Z',
+          cancelled_jobs: 0,
+          purged_files: 3,
+        }),
+      })
+      return
+    }
+    await route.abort()
+  })
+
+  // Navigate to DLP and trigger export -> PASS -> 409 fail-closed -> 200 PDF download
+  await page.goto('/#dlp')
+  await expect(page.locator('#triggerExportBtn')).toBeEnabled()
+  await expect(page.locator('#downloadExportBtn')).toBeDisabled()
+
+  await page.locator('#triggerExportBtn').click()
+  await expect(page.locator('#dlpExportMeta')).toContainText('exp-pr38-1')
+  await expect(page.locator('#dlpVerificationDetails')).toContainText('metadata_purged')
+  await expect(page.locator('#downloadExportBtn')).toBeEnabled()
+
+  // First click simulates 409 fail-closed from /download
+  await page.locator('#downloadExportBtn').click()
+  await expect(page.locator('#dlpErrorBanner')).toContainText('fail-closed')
+
+  // Second click downloads PDF blob
+  const downloadPromise = page.waitForEvent('download')
+  await page.locator('#downloadExportBtn').click()
+  const download = await downloadPromise
+  expect(download.suggestedFilename()).toBe('hop-dong-pr38_redacted.pdf')
+
+  // Navigate to Queue and delete document with inline confirmation -> revokes active DLP state
+  await page.locator('[data-nav="queue"]').click()
+  await expect(page.locator('#queueTableBody')).toContainText('hop-dong-pr38.pdf')
+  await page.locator('[data-delete="doc-pr38-1"]').filter({ visible: true }).click()
+  await page.locator('[data-confirm-delete="doc-pr38-1"]').filter({ visible: true }).click()
+
+  await expect(page.locator('#queueTableBody')).not.toContainText('hop-dong-pr38.pdf')
+  await expect(page.locator('#toastRegion')).toContainText('dọn 3 tệp')
+
+  // Active state was revoked on DLP as well
+  await page.locator('[data-nav="dlp"]').click()
+  await expect(page.locator('#dlpNoRevisionBanner')).toBeVisible()
+
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('FE-04 polling transitions processing doc to review_ready, stops polling, and revokes DOCUMENT_NOT_FOUND', async ({
+  page,
+}) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [404])
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+
+  let doc1JobsPollCount = 0
+  let doc2JobsPollCount = 0
+  let doc1Finished = false
+  let doc2Revoked = false
+
+  await page.route('**/api/v1/documents', async (route) => {
+    const docs = [
+      {
+        document_id: 'doc-poll-1',
+        filename: 'poll-ready.pdf',
+        status: doc1Finished ? 'ANALYZED' : 'PENDING_INTAKE',
+        page_count: 1,
+        processed_pages: doc1Finished ? 1 : 0,
+        total_pages: 1,
+        file_size_bytes: 1024,
+        page_type: 'NATIVE',
+      },
+    ]
+    if (!doc2Revoked) {
+      docs.push({
+        document_id: 'doc-poll-2',
+        filename: 'poll-deleted.pdf',
+        status: 'PENDING_INTAKE',
+        page_count: 1,
+        processed_pages: 0,
+        total_pages: 1,
+        file_size_bytes: 1024,
+        page_type: 'NATIVE',
+      })
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ documents: docs }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-poll-1/review', async (route) => {
+    const payload = makeReviewPayload(1)
+    payload.document_id = 'doc-poll-1'
+    payload.filename = 'poll-ready.pdf'
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(payload),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-poll-2/review', async (route) => {
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error_code: 'DOCUMENT_NOT_FOUND', message: 'Document deleted' }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-poll-1/jobs', async (route) => {
+    doc1JobsPollCount += 1
+    if (doc1JobsPollCount === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          jobs: [
+            {
+              job_id: 'job-poll-1',
+              document_id: 'doc-poll-1',
+              job_type: 'ANALYZE',
+              status: 'RUNNING',
+              attempt: 1,
+              max_attempts: 3,
+              error_message: null,
+            },
+          ],
+        }),
+      })
+      return
+    }
+    doc1Finished = true
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        jobs: [
+          {
+            job_id: 'job-poll-1',
+            document_id: 'doc-poll-1',
+            job_type: 'ANALYZE',
+            status: 'SUCCEEDED',
+            attempt: 1,
+            max_attempts: 3,
+            error_message: null,
+          },
+        ],
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-poll-2/jobs', async (route) => {
+    doc2JobsPollCount += 1
+    doc2Revoked = true
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error_code: 'DOCUMENT_NOT_FOUND', message: 'Document not found' }),
+    })
+  })
+
+  await page.goto('/#queue')
+  await expect(page.locator('#queueTableBody')).toContainText('poll-ready.pdf')
+  await expect(page.locator('#queueTableBody')).toContainText('poll-deleted.pdf')
+
+  // Wait for two 3.5s poll cycles: poll #1 (RUNNING + 404), poll #2 (SUCCEEDED)
+  await expect(page.locator('#queueTableBody')).toContainText('Chờ duyệt', { timeout: 12000 })
+  await expect(page.locator('#queueTableBody')).not.toContainText('poll-deleted.pdf', { timeout: 8000 })
+
+  const pollsAfterTerminal1 = doc1JobsPollCount
+  const pollsAfterTerminal2 = doc2JobsPollCount
+  expect(pollsAfterTerminal1).toBeGreaterThanOrEqual(2)
+  expect(pollsAfterTerminal2).toBe(1)
+
+  // Confirm polling actually stopped after reaching terminal state / 404 revocation
+  await page.waitForTimeout(4200)
+  expect(doc1JobsPollCount).toBe(pollsAfterTerminal1)
+  expect(doc2JobsPollCount).toBe(pollsAfterTerminal2)
+
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('Cross-document DLP isolation and export-level 404 non-eviction', async ({ page }) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [404, 500])
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+
+  await page.route('**/api/v1/documents', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        documents: [
+          {
+            document_id: 'doc-iso-a',
+            filename: 'doc-a-pass.pdf',
+            status: 'ANALYZED',
+            page_count: 1,
+            processed_pages: 1,
+            total_pages: 1,
+            file_size_bytes: 2048,
+            page_type: 'NATIVE',
+          },
+          {
+            document_id: 'doc-iso-b',
+            filename: 'doc-b-locked.pdf',
+            status: 'ANALYZED',
+            page_count: 1,
+            processed_pages: 1,
+            total_pages: 1,
+            file_size_bytes: 2048,
+            page_type: 'NATIVE',
+          },
+        ],
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-iso-a/review', async (route) => {
+    const payload = makeReviewPayload(1)
+    payload.document_id = 'doc-iso-a'
+    payload.filename = 'doc-a-pass.pdf'
+    payload.revision_status = 'LOCKED'
+    payload.locked_revision = {
+      revision_id: 'rev-a-1',
+      revision_no: 1,
+      document_id: 'doc-iso-a',
+      filename: 'doc-a-pass.pdf',
+      status: 'LOCKED',
+      verification_status: 'PASS',
+      locked_at: '2026-12-10T00:00:00Z',
+      regions: payload.regions.map((r) => ({ ...r, status: 'ACCEPTED' })),
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) })
+  })
+
+  await page.route('**/api/v1/documents/doc-iso-b/review', async (route) => {
+    const payload = makeReviewPayload(1)
+    payload.document_id = 'doc-iso-b'
+    payload.filename = 'doc-b-locked.pdf'
+    payload.revision_status = 'LOCKED'
+    payload.locked_revision = {
+      revision_id: 'rev-b-1',
+      revision_no: 1,
+      document_id: 'doc-iso-b',
+      filename: 'doc-b-locked.pdf',
+      status: 'LOCKED',
+      verification_status: 'INCONCLUSIVE',
+      locked_at: '2026-12-10T00:00:00Z',
+      regions: payload.regions.map((r) => ({ ...r, status: 'ACCEPTED' })),
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) })
+  })
+
+  await page.route('**/api/v1/documents/doc-iso-a/exports', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        exports: [
+          {
+            export_id: 'exp-a-1',
+            document_id: 'doc-iso-a',
+            revision_no: 1,
+            download_url: '/api/v1/documents/doc-iso-a/exports/exp-a-1/download',
+            sha256_checksum: 'aaaa1111bbbb2222',
+            verification_status: 'PASS',
+            created_at: '2026-12-10T00:01:00Z',
+          },
+        ],
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-iso-a/verification', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        report_id: 'rep-a-1',
+        export_id: 'exp-a-1',
+        document_id: 'doc-iso-a',
+        revision_no: 1,
+        overall_status: 'PASS',
+        details: { text_leaks: 0 },
+        created_at: '2026-12-10T00:01:00Z',
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-iso-a/jobs', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ jobs: [] }) })
+  })
+
+  await page.route('**/api/v1/documents/doc-iso-a/exports/exp-a-1/download', async (route) => {
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error_code: 'EXPORT_NOT_FOUND', message: 'Export artifact missing.' }),
+    })
+  })
+
+  // Doc B has a transient 500 on /exports so if state wasn't cleared on selectDoc, Doc A's PASS would leak!
+  await page.route('**/api/v1/documents/doc-iso-b/exports', async (route) => {
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ error_code: 'INTERNAL_ERROR', message: 'Transient error' }),
+    })
+  })
+  await page.route('**/api/v1/documents/doc-iso-b/verification', async (route) => {
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error_code: 'VERIFICATION_REPORT_NOT_FOUND', message: 'Not found' }),
+    })
+  })
+  await page.route('**/api/v1/documents/doc-iso-b/jobs', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ jobs: [] }) })
+  })
+
+  // 1. Open Doc A on DLP -> sees PASS, SHA-256, enabled download
+  await page.goto('/#dlp')
+  await expect(page.locator('#dlpExportMeta')).toContainText('aaaa1111bbbb2222')
+  await expect(page.locator('#downloadExportBtn')).toBeEnabled()
+
+  // 2. Trigger export-level 404 (EXPORT_NOT_FOUND) -> shows dlpError, does NOT evict doc-iso-a
+  await page.locator('#downloadExportBtn').click()
+  await expect(page.locator('#dlpErrorBanner')).toContainText('Export artifact missing.')
+  await page.locator('[data-nav="queue"]').click()
+  await expect(page.locator('#queueTableBody')).toContainText('doc-a-pass.pdf')
+
+  // 3. Switch to Doc B via Studio selector -> DLP must NOT leak Doc A's SHA-256, exp-a-1, or enabled download
+  await page.locator('[data-nav="studio"]').click()
+  await page.locator('#sampleDocSelect').selectOption('doc-iso-b')
+  await expect(page.locator('#sampleDocSelect')).toHaveValue('doc-iso-b')
+  await page.locator('[data-nav="dlp"]').click()
+  await expect(page.locator('#dlpExportMeta')).toHaveCount(0)
+  await expect(page.locator('#downloadExportBtn')).toBeDisabled()
+
   expect(pageErrors).toEqual([])
   expect(unexpectedConsoleErrors).toEqual([])
 })

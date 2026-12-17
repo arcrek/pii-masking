@@ -32,7 +32,7 @@ h1 em { color: var(--rust); font-style: normal; }
 .login-alert { margin: 0 0 20px; padding: 12px 14px; border-radius: 5px; border: 1px solid var(--line); background: var(--paper); font-size: .9rem; line-height: 1.45; }
 .login-alert--error { border-color: var(--rust); border-left-width: 4px; color: var(--rust); background: #fdf4f0; }
 .login-alert--info { border-color: var(--green); border-left-width: 4px; color: var(--green); background: #f2f6ef; }
-.preview-link { display: inline-block; margin-top: 18px; color: var(--rust); text-decoration: underline; text-underline-offset: 3px; }
+.preview-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 18px; color: var(--rust); text-decoration: underline; text-underline-offset: 3px; }
 fieldset { border: 0; padding: 0; margin: 0; }
 label { display: block; margin-bottom: 7px; font-size: .9rem; font-weight: 600; }
 input { width: 100%; min-height: 47px; margin-bottom: 18px; padding-inline: 14px; background: #fffdf8; border: 1px solid #aeb4a6; border-radius: 5px; }
