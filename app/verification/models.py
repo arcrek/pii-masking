@@ -1,18 +1,18 @@
-"""PII-free data contracts for the independent PDF verification engine (VER-01..VER-03)."""
+"""PII-free data contracts for the independent PDF verification engine (VER-01..VER-06)."""
 
 from __future__ import annotations
 
 import hashlib
 import math
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.contracts.api import VerificationStatus
 from app.contracts.geometry import VisualRect
 
-VERIFIER_VERSION = "1.0.0"
+VERIFIER_VERSION = "2.0.0"
 
 CANONICAL_UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -123,6 +123,85 @@ class CheckResult(BaseModel):
         return self.model_dump(mode="json")
 
 
+class ExpectedPageSpec(BaseModel):
+    """Expected pre-redaction page geometry contract for VER-04 integrity checks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_number: int = Field(..., ge=1)
+    visual_width: float = Field(..., gt=0.0)
+    visual_height: float = Field(..., gt=0.0)
+    rotation: int = Field(default=0)
+    user_unit: float = Field(default=1.0, gt=0.0)
+    cropbox: Optional[Tuple[float, float, float, float]] = None
+    mediabox: Optional[Tuple[float, float, float, float]] = None
+
+    @field_validator("visual_width", "visual_height", "user_unit")
+    @classmethod
+    def _validate_positive_finite(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError("Page dimension and user_unit values must be positive finite floats.")
+        return float(value)
+
+    @field_validator("rotation")
+    @classmethod
+    def _validate_rotation(cls, value: int) -> int:
+        if isinstance(value, bool) or value % 90 != 0:
+            raise ValueError("Page rotation must be a multiple of 90 degrees.")
+        return int(value) % 360
+
+    @field_validator("cropbox", "mediabox")
+    @classmethod
+    def _validate_box(
+        cls, value: Optional[Tuple[float, float, float, float]]
+    ) -> Optional[Tuple[float, float, float, float]]:
+        if value is None:
+            return None
+        if not all(math.isfinite(coord) for coord in value):
+            raise ValueError("PDF box coordinates must be finite.")
+        if value[2] <= value[0] or value[3] <= value[1]:
+            raise ValueError("PDF box must have strictly positive width and height.")
+        return value
+
+
+class RejectedRegionSpec(BaseModel):
+    """PII-free fingerprint of a user-rejected span for VER-06 suppression."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_number: int = Field(..., ge=1)
+    text_sha256: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    region_id: Optional[str] = Field(default=None, max_length=128)
+    canonical_group: Optional[str] = Field(default=None, max_length=64)
+    context_sha256: Optional[str] = Field(
+        default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"
+    )
+    page_content_sha256: Optional[str] = Field(
+        default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"
+    )
+
+    @model_validator(mode="after")
+    def _require_unchanged_content_anchor(self) -> RejectedRegionSpec:
+        if self.context_sha256 is None and self.page_content_sha256 is None:
+            raise ValueError(
+                "RejectedRegionSpec requires context_sha256 or page_content_sha256 "
+                "to prove content is unchanged."
+            )
+        return self
+
+
+class ExtractedPageText(BaseModel):
+    """Transient sandbox-extracted page text payload for parent-side VER-06 rescanning.
+
+    Must never be persisted in VerificationFinding, logs, or VerificationReportORM.details.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_number: int = Field(..., ge=1)
+    text: str = Field(default="")
+
+
 class VerificationSummary(BaseModel):
     """Aggregated PII-free verification summary compatible with VerificationReportORM.details."""
 
@@ -150,6 +229,9 @@ __all__ = [
     "CANONICAL_UUID_RE",
     "VerificationStatus",
     "RedactionTarget",
+    "ExpectedPageSpec",
+    "RejectedRegionSpec",
+    "ExtractedPageText",
     "VerificationFinding",
     "CheckResult",
     "VerificationSummary",

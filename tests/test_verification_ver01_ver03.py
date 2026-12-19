@@ -937,8 +937,9 @@ class TestVerificationRunnerAggregation:
 
         assert summary.overall_status == "PASS"
         assert summary.verifier_version == VERIFIER_VERSION
-        assert set(summary.checks.keys()) == {"VER-01", "VER-03"}
+        assert set(summary.checks.keys()) == {"VER-01", "VER-02", "VER-03"}
         assert summary.checks["VER-01"].status == "PASS"
+        assert summary.checks["VER-02"].status == "PASS"
         assert summary.checks["VER-03"].status == "PASS"
 
         details = summary.to_report_details()
@@ -946,7 +947,7 @@ class TestVerificationRunnerAggregation:
         decoded = json.loads(encoded)
         assert decoded["overall_status"] == "PASS"
         assert decoded["total_leak_count"] == 0
-        assert set(decoded["checks"].keys()) == {"VER-01", "VER-03"}
+        assert set(decoded["checks"].keys()) == {"VER-01", "VER-02", "VER-03"}
 
         # Verify strict compatibility with VerificationReportResponse / VerificationReportORM.
         api_response = VerificationReportResponse(
