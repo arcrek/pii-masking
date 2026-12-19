@@ -69,11 +69,11 @@ Follow this sequence to roll back a faulty release or model checkpoint:
    ```bash
    docker compose --env-file /etc/pii-masking/prod.env stop api worker
    ```
-2. **Check current Alembic revision and downgrade if schema changed:**
+2. **Check current Alembic revision and downgrade if schema changed** (pass `--no-deps` while `postgres` is running so Compose does not re-run the `migrate` service `upgrade head` before each downgrade):
    ```bash
-   docker compose --env-file /etc/pii-masking/prod.env run --rm api alembic current
-   # Only when rolling back a schema migration:
-   docker compose --env-file /etc/pii-masking/prod.env run --rm api alembic downgrade -1
+   docker compose --env-file /etc/pii-masking/prod.env run --rm --no-deps api alembic current
+   # Only when rolling back a schema migration (or specify an explicit target revision):
+   docker compose --env-file /etc/pii-masking/prod.env run --rm --no-deps api alembic downgrade -1
    ```
 3. **Checkout target release tag / commit and verify/restore pinned model checkpoints:**
    ```bash

@@ -142,14 +142,15 @@ class TestPostgres16Integration(unittest.TestCase):
             prune_interval_seconds=3600,
         )
         with SessionLocal() as db:
-            blocked1, att1, _ = limiter_one.reserve_attempt(db, "edge_user", "10.1.1.1")
-            self.assertFalse(blocked1)
-            self.assertEqual(att1, 1)
+            res1 = limiter_one.reserve_attempt(db, "edge_user", "10.1.1.1")
+            self.assertFalse(res1.blocked)
+            self.assertEqual(res1.attempts, 1)
+            self.assertTrue(res1.triggered_lockout)
 
-            blocked2, att2, retry2 = limiter_one.reserve_attempt(db, "edge_user", "10.1.1.1")
-            self.assertTrue(blocked2)
-            self.assertEqual(att2, 1)
-            self.assertIsNotNone(retry2)
+            res2 = limiter_one.reserve_attempt(db, "edge_user", "10.1.1.1")
+            self.assertTrue(res2.blocked)
+            self.assertEqual(res2.attempts, 1)
+            self.assertIsNotNone(res2.retry_after)
 
             # Force lockout expiration in DB and verify should_reset preserves locked_until for max_attempts=1
             user_key = limiter_one._make_key("edge_user", "10.1.1.1")
@@ -158,13 +159,13 @@ class TestPostgres16Integration(unittest.TestCase):
             row.locked_until = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=5)
             db.commit()
 
-            blocked3, att3, _ = limiter_one.reserve_attempt(db, "edge_user", "10.1.1.1")
-            self.assertFalse(blocked3)
-            self.assertEqual(att3, 1)
+            res3 = limiter_one.reserve_attempt(db, "edge_user", "10.1.1.1")
+            self.assertFalse(res3.blocked)
+            self.assertEqual(res3.attempts, 1)
 
-            blocked4, att4, _ = limiter_one.reserve_attempt(db, "edge_user", "10.1.1.1")
-            self.assertTrue(blocked4)
-            self.assertEqual(att4, 1)
+            res4 = limiter_one.reserve_attempt(db, "edge_user", "10.1.1.1")
+            self.assertTrue(res4.blocked)
+            self.assertEqual(res4.attempts, 1)
 
         # 2. Concurrent burst on PostgreSQL 16 (12 threads, max_attempts=5): exact 5 allowed, 7 blocked
         limiter_burst = DbLoginRateLimiter(
@@ -177,8 +178,7 @@ class TestPostgres16Integration(unittest.TestCase):
 
         def _worker(_: int) -> bool:
             with SessionLocal() as thread_db:
-                blocked, _, _ = limiter_burst.reserve_attempt(thread_db, "burst_user", "10.2.2.2")
-                return blocked
+                return limiter_burst.reserve_attempt(thread_db, "burst_user", "10.2.2.2").blocked
 
         with ThreadPoolExecutor(max_workers=12) as pool:
             results = list(pool.map(_worker, range(12)))
@@ -195,17 +195,68 @@ class TestPostgres16Integration(unittest.TestCase):
         )
         with SessionLocal() as db:
             for idx in range(4):
-                blocked, _, _ = limiter_ip.reserve_attempt(db, f"spray_{idx}", "10.3.3.3")
-                self.assertFalse(blocked)
-            blocked_5, _, retry_5 = limiter_ip.reserve_attempt(db, "spray_blocked", "10.3.3.3")
-            self.assertTrue(blocked_5)
-            self.assertIsNotNone(retry_5)
+                res_i = limiter_ip.reserve_attempt(db, f"spray_{idx}", "10.3.3.3")
+                self.assertFalse(res_i.blocked)
+                self.assertEqual(res_i.triggered_lockout, idx == 3)
+            res_5 = limiter_ip.reserve_attempt(db, "spray_blocked", "10.3.3.3")
+            self.assertTrue(res_5.blocked)
+            self.assertIsNotNone(res_5.retry_after)
             blocked_user_row = db.get(
                 LoginRateLimitORM, limiter_ip._make_key("spray_blocked", "10.3.3.3")
             )
             self.assertIsNone(blocked_user_row)
 
-            # 4. Bounded TTL pruning removes expired rows while keeping active locked rows
+            # 4. Boundary valid login at ip_max_attempts (including ip_max_attempts=1) refunds cleanly without locking IP
+            for idx in range(3):
+                r_fail = limiter_ip.reserve_attempt(db, f"nat_fail_{idx}", "10.4.4.4")
+                self.assertFalse(r_fail.blocked)
+            # 4th attempt hits ip_max_attempts boundary, then succeeds -> refunds to 3 and clears locked_until
+            r_boundary = limiter_ip.reserve_attempt(db, "nat_valid_user", "10.4.4.4")
+            self.assertFalse(r_boundary.blocked)
+            self.assertTrue(r_boundary.triggered_lockout)
+            limiter_ip.record_success(db, "nat_valid_user", "10.4.4.4")
+
+            ip_row_after = db.get(LoginRateLimitORM, limiter_ip._make_ip_key("10.4.4.4"))
+            assert ip_row_after is not None
+            self.assertEqual(ip_row_after.attempts, 3)
+            self.assertIsNone(ip_row_after.locked_until)
+
+            # Next valid login from same shared-NAT IP is still allowed and refunds back to 3
+            r_next = limiter_ip.reserve_attempt(db, "nat_other_valid", "10.4.4.4")
+            self.assertFalse(r_next.blocked)
+            limiter_ip.record_success(db, "nat_other_valid", "10.4.4.4")
+
+            # ip_max_attempts=1 valid login immediately deletes IP row without self-lockout
+            limiter_ip_one = DbLoginRateLimiter(
+                max_attempts=5,
+                ip_max_attempts=1,
+                prune_interval_seconds=3600,
+            )
+            r_ip1 = limiter_ip_one.reserve_attempt(db, "solo_valid", "10.5.5.5")
+            self.assertFalse(r_ip1.blocked)
+            limiter_ip_one.record_success(db, "solo_valid", "10.5.5.5")
+            self.assertIsNone(db.get(LoginRateLimitORM, limiter_ip_one._make_ip_key("10.5.5.5")))
+
+        # 5. Concurrent PostgreSQL READ COMMITTED refunds on shared-NAT IP leak zero attempts
+        limiter_nat = DbLoginRateLimiter(
+            max_attempts=5,
+            ip_max_attempts=20,
+            prune_interval_seconds=3600,
+        )
+
+        def _concurrent_valid_login(idx: int) -> None:
+            with SessionLocal() as thread_db:
+                r = limiter_nat.reserve_attempt(thread_db, f"nat_user_{idx}", "10.6.6.6")
+                self.assertFalse(r.blocked)
+                limiter_nat.record_success(thread_db, f"nat_user_{idx}", "10.6.6.6")
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(_concurrent_valid_login, range(8)))
+
+        with SessionLocal() as db:
+            self.assertIsNone(db.get(LoginRateLimitORM, limiter_nat._make_ip_key("10.6.6.6")))
+
+            # 6. Bounded TTL pruning removes expired rows while keeping active locked rows
             stale_ts = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)
             db.add(
                 LoginRateLimitORM(

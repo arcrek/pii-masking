@@ -929,6 +929,11 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
                 f"{hardened_svc} must enforce no-new-privileges:true",
             )
         self.assertEqual(services["migrate"].get("restart"), "no")
+        self.assertIs(services["migrate"].get("healthcheck", {}).get("disable"), True)
+        self.assertIn(
+            "http://localhost:8000/ready",
+            " ".join(services["api"].get("healthcheck", {}).get("test", [])),
+        )
         self.assertEqual(
             services["api"]["depends_on"]["migrate"]["condition"],
             "service_completed_successfully",
@@ -953,6 +958,7 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
             'sudo install -o "$USER" -g "$USER" -m 600 .env.example /etc/pii-masking/prod.env',
             runbook_text,
         )
+        self.assertIn("run --rm --no-deps api alembic downgrade -1", runbook_text)
         self.assertIn("hf_models.py download --model all --force", runbook_text)
         self.assertIn("DEMO_ADMIN_PASSWORD", runbook_text)
         self.assertIn("HEALTHCHECK NONE", runbook_text)

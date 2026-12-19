@@ -774,6 +774,103 @@ class TestPhase02AuthRbacAndApi(unittest.TestCase):
         ):
             _resolve_pg16_url()
 
+    def test_14_rate_limit_ip_refund_boundary_and_per_ip_audit_locked_telemetry(self) -> None:
+        from app.security.auth_db import DbLoginRateLimiter
+
+        engine = _create_test_engine()
+        _seed_two_users_and_docs(engine)
+        app = create_app(config=_build_test_config(), engine=engine)
+
+        with TestClient(app) as client:
+            # 1. Valid login on boundary attempt ip_max_attempts refunds cleanly & does NOT lock IP
+            app.state.rate_limiter = DbLoginRateLimiter(
+                max_attempts=5,
+                ip_max_attempts=4,
+                prune_interval_seconds=3600,
+            )
+            for idx in range(3):
+                fail_res = client.post(
+                    "/api/v1/auth/login",
+                    json={"username": f"wrong_{idx}", "password": "wrong-password"},
+                )
+                self.assertEqual(fail_res.status_code, 401)
+
+            boundary_ok = client.post(
+                "/api/v1/auth/login",
+                json={"username": "alice", "password": "AliceStrongPass!2026"},
+            )
+            self.assertEqual(boundary_ok.status_code, 200)
+
+            with create_session_factory(engine)() as db:
+                ip_row = db.get(
+                    LoginRateLimitORM, app.state.rate_limiter._make_ip_key("testclient")
+                )
+                assert ip_row is not None
+                self.assertEqual(ip_row.attempts, 3)
+                self.assertIsNone(ip_row.locked_until)
+
+            # Shared-NAT second valid login on same IP still succeeds (not locked out)
+            second_ok = client.post(
+                "/api/v1/auth/login",
+                json={"username": "bob", "password": "BobStrongPass!2026"},
+            )
+            self.assertEqual(second_ok.status_code, 200)
+
+            # 4th failed attempt (fresh username) triggers per-IP lockout -> AUTH_LOGIN_FAILED logs locked=True
+            trigger_fail = client.post(
+                "/api/v1/auth/login",
+                json={"username": "fresh_username_hits_ip_cap", "password": "wrong-password"},
+            )
+            self.assertEqual(trigger_fail.status_code, 401)
+
+            with create_session_factory(engine)() as db:
+                failed_audits = (
+                    db.execute(
+                        select(AuditLogORM)
+                        .where(AuditLogORM.action == "AUTH_LOGIN_FAILED")
+                        .order_by(AuditLogORM.timestamp.desc())
+                    )
+                    .scalars()
+                    .all()
+                )
+                self.assertGreaterEqual(len(failed_audits), 4)
+                self.assertTrue(
+                    any(
+                        isinstance(a.metadata_, dict) and a.metadata_.get("locked") is True
+                        for a in failed_audits
+                    )
+                )
+
+            # Next request from same IP is blocked -> 429
+            now_blocked = client.post(
+                "/api/v1/auth/login",
+                json={"username": "alice", "password": "AliceStrongPass!2026"},
+            )
+            self.assertEqual(now_blocked.status_code, 429)
+
+            # 2. ip_max_attempts=1: valid login refunds to 0 and deletes row without locking IP
+            with create_session_factory(engine)() as db:
+                db.query(LoginRateLimitORM).delete()
+                db.commit()
+            app.state.rate_limiter = DbLoginRateLimiter(
+                max_attempts=5,
+                ip_max_attempts=1,
+                prune_interval_seconds=3600,
+            )
+            ok1 = client.post(
+                "/api/v1/auth/login",
+                json={"username": "alice", "password": "AliceStrongPass!2026"},
+            )
+            self.assertEqual(ok1.status_code, 200)
+            ok2 = client.post(
+                "/api/v1/auth/login",
+                json={"username": "bob", "password": "BobStrongPass!2026"},
+            )
+            self.assertEqual(ok2.status_code, 200)
+            with create_session_factory(engine)() as db:
+                self.assertEqual(db.execute(select(LoginRateLimitORM)).scalars().all(), [])
+        engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

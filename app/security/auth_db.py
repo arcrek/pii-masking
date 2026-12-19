@@ -8,7 +8,7 @@ import ipaddress
 import threading
 import time
 import uuid
-from typing import Any, Iterable, Optional, Tuple, cast
+from typing import Any, Iterable, NamedTuple, Optional, Tuple, cast
 
 import jwt
 from fastapi import Request
@@ -106,6 +106,15 @@ def extract_client_ip(request: Request, trusted_proxy_cidrs: Iterable[str] = ())
         if not _is_trusted_proxy(canonical, cidrs):
             return canonical
     return parsed_hops[-1] if parsed_hops else peer_host[:45]
+
+
+class RateLimitReservation(NamedTuple):
+    """Result of an atomic login rate-limit pre-reservation across IP and (username, IP) buckets."""
+
+    blocked: bool
+    attempts: int
+    retry_after: Optional[int]
+    triggered_lockout: bool = False
 
 
 class DbLoginRateLimiter:
@@ -331,14 +340,16 @@ class DbLoginRateLimiter:
         db: Session,
         username: str,
         client_ip: str,
-    ) -> Tuple[bool, int, Optional[int]]:
+    ) -> RateLimitReservation:
         """Atomically enforce per-IP and per-(username, IP) rate-limit budgets before verification.
 
         Returns:
-            (blocked_before_verify, attempt_count, retry_after_seconds)
+            RateLimitReservation(blocked, attempts, retry_after, triggered_lockout)
             - Checks per-IP budget first so username-rotation sprays from a single IP cannot
               create unbounded rows or trigger Argon2id dummy verification once capped.
             - Then reserves the per-(username, IP) slot.
+            - `triggered_lockout` is True when this attempt reached either the per-IP or
+              per-(username, IP) lockout threshold (or was already blocked).
         """
         now = _utc_now()
         self._maybe_prune_expired(db, now)
@@ -353,10 +364,15 @@ class DbLoginRateLimiter:
             now=now,
         )
         if ip_locked:
-            return True, ip_attempts, ip_retry_after
+            return RateLimitReservation(
+                blocked=True,
+                attempts=ip_attempts,
+                retry_after=ip_retry_after,
+                triggered_lockout=True,
+            )
 
         user_key = self._make_key(username, client_ip)
-        return self._reserve_key(
+        user_locked, user_attempts, user_retry_after = self._reserve_key(
             db,
             key=user_key,
             max_attempts=self.max_attempts,
@@ -364,37 +380,60 @@ class DbLoginRateLimiter:
             lockout_seconds=self.lockout_seconds,
             now=now,
         )
+        if user_locked:
+            return RateLimitReservation(
+                blocked=True,
+                attempts=user_attempts,
+                retry_after=user_retry_after,
+                triggered_lockout=True,
+            )
+
+        triggered_lockout = (
+            ip_attempts >= self.ip_max_attempts or user_attempts >= self.max_attempts
+        )
+        return RateLimitReservation(
+            blocked=False,
+            attempts=user_attempts,
+            retry_after=None,
+            triggered_lockout=triggered_lockout,
+        )
 
     def record_success(self, db: Session, username: str, client_ip: str) -> None:
-        """Clear per-(username, IP) failure tracking and refund the single IP attempt slot if unlocked."""
+        """Clear per-(username, IP) failure tracking and atomically refund 1 IP attempt slot.
+
+        Reachable only after `reserve_attempt()` reserved 1 slot on an unlocked IP.
+        Decrements `attempts` first in a single atomic UPDATE (clearing `locked_until`
+        whenever `attempts - 1 < ip_max_attempts` so a valid login on the boundary
+        attempt never locks out a shared-NAT IP, and eliminating PostgreSQL READ COMMITTED
+        concurrent refund drops), then deletes rows whose counter reached 0.
+        """
         user_key = self._make_key(username, client_ip)
         ip_key = self._make_ip_key(client_ip)
-        now = _utc_now()
-        now_sql = _dialect_timestamp(db, now)
 
         def _apply_success() -> None:
             db.execute(delete(LoginRateLimitORM).where(LoginRateLimitORM.key == user_key))
-            # Refund only this successful request's IP attempt when not locked so valid logins
-            # do not accumulate toward IP lockout, while preventing attackers from resetting prior failures.
-            unlocked_cond = or_(
-                LoginRateLimitORM.locked_until.is_(None),
-                LoginRateLimitORM.locked_until <= now_sql,
-            )
-            db.execute(
-                delete(LoginRateLimitORM).where(
-                    LoginRateLimitORM.key == ip_key,
-                    LoginRateLimitORM.attempts <= 1,
-                    unlocked_cond,
-                )
-            )
             db.execute(
                 update(LoginRateLimitORM)
                 .where(
                     LoginRateLimitORM.key == ip_key,
-                    LoginRateLimitORM.attempts > 1,
-                    unlocked_cond,
+                    LoginRateLimitORM.attempts > 0,
                 )
-                .values(attempts=LoginRateLimitORM.attempts - 1)
+                .values(
+                    attempts=LoginRateLimitORM.attempts - 1,
+                    locked_until=case(
+                        (
+                            LoginRateLimitORM.attempts - 1 < self.ip_max_attempts,
+                            None,
+                        ),
+                        else_=LoginRateLimitORM.locked_until,
+                    ),
+                )
+            )
+            db.execute(
+                delete(LoginRateLimitORM).where(
+                    LoginRateLimitORM.key == ip_key,
+                    LoginRateLimitORM.attempts <= 0,
+                )
             )
             db.commit()
 
