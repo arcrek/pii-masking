@@ -283,12 +283,16 @@ class TestPhase02AuthRbacAndApi(unittest.TestCase):
             )
             self.assertEqual(still_locked.status_code, 429)
 
-        # Verify DB row exists in login_rate_limits
+        # Verify DB rows exist in login_rate_limits (per-user+IP locked at 5 + per-IP bucket)
         with create_session_factory(engine)() as db:
             rl_rows = db.execute(select(LoginRateLimitORM)).scalars().all()
-            self.assertEqual(len(rl_rows), 1)
-            self.assertEqual(rl_rows[0].attempts, 5)
-            self.assertIsNotNone(rl_rows[0].locked_until)
+            user_rows = [r for r in rl_rows if r.key.startswith("u:")]
+            ip_rows = [r for r in rl_rows if r.key.startswith("ip:")]
+            self.assertEqual(len(user_rows), 1)
+            self.assertEqual(user_rows[0].attempts, 5)
+            self.assertIsNotNone(user_rows[0].locked_until)
+            self.assertEqual(len(ip_rows), 1)
+            self.assertGreaterEqual(ip_rows[0].attempts, 5)
 
     def test_05_csrf_origin_and_sec_fetch_site_blocking(self) -> None:
         engine = _create_test_engine()
@@ -405,17 +409,22 @@ class TestPhase02AuthRbacAndApi(unittest.TestCase):
         self.assertFalse(dev_empty.cookie_secure)
         self.assertIn("http://localhost:5173", dev_empty.allowed_origins)
 
-        # 4. Migration 0002 FK indexes exist in both ORM Base.metadata and SQL_SCHEMA_DDL
+        # 4. Migration 0002 & 0003 FK indexes exist in both ORM Base.metadata and SQL_SCHEMA_DDL
         expected_indexes = {
-            "sessions": "idx_sessions_user_id",
-            "documents": "idx_documents_owner_deleted",
-            "review_regions": "idx_review_regions_revision_id",
-            "jobs": "idx_jobs_document_id",
+            "sessions": ("idx_sessions_user_id",),
+            "documents": ("idx_documents_owner_deleted",),
+            "review_regions": ("idx_review_regions_revision_id",),
+            "jobs": ("idx_jobs_document_id",),
+            "verification_reports": (
+                "idx_verification_reports_doc_rev",
+                "idx_verification_reports_export_id",
+            ),
         }
-        for table_name, index_name in expected_indexes.items():
+        for table_name, index_names in expected_indexes.items():
             table_index_names = {idx.name for idx in Base.metadata.tables[table_name].indexes}
-            self.assertIn(index_name, table_index_names)
-            self.assertIn(index_name, SQL_SCHEMA_DDL)
+            for index_name in index_names:
+                self.assertIn(index_name, table_index_names)
+                self.assertIn(index_name, SQL_SCHEMA_DDL)
 
     def test_11_concurrent_login_burst_atomic_rate_limit_and_multi_xff_header(self) -> None:
         # 1. Multi-header X-Forwarded-For behind trusted proxy selects proxy-appended IP
@@ -641,6 +650,226 @@ class TestPhase02AuthRbacAndApi(unittest.TestCase):
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     top = node.module.split(".")[0]
                     self.assertNotIn(top, ("fitz", "pymupdf"), f"Forbidden import in {py_file}")
+
+    def test_13_ready_schema_gate_non_ascii_csrf_per_ip_budget_and_pruning(self) -> None:
+        import datetime
+        import os
+        from unittest import mock
+
+        from app.security.auth_db import DbLoginRateLimiter
+        from tests.test_pg16_integration import _resolve_pg16_url
+
+        # 1. /ready returns 503 schema_not_ready on an empty DB without core tables
+        empty_engine = create_db_engine("sqlite:///:memory:")
+        app_empty = create_app(config=_build_test_config(), engine=empty_engine)
+        with TestClient(app_empty) as client:
+            not_ready = client.get("/ready")
+            self.assertEqual(not_ready.status_code, 503)
+            self.assertEqual(
+                not_ready.json(), {"status": "not_ready", "database": "schema_not_ready"}
+            )
+            Base.metadata.create_all(empty_engine)
+            now_ready = client.get("/ready")
+            self.assertEqual(now_ready.status_code, 200)
+            self.assertEqual(now_ready.json(), {"status": "ready", "database": "ok"})
+        empty_engine.dispose()
+
+        # 2. Non-ASCII raw latin-1 CSRF cookie/header returns JSON 403 CSRF_VALIDATION_FAILED (never 500)
+        import asyncio
+        import json
+
+        engine = _create_test_engine()
+        _seed_two_users_and_docs(engine)
+        app = create_app(config=_build_test_config(), engine=engine)
+        with TestClient(app) as client:
+            login_res = client.post(
+                "/api/v1/auth/login",
+                json={"username": "alice", "password": "AliceStrongPass!2026"},
+            )
+            self.assertEqual(login_res.status_code, 200)
+            access_cookie = client.cookies.get("access_token")
+            assert access_cookie is not None
+
+            captured: list[dict] = []
+
+            async def _recv():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def _send(msg):
+                captured.append(msg)
+
+            raw_scope = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "http",
+                "path": "/api/v1/auth/logout",
+                "raw_path": b"/api/v1/auth/logout",
+                "query_string": b"",
+                "client": ("127.0.0.1", 50000),
+                "server": ("testserver", 80),
+                "headers": [
+                    (b"host", b"testserver"),
+                    (b"cookie", f"access_token={access_cookie}; csrf_token=".encode("ascii") + b"t\xe9st-non-ascii"),
+                    (b"x-csrf-token", b"t\xe9st-non-ascii"),
+                ],
+                "app": app,
+            }
+            asyncio.run(app(raw_scope, _recv, _send))
+            start_msg = next(m for m in captured if m["type"] == "http.response.start")
+            body_bytes = b"".join(m.get("body", b"") for m in captured if m["type"] == "http.response.body")
+            self.assertEqual(start_msg["status"], 403)
+            self.assertEqual(json.loads(body_bytes.decode("utf-8"))["error_code"], "CSRF_VALIDATION_FAILED")
+
+            # 3. Per-IP rate limit blocks rotating random usernames from one IP and caps DB rows
+            app.state.rate_limiter = DbLoginRateLimiter(
+                max_attempts=5,
+                window_seconds=300,
+                lockout_seconds=900,
+                ip_max_attempts=4,
+                prune_interval_seconds=3600,
+            )
+            for idx in range(4):
+                res = client.post(
+                    "/api/v1/auth/login",
+                    json={"username": f"random_user_{idx}", "password": "wrong-password"},
+                )
+                self.assertEqual(res.status_code, 401)
+            blocked = client.post(
+                "/api/v1/auth/login",
+                json={"username": "random_user_5", "password": "wrong-password"},
+            )
+            self.assertEqual(blocked.status_code, 429)
+            self.assertEqual(blocked.json()["error_code"], "TOO_MANY_ATTEMPTS")
+
+        with create_session_factory(engine)() as db:
+            limiter = app.state.rate_limiter
+            self.assertIsNone(
+                db.get(LoginRateLimitORM, limiter._make_key("random_user_5", "testclient"))
+            )
+            # 4. Bounded TTL pruning deletes expired rows while retaining active locked rows
+            stale_ts = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)
+            db.add(
+                LoginRateLimitORM(
+                    key="u:stale-entry-to-prune",
+                    attempts=2,
+                    locked_until=None,
+                    last_attempt_at=stale_ts,
+                )
+            )
+            db.commit()
+            pruned = limiter.prune_expired(db)
+            self.assertGreaterEqual(pruned, 1)
+            self.assertIsNone(db.get(LoginRateLimitORM, "u:stale-entry-to-prune"))
+            self.assertIsNotNone(
+                db.get(LoginRateLimitORM, limiter._make_ip_key("testclient"))
+            )
+        engine.dispose()
+
+        # 5. REQUIRE_PG16_TESTS=1 with missing TEST_DATABASE_URL MUST fail hard (never silently skip)
+        with (
+            mock.patch.dict(os.environ, {"REQUIRE_PG16_TESTS": "1", "TEST_DATABASE_URL": ""}, clear=False),
+            self.assertRaises(AssertionError),
+        ):
+            _resolve_pg16_url()
+
+    def test_14_rate_limit_ip_refund_boundary_and_per_ip_audit_locked_telemetry(self) -> None:
+        from app.security.auth_db import DbLoginRateLimiter
+
+        engine = _create_test_engine()
+        _seed_two_users_and_docs(engine)
+        app = create_app(config=_build_test_config(), engine=engine)
+
+        with TestClient(app) as client:
+            # 1. Valid login on boundary attempt ip_max_attempts refunds cleanly & does NOT lock IP
+            app.state.rate_limiter = DbLoginRateLimiter(
+                max_attempts=5,
+                ip_max_attempts=4,
+                prune_interval_seconds=3600,
+            )
+            for idx in range(3):
+                fail_res = client.post(
+                    "/api/v1/auth/login",
+                    json={"username": f"wrong_{idx}", "password": "wrong-password"},
+                )
+                self.assertEqual(fail_res.status_code, 401)
+
+            boundary_ok = client.post(
+                "/api/v1/auth/login",
+                json={"username": "alice", "password": "AliceStrongPass!2026"},
+            )
+            self.assertEqual(boundary_ok.status_code, 200)
+
+            with create_session_factory(engine)() as db:
+                ip_row = db.get(
+                    LoginRateLimitORM, app.state.rate_limiter._make_ip_key("testclient")
+                )
+                assert ip_row is not None
+                self.assertEqual(ip_row.attempts, 3)
+                self.assertIsNone(ip_row.locked_until)
+
+            # Shared-NAT second valid login on same IP still succeeds (not locked out)
+            second_ok = client.post(
+                "/api/v1/auth/login",
+                json={"username": "bob", "password": "BobStrongPass!2026"},
+            )
+            self.assertEqual(second_ok.status_code, 200)
+
+            # 4th failed attempt (fresh username) triggers per-IP lockout -> AUTH_LOGIN_FAILED logs locked=True
+            trigger_fail = client.post(
+                "/api/v1/auth/login",
+                json={"username": "fresh_username_hits_ip_cap", "password": "wrong-password"},
+            )
+            self.assertEqual(trigger_fail.status_code, 401)
+
+            with create_session_factory(engine)() as db:
+                failed_audits = (
+                    db.execute(
+                        select(AuditLogORM)
+                        .where(AuditLogORM.action == "AUTH_LOGIN_FAILED")
+                        .order_by(AuditLogORM.timestamp.desc())
+                    )
+                    .scalars()
+                    .all()
+                )
+                self.assertGreaterEqual(len(failed_audits), 4)
+                self.assertTrue(
+                    any(
+                        isinstance(a.metadata_, dict) and a.metadata_.get("locked") is True
+                        for a in failed_audits
+                    )
+                )
+
+            # Next request from same IP is blocked -> 429
+            now_blocked = client.post(
+                "/api/v1/auth/login",
+                json={"username": "alice", "password": "AliceStrongPass!2026"},
+            )
+            self.assertEqual(now_blocked.status_code, 429)
+
+            # 2. ip_max_attempts=1: valid login refunds to 0 and deletes row without locking IP
+            with create_session_factory(engine)() as db:
+                db.query(LoginRateLimitORM).delete()
+                db.commit()
+            app.state.rate_limiter = DbLoginRateLimiter(
+                max_attempts=5,
+                ip_max_attempts=1,
+                prune_interval_seconds=3600,
+            )
+            ok1 = client.post(
+                "/api/v1/auth/login",
+                json={"username": "alice", "password": "AliceStrongPass!2026"},
+            )
+            self.assertEqual(ok1.status_code, 200)
+            ok2 = client.post(
+                "/api/v1/auth/login",
+                json={"username": "bob", "password": "BobStrongPass!2026"},
+            )
+            self.assertEqual(ok2.status_code, 200)
+            with create_session_factory(engine)() as db:
+                self.assertEqual(db.execute(select(LoginRateLimitORM)).scalars().all(), [])
+        engine.dispose()
 
 
 if __name__ == "__main__":

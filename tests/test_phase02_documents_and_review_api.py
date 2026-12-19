@@ -853,7 +853,7 @@ class TestDocumentsAndReviewApi(unittest.TestCase):
                     manual_to_auto.json()["error_code"], "INVALID_REGION_STATUS_TRANSITION"
                 )
 
-                # 6. Retry queues ANALYZE job; marking all pages reviewed and locking MUST be blocked -> 409
+                # 6. Retry queues ANALYZE job; BOTH PATCH /review and POST /review/lock MUST be blocked -> 409
                 retry_res = client.post(
                     f"/api/v1/documents/{doc_id}/pages/2/retry",
                     headers={CSRF_HEADER_NAME: csrf},
@@ -861,6 +861,82 @@ class TestDocumentsAndReviewApi(unittest.TestCase):
                 self.assertEqual(retry_res.status_code, 200)
                 retry_data = retry_res.json()
                 retry_auto = next(r for r in retry_data["regions"] if r["provenance"] == "auto")
+
+                patch_while_queued = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": retry_data["revision_no"],
+                        "reviewed_pages": {"1": True, "2": True},
+                        "regions": [
+                            {
+                                "region_id": retry_auto["region_id"],
+                                "page_number": 1,
+                                "status": "ACCEPTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(patch_while_queued.status_code, 409)
+                self.assertEqual(
+                    patch_while_queued.json()["error_code"], "ANALYSIS_ALREADY_IN_PROGRESS"
+                )
+
+                lock_while_queued = client.post(
+                    f"/api/v1/documents/{doc_id}/review/lock",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={"expected_revision_no": retry_data["revision_no"]},
+                )
+                self.assertEqual(lock_while_queued.status_code, 409)
+                self.assertEqual(
+                    lock_while_queued.json()["error_code"], "ANALYSIS_ALREADY_IN_PROGRESS"
+                )
+
+                # Mark job RUNNING -> still blocked with 409 on both PATCH and LOCK
+                with create_session_factory(engine)() as db:
+                    job = db.execute(select(JobORM).where(JobORM.document_id == doc_id)).scalar_one()
+                    job.status = "RUNNING"
+                    db.commit()
+
+                patch_while_running = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": retry_data["revision_no"],
+                        "reviewed_pages": {"1": True, "2": True},
+                        "regions": [
+                            {
+                                "region_id": retry_auto["region_id"],
+                                "page_number": 1,
+                                "status": "ACCEPTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(patch_while_running.status_code, 409)
+                self.assertEqual(
+                    patch_while_running.json()["error_code"], "ANALYSIS_ALREADY_IN_PROGRESS"
+                )
+
+                lock_while_running = client.post(
+                    f"/api/v1/documents/{doc_id}/review/lock",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={"expected_revision_no": retry_data["revision_no"]},
+                )
+                self.assertEqual(lock_while_running.status_code, 409)
+                self.assertEqual(
+                    lock_while_running.json()["error_code"], "ANALYSIS_ALREADY_IN_PROGRESS"
+                )
+
+                # Once job SUCCEEDED -> PATCH marks page 2 reviewed and LOCK succeeds
+                with create_session_factory(engine)() as db:
+                    job = db.execute(select(JobORM).where(JobORM.document_id == doc_id)).scalar_one()
+                    job.status = "SUCCEEDED"
+                    db.commit()
 
                 mark_reviewed = client.patch(
                     f"/api/v1/documents/{doc_id}/review",
@@ -881,38 +957,6 @@ class TestDocumentsAndReviewApi(unittest.TestCase):
                 )
                 self.assertEqual(mark_reviewed.status_code, 200)
 
-                lock_while_queued = client.post(
-                    f"/api/v1/documents/{doc_id}/review/lock",
-                    headers={CSRF_HEADER_NAME: csrf},
-                    json={"expected_revision_no": mark_reviewed.json()["revision_no"]},
-                )
-                self.assertEqual(lock_while_queued.status_code, 409)
-                self.assertEqual(
-                    lock_while_queued.json()["error_code"], "ANALYSIS_ALREADY_IN_PROGRESS"
-                )
-
-                # Mark job RUNNING -> still blocked with 409
-                with create_session_factory(engine)() as db:
-                    job = db.execute(select(JobORM).where(JobORM.document_id == doc_id)).scalar_one()
-                    job.status = "RUNNING"
-                    db.commit()
-
-                lock_while_running = client.post(
-                    f"/api/v1/documents/{doc_id}/review/lock",
-                    headers={CSRF_HEADER_NAME: csrf},
-                    json={"expected_revision_no": mark_reviewed.json()["revision_no"]},
-                )
-                self.assertEqual(lock_while_running.status_code, 409)
-                self.assertEqual(
-                    lock_while_running.json()["error_code"], "ANALYSIS_ALREADY_IN_PROGRESS"
-                )
-
-                # Once job SUCCEEDED -> lock succeeds
-                with create_session_factory(engine)() as db:
-                    job = db.execute(select(JobORM).where(JobORM.document_id == doc_id)).scalar_one()
-                    job.status = "SUCCEEDED"
-                    db.commit()
-
                 lock_after_done = client.post(
                     f"/api/v1/documents/{doc_id}/review/lock",
                     headers={CSRF_HEADER_NAME: csrf},
@@ -920,6 +964,311 @@ class TestDocumentsAndReviewApi(unittest.TestCase):
                 )
                 self.assertEqual(lock_after_done.status_code, 200)
                 self.assertEqual(lock_after_done.json()["revision_status"], "LOCKED")
+
+    def test_09_issue40_lock_completeness_entity_id_immutability_preauth_and_pagination(self) -> None:
+        from app.security.csrf import CSRF_COOKIE_NAME, SESSION_COOKIE_NAME
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            app, engine, storage_root, temp_dir = _create_app_with_storage(tmp_dir, max_file_size_mb=1)
+            doc_id = _seed_analyzed_doc(engine, storage_root)
+
+            # Seed page warnings + a second SCANNED_FLATTENED doc + a PENDING_INTAKE doc + a REJECTED doc
+            with create_session_factory(engine)() as db:
+                pg1 = db.get(DocumentPageORM, "pg-001")
+                assert pg1 is not None
+                pg1.warnings = ["LOW_CONTRAST_SCAN"]
+
+                db.add_all(
+                    [
+                        DocumentORM(
+                            id="doc-incomplete",
+                            owner_id="u-alice-001",
+                            original_filename="partial.pdf",
+                            file_size_bytes=1024,
+                            sha256_checksum="b" * 64,
+                            status="ANALYZED",
+                            page_count=2,
+                            storage_path=str(storage_root / "originals" / "doc-incomplete.pdf"),
+                        ),
+                        DocumentPageORM(
+                            id="pg-inc-1",
+                            document_id="doc-incomplete",
+                            page_number=1,
+                            classification="SCANNED_FLATTENED",
+                            quality="OK",
+                            unrot_width=595.0,
+                            unrot_height=842.0,
+                            visual_width=595.0,
+                            visual_height=842.0,
+                            rotation_deg=0,
+                            has_untrusted_ocr_layer=False,
+                        ),
+                        ReviewRevisionORM(
+                            id="rev-inc-1",
+                            document_id="doc-incomplete",
+                            revision_no=1,
+                            status="DRAFT",
+                            reviewed_pages={"1": True},
+                        ),
+                        DocumentORM(
+                            id="doc-pending",
+                            owner_id="u-alice-001",
+                            original_filename="pending.pdf",
+                            file_size_bytes=1024,
+                            sha256_checksum="c" * 64,
+                            status="PENDING_INTAKE",
+                            page_count=0,
+                            storage_path=str(storage_root / "originals" / "doc-pending.pdf"),
+                        ),
+                        DocumentORM(
+                            id="doc-rejected",
+                            owner_id="u-alice-001",
+                            original_filename="rejected.pdf",
+                            file_size_bytes=1024,
+                            sha256_checksum="f" * 64,
+                            status="REJECTED",
+                            page_count=0,
+                            storage_path=str(storage_root / "originals" / "doc-rejected.pdf"),
+                        ),
+                    ]
+                )
+                db.commit()
+
+            with TestClient(app) as client:
+                csrf = _login(client, "alice", "AliceStrongPass!2026")
+
+                # 1. Critical lock completeness: missing page 2 of page_count=2 MUST fail with 422
+                lock_incomplete = client.post(
+                    "/api/v1/documents/doc-incomplete/review/lock",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={"expected_revision_no": 1},
+                )
+                self.assertEqual(lock_incomplete.status_code, 422)
+                self.assertEqual(
+                    lock_incomplete.json()["error_code"], "LOCK_PRECONDITION_FAILED"
+                )
+
+                # Non-ANALYZED status with complete pages MUST also fail lock -> 422
+                with create_session_factory(engine)() as db:
+                    d_inc = db.get(DocumentORM, "doc-incomplete")
+                    assert d_inc is not None
+                    d_inc.status = "PENDING_INTAKE"
+                    d_inc.page_count = 1
+                    db.commit()
+                lock_non_analyzed = client.post(
+                    "/api/v1/documents/doc-incomplete/review/lock",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={"expected_revision_no": 1},
+                )
+                self.assertEqual(lock_non_analyzed.status_code, 422)
+                self.assertEqual(
+                    lock_non_analyzed.json()["error_code"], "LOCK_PRECONDITION_FAILED"
+                )
+
+                # 2. PATCH /review blocked on PENDING_INTAKE and REJECTED documents -> 422
+                for bad_doc_id in ("doc-pending", "doc-rejected"):
+                    bad_patch = client.patch(
+                        f"/api/v1/documents/{bad_doc_id}/review",
+                        headers={CSRF_HEADER_NAME: csrf},
+                        json={"regions": []},
+                    )
+                    self.assertEqual(bad_patch.status_code, 422)
+                    self.assertEqual(
+                        bad_patch.json()["error_code"], "REVIEW_PRECONDITION_FAILED"
+                    )
+
+                # 3. GET /review exposes warnings & read-only entity_id
+                rev1 = client.get(f"/api/v1/documents/{doc_id}/review").json()
+                self.assertEqual(rev1["pages"][0]["warnings"], ["LOW_CONTRAST_SCAN"])
+                self.assertEqual(rev1["regions"][0]["entity_id"], "ent-001")
+
+                # 4. Auto region cannot change page_number or visual_rects -> 422 AUTO_REGION_IMMUTABLE
+                move_page = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": 1,
+                        "regions": [
+                            {
+                                "region_id": "reg-001",
+                                "page_number": 2,
+                                "status": "ACCEPTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(move_page.status_code, 422)
+                self.assertEqual(move_page.json()["error_code"], "AUTO_REGION_IMMUTABLE")
+
+                resize_auto = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": 1,
+                        "regions": [
+                            {
+                                "region_id": "reg-001",
+                                "page_number": 1,
+                                "status": "ACCEPTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[10.0, 10.0, 300.0, 200.0]],
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(resize_auto.status_code, 422)
+                self.assertEqual(resize_auto.json()["error_code"], "AUTO_REGION_IMMUTABLE")
+
+                # 5. Client can correlate auto region across revisions using stable entity_id
+                save_by_entity = client.patch(
+                    f"/api/v1/documents/{doc_id}/review",
+                    headers={CSRF_HEADER_NAME: csrf},
+                    json={
+                        "expected_revision_no": 1,
+                        "reviewed_pages": {"1": True, "2": True},
+                        "regions": [
+                            {
+                                "region_id": "ent-001",
+                                "page_number": 1,
+                                "status": "ACCEPTED",
+                                "canonical_group": "ID_NUMBER",
+                                "visual_rects": [[50.0, 100.0, 200.0, 120.0]],
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(save_by_entity.status_code, 200)
+                self.assertEqual(save_by_entity.json()["regions"][0]["entity_id"], "ent-001")
+
+                # 6. GET /documents pagination + SCANNED_FLATTENED -> SCANNED
+                all_docs = client.get("/api/v1/documents").json()["documents"]
+                self.assertEqual(len(all_docs), 4)
+                inc_entry = next(d for d in all_docs if d["document_id"] == "doc-incomplete")
+                self.assertEqual(inc_entry["page_type"], "SCANNED")
+
+                page1_docs = client.get("/api/v1/documents?limit=2&offset=0").json()["documents"]
+                page2_docs = client.get("/api/v1/documents?limit=2&offset=2").json()["documents"]
+                self.assertEqual(len(page1_docs), 2)
+                self.assertEqual(len(page2_docs), 2)
+                self.assertEqual(
+                    {d["document_id"] for d in page1_docs} | {d["document_id"] for d in page2_docs},
+                    {d["document_id"] for d in all_docs},
+                )
+
+                # 7. Upload preauth checks Origin, Sec-Fetch-Site, non-ASCII CSRF, revoked session & inactive user BEFORE spooling
+                bad_origin = client.post(
+                    "/api/v1/documents",
+                    content=b"X" * (3 * 1024 * 1024),
+                    headers={
+                        CSRF_HEADER_NAME: csrf,
+                        "Origin": "https://evil.example",
+                        "Content-Type": "multipart/form-data; boundary=abc",
+                    },
+                )
+                self.assertEqual(bad_origin.status_code, 403)
+                self.assertEqual(bad_origin.json()["error_code"], "CSRF_ORIGIN_REJECTED")
+                self.assertEqual(list(temp_dir.glob("*")), [])
+
+                bad_sfs = client.post(
+                    "/api/v1/documents",
+                    content=b"X" * (3 * 1024 * 1024),
+                    headers={
+                        CSRF_HEADER_NAME: csrf,
+                        "Sec-Fetch-Site": "cross-site",
+                        "Content-Type": "multipart/form-data; boundary=abc",
+                    },
+                )
+                self.assertEqual(bad_sfs.status_code, 403)
+                self.assertEqual(bad_sfs.json()["error_code"], "CSRF_ORIGIN_REJECTED")
+
+                # Non-ASCII raw latin-1 CSRF on upload preauth returns 403 JSON (not plain-text 500)
+                import asyncio
+                import json
+
+                saved_access = client.cookies.get(SESSION_COOKIE_NAME)
+                assert saved_access is not None
+                captured_upload: list[dict] = []
+
+                async def _recv_upload():
+                    return {"type": "http.request", "body": b"", "more_body": False}
+
+                async def _send_upload(msg):
+                    captured_upload.append(msg)
+
+                non_ascii_scope = {
+                    "type": "http",
+                    "asgi": {"version": "3.0"},
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": "/api/v1/documents",
+                    "raw_path": b"/api/v1/documents",
+                    "query_string": b"",
+                    "client": ("127.0.0.1", 50000),
+                    "server": ("testserver", 80),
+                    "headers": [
+                        (b"host", b"testserver"),
+                        (
+                            b"cookie",
+                            f"{SESSION_COOKIE_NAME}={saved_access}; {CSRF_COOKIE_NAME}=".encode("ascii")
+                            + b"bad-\xe9",
+                        ),
+                        (b"x-csrf-token", b"bad-\xe9"),
+                        (b"content-type", b"multipart/form-data; boundary=abc"),
+                    ],
+                    "app": app,
+                }
+                asyncio.run(app(non_ascii_scope, _recv_upload, _send_upload))
+                start_msg = next(m for m in captured_upload if m["type"] == "http.response.start")
+                body_bytes = b"".join(
+                    m.get("body", b"") for m in captured_upload if m["type"] == "http.response.body"
+                )
+                self.assertEqual(start_msg["status"], 403)
+                self.assertEqual(
+                    json.loads(body_bytes.decode("utf-8"))["error_code"],
+                    "CSRF_VALIDATION_FAILED",
+                )
+
+                # Logout revokes session; replaying old unexpired JWT + CSRF MUST fail 401 BEFORE spooling
+                logout_res = client.post(
+                    "/api/v1/auth/logout",
+                    headers={CSRF_HEADER_NAME: csrf},
+                )
+                self.assertEqual(logout_res.status_code, 204)
+                with TestClient(app) as replay_client:
+                    revoked_upload = replay_client.post(
+                        "/api/v1/documents",
+                        content=b"X" * (3 * 1024 * 1024),
+                        headers={
+                            "Cookie": f"{SESSION_COOKIE_NAME}={saved_access}; {CSRF_COOKIE_NAME}={csrf}",
+                            CSRF_HEADER_NAME: csrf,
+                            "Content-Type": "multipart/form-data; boundary=abc",
+                        },
+                    )
+                    self.assertEqual(revoked_upload.status_code, 401)
+                    self.assertEqual(revoked_upload.json()["error_code"], "SESSION_REVOKED")
+                    self.assertEqual(list(temp_dir.glob("*")), [])
+
+                # Inactive user with valid session JWT MUST fail 401 BEFORE spooling
+                csrf2 = _login(client, "alice", "AliceStrongPass!2026")
+                with create_session_factory(engine)() as db:
+                    alice_row = db.get(UserORM, "u-alice-001")
+                    assert alice_row is not None
+                    alice_row.is_active = False
+                    db.commit()
+                inactive_upload = client.post(
+                    "/api/v1/documents",
+                    content=b"X" * (3 * 1024 * 1024),
+                    headers={
+                        CSRF_HEADER_NAME: csrf2,
+                        "Content-Type": "multipart/form-data; boundary=abc",
+                    },
+                )
+                self.assertEqual(inactive_upload.status_code, 401)
+                self.assertEqual(inactive_upload.json()["error_code"], "USER_INACTIVE")
+                self.assertEqual(list(temp_dir.glob("*")), [])
 
 
 if __name__ == "__main__":
