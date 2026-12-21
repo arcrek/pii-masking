@@ -279,7 +279,7 @@ function normalizeHttpDoc(payload) {
   }
 }
 
-export async function listReviewDocuments() {
+export async function listReviewDocuments({ signal } = {}) {
   if (isMockMode()) {
     const store = await getMockStore()
     return Array.from(store.values()).map((doc) => ({
@@ -289,7 +289,7 @@ export async function listReviewDocuments() {
       pageCount: doc.pages.length,
     }))
   }
-  const data = await apiRequest('/api/v1/documents')
+  const data = await apiRequest('/api/v1/documents', { signal })
   const rawList = Array.isArray(data?.documents)
     ? data.documents
     : Array.isArray(data)
@@ -501,17 +501,6 @@ export async function listDocumentJobs(docId, { signal } = {}) {
   const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/jobs`, { signal })
   const rawJobs = Array.isArray(data?.jobs) ? data.jobs : Array.isArray(data) ? data : []
   return rawJobs.map(normalizeJob)
-}
-
-export async function getDocumentJob(docId, jobId, { signal } = {}) {
-  assertSafeDocId(docId)
-  assertSafeDocId(jobId, 'tác vụ')
-  if (isMockMode()) return null
-  const data = await apiRequest(
-    `/api/v1/documents/${encodeURIComponent(docId)}/jobs/${encodeURIComponent(jobId)}`,
-    { signal },
-  )
-  return normalizeJob(data)
 }
 
 export async function triggerDocumentExport(docId, { revisionNo, idempotencyKey } = {}) {
