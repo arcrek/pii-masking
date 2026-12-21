@@ -29,7 +29,7 @@
 
 - [x] Cập nhật `.preview-link` trong `frontend/login/styles.css`.
 - [x] Thêm unit test exact MIME trong `frontend/unit/apiClient.test.js`.
-- [x] Thêm Playwright E2E cho real polling transition (`RUNNING` → `SUCCEEDED`), `CANCELLED`, `DOCUMENT_NOT_FOUND`, cross-doc DLP isolation, và export-level 404 trong `frontend/tests/api-errors.spec.js`.
+- [x] Thêm Playwright E2E cho real polling transition (`RUNNING` → `SUCCEEDED`), `CANCELLED`, `DOCUMENT_NOT_FOUND`, cross-doc DLP isolation, export-level 404, và các ca hồi quy re-review (`Test A`–`Test D`, commit `de20bb0`) trong `frontend/tests/api-errors.spec.js`.
 
 ## Success Criteria
 
