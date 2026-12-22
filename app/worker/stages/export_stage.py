@@ -88,6 +88,7 @@ RedactionCmdBuilder = Callable[
 class _ExportSnapshot:
     revision_id: str
     revision_no: int
+    model_version: str
     redaction_plan: Dict[str, Any]
     verif_targets: List[Dict[str, Any]]
     rejected_hashes_by_page: Dict[int, Set[str]]
@@ -145,6 +146,7 @@ def _load_export_snapshot(
     *,
     document_id: str,
     target_rev_no: int,
+    default_model_version: str,
 ) -> _ExportSnapshot:
     """Load and validate the target LOCKED revision, regions, and page geometry contracts."""
     latest_rev = _load_latest_revision(db, document_id)
@@ -269,9 +271,14 @@ def _load_export_snapshot(
         "page_contracts": page_contracts,
     }
 
+    rev_model_version = (
+        str(latest_rev.model_version or "").strip() or str(default_model_version)
+    )[:32]
+
     return _ExportSnapshot(
         revision_id=str(latest_rev.id),
         revision_no=int(latest_rev.revision_no),
+        model_version=rev_model_version,
         redaction_plan=redaction_plan,
         verif_targets=verif_targets,
         rejected_hashes_by_page=rejected_hashes_by_page,
@@ -529,6 +536,7 @@ def handle_export(
             db,
             document_id=ctx.document_id,
             target_rev_no=target_rev_no,
+            default_model_version=ctx.config.default_ner_version,
         )
 
     plan_json_path = ctx.staging_dir / "redaction_plan.json"
@@ -671,6 +679,12 @@ def handle_export(
             "VERIFICATION_FAILED" if overall_status == "FAIL" else "VERIFICATION_INCONCLUSIVE"
         )
         audit_action = terminal_code
+        report_id = str(uuid.uuid4())
+        failed_checks = sorted(
+            code
+            for code, payload in checks_dict.items()
+            if _normalize_status(payload.get("status")) != "PASS"
+        )
 
         with ctx.session_factory() as db:
             now, _ = _cas_update_owned_job(
@@ -686,7 +700,7 @@ def handle_export(
             )
             db.add(
                 VerificationReportORM(
-                    id=str(uuid.uuid4()),
+                    id=report_id,
                     export_id=None,
                     document_id=ctx.document_id,
                     revision_id=snapshot.revision_id,
@@ -706,8 +720,12 @@ def handle_export(
                     "attempt": ctx.job.attempt,
                     "revision_id": snapshot.revision_id,
                     "revision_no": snapshot.revision_no,
+                    "report_id": report_id,
+                    "model_version": snapshot.model_version,
+                    "verifier_version": verifier_version,
                     "overall_status": overall_status,
                     "total_leak_count": total_leak_count,
+                    "failed_checks": failed_checks,
                 },
                 commit=False,
             )
@@ -777,9 +795,10 @@ def handle_export(
             )
             db.flush()
 
+            pass_report_id = str(uuid.uuid4())
             db.add(
                 VerificationReportORM(
-                    id=str(uuid.uuid4()),
+                    id=pass_report_id,
                     export_id=export_id,
                     document_id=ctx.document_id,
                     revision_id=snapshot.revision_id,
@@ -795,15 +814,18 @@ def handle_export(
             record_audit_event(
                 db,
                 action="EXPORT_PUBLISHED",
-                resource_type="export",
+                resource_type="export_artifact",
                 resource_id=export_id,
                 status="SUCCESS",
                 metadata={
                     "document_id": ctx.document_id,
                     "revision_id": snapshot.revision_id,
                     "revision_no": snapshot.revision_no,
+                    "report_id": pass_report_id,
                     "job_id": ctx.job.id,
                     "file_size_bytes": file_size_bytes,
+                    "model_version": snapshot.model_version,
+                    "verifier_version": verifier_version,
                     "overall_status": "PASS",
                 },
                 commit=False,

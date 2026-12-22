@@ -732,6 +732,39 @@ class TestBe06WorkerPipelineE2E(unittest.TestCase):
                     self.assertFalse(rev2.reviewed_pages["1"])
                     self.assertTrue(rev2.reviewed_pages["2"])
 
+                    analyze_audits = list(
+                        db.execute(
+                            select(AuditLogORM).where(
+                                AuditLogORM.action.in_(
+                                    ["ANALYZE_COMPLETED", "PAGE_RETRY_COMPLETED"]
+                                )
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    by_action = {row.action: row for row in analyze_audits}
+                    self.assertIn("ANALYZE_COMPLETED", by_action)
+                    self.assertIn("PAGE_RETRY_COMPLETED", by_action)
+                    self.assertEqual(by_action["ANALYZE_COMPLETED"].resource_type, "document")
+                    self.assertEqual(
+                        by_action["ANALYZE_COMPLETED"].metadata_["model_version"],
+                        "test-ner-1.0",
+                    )
+                    self.assertEqual(by_action["PAGE_RETRY_COMPLETED"].resource_type, "document")
+                    self.assertEqual(
+                        by_action["PAGE_RETRY_COMPLETED"].metadata_["model_version"],
+                        "test-ner-1.0",
+                    )
+                    self.assertEqual(
+                        by_action["PAGE_RETRY_COMPLETED"].metadata_["page_number"],
+                        1,
+                    )
+                    for row in analyze_audits:
+                        serialized = str(row.metadata_ or "")
+                        self.assertNotIn("alice@example.com", serialized)
+                        self.assertNotIn("0912345678", serialized)
+
                 # Negative: superseded PAGE_RETRY fails terminally without retries
                 stale_retry_id = str(uuid.uuid4())
                 with sf() as db:
@@ -1031,13 +1064,38 @@ class TestBe06WorkerPipelineE2E(unittest.TestCase):
                     self.assertEqual(pass_report.details["checks"]["VER-03"]["status"], "PASS")
                     self.assertEqual(pass_report.details["checks"]["VER-06"]["status"], "PASS")
 
-                    audit_actions = {
-                        row.action
-                        for row in db.execute(select(AuditLogORM)).scalars().all()
-                    }
-                    self.assertIn("EXPORT_PUBLISHED", audit_actions)
-                    self.assertIn("VERIFICATION_FAILED", audit_actions)
-                    self.assertIn("VERIFICATION_INCONCLUSIVE", audit_actions)
+                    audit_rows = list(db.execute(select(AuditLogORM)).scalars().all())
+                    audit_by_action = {row.action: row for row in audit_rows}
+                    self.assertIn("EXPORT_PUBLISHED", audit_by_action)
+                    self.assertIn("VERIFICATION_FAILED", audit_by_action)
+                    self.assertIn("VERIFICATION_INCONCLUSIVE", audit_by_action)
+
+                    published_audit = audit_by_action["EXPORT_PUBLISHED"]
+                    self.assertEqual(published_audit.resource_type, "export_artifact")
+                    self.assertEqual(published_audit.resource_id, artifact.id)
+                    self.assertEqual(published_audit.metadata_["report_id"], pass_report.id)
+                    self.assertEqual(
+                        published_audit.metadata_["model_version"],
+                        "test-ner-1.0",
+                    )
+                    self.assertIn("verifier_version", published_audit.metadata_)
+
+                    ver_fail_audit = audit_by_action["VERIFICATION_FAILED"]
+                    self.assertEqual(ver_fail_audit.resource_type, "document")
+                    self.assertIn("report_id", ver_fail_audit.metadata_)
+                    self.assertEqual(ver_fail_audit.metadata_["model_version"], "test-ner-1.0")
+                    self.assertIn("VER-06", ver_fail_audit.metadata_["failed_checks"])
+
+                    ver_inc_audit = audit_by_action["VERIFICATION_INCONCLUSIVE"]
+                    self.assertEqual(ver_inc_audit.resource_type, "document")
+                    self.assertIn("report_id", ver_inc_audit.metadata_)
+                    self.assertEqual(ver_inc_audit.metadata_["model_version"], "test-ner-1.0")
+                    self.assertIn("VER-06", ver_inc_audit.metadata_["failed_checks"])
+
+                    for row in audit_rows:
+                        serialized = str(row.metadata_ or "")
+                        self.assertNotIn("alice@example.com", serialized)
+                        self.assertNotIn("BETA99", serialized)
 
                 # 4. Negative: tampering original PDF SHA-256 fails closed BEFORE export handler
                 handler_called = {"called": False}
