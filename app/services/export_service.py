@@ -6,9 +6,9 @@ import datetime
 import hashlib
 import re
 import uuid
-from typing import Any, BinaryIO, Dict, List, Optional, Tuple, cast
+from typing import Any, BinaryIO, Dict, List, Optional, Sequence, Tuple, cast
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -43,6 +43,14 @@ def _utc_now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
+def _ensure_utc(dt: Optional[datetime.datetime]) -> Optional[datetime.datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
 def _to_iso_utc(dt: Optional[datetime.datetime]) -> str:
     if dt is None:
         return _utc_now().isoformat()
@@ -58,23 +66,87 @@ def _normalize_verification_status(raw: Optional[str]) -> VerificationStatus:
     return "INCONCLUSIVE"
 
 
+def resolve_effective_verification(
+    reports: Sequence[VerificationReportORM],
+) -> Tuple[Optional[VerificationReportORM], VerificationStatus]:
+    """Resolve effective verification status fail-closed across tied or NULL-timestamp reports.
+
+    Shared across /download, /exports, /exports/{id}, /verification, and /review so
+    read endpoints never advertise PASS when /download fails closed.
+    """
+    if not reports:
+        return None, "INCONCLUSIVE"
+
+    def _sort_key(rep: VerificationReportORM) -> Tuple[int, datetime.datetime, str]:
+        ts = _ensure_utc(rep.created_at)
+        if ts is None:
+            return (0, datetime.datetime.min.replace(tzinfo=datetime.timezone.utc), rep.id)
+        return (1, ts, rep.id)
+
+    ordered = sorted(reports, key=_sort_key, reverse=True)
+    latest = ordered[0]
+    latest_ts = _ensure_utc(latest.created_at)
+    latest_status = _normalize_verification_status(latest.overall_status)
+
+    if latest_ts is None:
+        distinct_statuses = {_normalize_verification_status(r.overall_status) for r in ordered}
+        if distinct_statuses == {"FAIL"}:
+            return latest, "FAIL"
+        return latest, "INCONCLUSIVE"
+
+    tied_statuses = {
+        _normalize_verification_status(r.overall_status)
+        for r in ordered
+        if _ensure_utc(r.created_at) == latest_ts
+    }
+    if len(tied_statuses) > 1:
+        return latest, "INCONCLUSIVE"
+
+    null_reports = [r for r in ordered if r.created_at is None]
+    if null_reports:
+        null_statuses = {_normalize_verification_status(r.overall_status) for r in null_reports}
+        if null_statuses != {latest_status}:
+            return latest, "INCONCLUSIVE"
+
+    return latest, latest_status
+
+
+def resolve_revision_verification_status(
+    db: Session,
+    *,
+    document_id: str,
+    revision_id: str,
+) -> VerificationStatus:
+    """Resolve the fail-closed verification status for a specific (document_id, revision_id)."""
+    export_ids = list(
+        db.execute(
+            select(ExportArtifactORM.id).where(
+                ExportArtifactORM.document_id == document_id,
+                ExportArtifactORM.revision_id == revision_id,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    direct_cond = and_(
+        VerificationReportORM.document_id == document_id,
+        VerificationReportORM.revision_id == revision_id,
+    )
+    where_clause = (
+        or_(direct_cond, VerificationReportORM.export_id.in_(export_ids))
+        if export_ids
+        else direct_cond
+    )
+    reports = list(db.execute(select(VerificationReportORM).where(where_clause)).scalars().all())
+    _, status = resolve_effective_verification(reports)
+    return status
+
+
 def _load_latest_revision(db: Session, doc_id: str) -> Optional[ReviewRevisionORM]:
     return db.execute(
         select(ReviewRevisionORM)
         .where(ReviewRevisionORM.document_id == doc_id)
         .order_by(ReviewRevisionORM.revision_no.desc())
-        .limit(1)
-    ).scalar_one_or_none()
-
-
-def _latest_report_for_export(db: Session, export_id: str) -> Optional[VerificationReportORM]:
-    return db.execute(
-        select(VerificationReportORM)
-        .where(VerificationReportORM.export_id == export_id)
-        .order_by(
-            VerificationReportORM.created_at.desc().nulls_last(),
-            VerificationReportORM.id.desc(),
-        )
         .limit(1)
     ).scalar_one_or_none()
 
@@ -104,13 +176,8 @@ def _safe_download_filename(original_filename: str, artifact_id: str) -> str:
 def _serialize_export(
     artifact: ExportArtifactORM,
     revision_no: int,
-    report: Optional[VerificationReportORM],
+    verif_status: VerificationStatus,
 ) -> ExportResponse:
-    verif_status = (
-        _normalize_verification_status(report.overall_status)
-        if report is not None
-        else "INCONCLUSIVE"
-    )
     return ExportResponse(
         export_id=artifact.id,
         document_id=artifact.document_id,
@@ -334,25 +401,38 @@ def list_document_exports(db: Session, *, doc: DocumentORM) -> ExportListRespons
     export_ids = [a.id for a in artifacts]
     reports = (
         db.execute(
-            select(VerificationReportORM)
-            .where(VerificationReportORM.export_id.in_(export_ids))
-            .order_by(
-                VerificationReportORM.created_at.desc().nulls_last(),
-                VerificationReportORM.id.desc(),
+            select(VerificationReportORM).where(
+                or_(
+                    VerificationReportORM.export_id.in_(export_ids),
+                    and_(
+                        VerificationReportORM.export_id.is_(None),
+                        VerificationReportORM.document_id == doc.id,
+                        VerificationReportORM.revision_id.in_(rev_ids),
+                    ),
+                )
             )
         )
         .scalars()
         .all()
     )
-    latest_report_by_export: Dict[str, VerificationReportORM] = {}
+    reports_by_export: Dict[str, List[VerificationReportORM]] = {}
+    null_export_reports_by_rev: Dict[str, List[VerificationReportORM]] = {}
     for rep in reports:
-        latest_report_by_export.setdefault(rep.export_id, rep)
+        if rep.export_id is not None:
+            reports_by_export.setdefault(rep.export_id, []).append(rep)
+        elif rep.revision_id is not None:
+            null_export_reports_by_rev.setdefault(rep.revision_id, []).append(rep)
 
     items: List[ExportResponse] = [
         _serialize_export(
             artifact,
             rev_no_by_id.get(artifact.revision_id, 1),
-            latest_report_by_export.get(artifact.id),
+            resolve_effective_verification(
+                [
+                    *reports_by_export.get(artifact.id, ()),
+                    *null_export_reports_by_rev.get(artifact.revision_id, ()),
+                ]
+            )[1],
         )
         for artifact in artifacts
     ]
@@ -380,8 +460,24 @@ def get_document_export(
         )
     rev = db.get(ReviewRevisionORM, artifact.revision_id)
     rev_no = int(rev.revision_no) if rev is not None else 1
-    report = _latest_report_for_export(db, artifact.id)
-    return _serialize_export(artifact, rev_no, report)
+    reports = (
+        db.execute(
+            select(VerificationReportORM).where(
+                or_(
+                    VerificationReportORM.export_id == artifact.id,
+                    and_(
+                        VerificationReportORM.export_id.is_(None),
+                        VerificationReportORM.document_id == doc.id,
+                        VerificationReportORM.revision_id == artifact.revision_id,
+                    ),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    _, verif_status = resolve_effective_verification(reports)
+    return _serialize_export(artifact, rev_no, verif_status)
 
 
 def get_latest_verification_report(
@@ -389,42 +485,66 @@ def get_latest_verification_report(
     *,
     doc: DocumentORM,
 ) -> VerificationReportResponse:
-    """Return the latest PII-free VerificationReport for doc's newest export artifact."""
-    artifact = db.execute(
-        select(ExportArtifactORM)
-        .where(ExportArtifactORM.document_id == doc.id)
-        .order_by(
-            ExportArtifactORM.created_at.desc().nulls_last(),
-            ExportArtifactORM.id.desc(),
+    """Return the latest PII-free VerificationReport for doc (including fail-closed reports with export_id=None)."""
+    rows = db.execute(
+        select(VerificationReportORM, ExportArtifactORM)
+        .outerjoin(ExportArtifactORM, VerificationReportORM.export_id == ExportArtifactORM.id)
+        .where(
+            or_(
+                VerificationReportORM.document_id == doc.id,
+                ExportArtifactORM.document_id == doc.id,
+            )
         )
-        .limit(1)
-    ).scalar_one_or_none()
-    if artifact is None:
+    ).all()
+    if not rows:
         raise ApiException(
             status_code=404,
             error_code="VERIFICATION_REPORT_NOT_FOUND",
             message="No verification report is available for this document.",
         )
 
-    report = _latest_report_for_export(db, artifact.id)
-    if report is None:
+    reports_by_rev: Dict[Optional[str], List[VerificationReportORM]] = {}
+    rev_ids: set[str] = set()
+    for rep, art in rows:
+        resolved_rev_id = rep.revision_id or (art.revision_id if art is not None else None)
+        reports_by_rev.setdefault(resolved_rev_id, []).append(rep)
+        if resolved_rev_id is not None:
+            rev_ids.add(resolved_rev_id)
+
+    rev_no_by_id: Dict[str, int] = {}
+    if rev_ids:
+        for rev_row in (
+            db.execute(select(ReviewRevisionORM).where(ReviewRevisionORM.id.in_(rev_ids)))
+            .scalars()
+            .all()
+        ):
+            rev_no_by_id[rev_row.id] = int(rev_row.revision_no)
+
+    if rev_no_by_id:
+        target_rev_id = max(rev_no_by_id.keys(), key=lambda rid: rev_no_by_id[rid])
+        target_reports = reports_by_rev[target_rev_id]
+        rev_no = rev_no_by_id[target_rev_id]
+    else:
+        target_reports = [rep for rep, _ in rows]
+        rev_no = 1
+
+    latest_report, effective_status = resolve_effective_verification(target_reports)
+    if latest_report is None:
         raise ApiException(
             status_code=404,
             error_code="VERIFICATION_REPORT_NOT_FOUND",
-            message="No verification report is available for this export.",
+            message="No verification report is available for this document.",
         )
 
-    rev = db.get(ReviewRevisionORM, artifact.revision_id)
-    rev_no = int(rev.revision_no) if rev is not None else 1
-    details: Dict[str, Any] = report.details if isinstance(report.details, dict) else {}
+    details: Dict[str, Any] = latest_report.details if isinstance(latest_report.details, dict) else {}
     return VerificationReportResponse(
-        report_id=report.id,
-        export_id=artifact.id,
+        report_id=latest_report.id,
+        export_id=latest_report.export_id,
         document_id=doc.id,
         revision_no=rev_no,
-        overall_status=_normalize_verification_status(report.overall_status),
+        overall_status=effective_status,
         details=details,
-        created_at=_to_iso_utc(report.created_at),
+        created_at=_to_iso_utc(latest_report.created_at),
     )
 
 
@@ -464,34 +584,24 @@ def prepare_export_download(
             message="Export artifact belongs to a superseded revision and cannot be downloaded.",
         )
 
-    report = _latest_report_for_export(db, artifact.id)
-    if (
-        report is None
-        or report.created_at is None
-        or _normalize_verification_status(report.overall_status) != "PASS"
-    ):
-        raise ApiException(
-            status_code=409,
-            error_code="VERIFICATION_NOT_PASSED",
-            message="Export cannot be downloaded because mandatory verification did not pass.",
+    reports = (
+        db.execute(
+            select(VerificationReportORM).where(
+                or_(
+                    VerificationReportORM.export_id == artifact.id,
+                    and_(
+                        VerificationReportORM.export_id.is_(None),
+                        VerificationReportORM.document_id == doc.id,
+                        VerificationReportORM.revision_id == latest_rev.id,
+                    ),
+                )
+            )
         )
-
-    conflicting_report = db.execute(
-        select(VerificationReportORM.id)
-        .where(
-            VerificationReportORM.export_id == artifact.id,
-            or_(
-                VerificationReportORM.overall_status.is_(None),
-                func.upper(VerificationReportORM.overall_status) != "PASS",
-            ),
-            or_(
-                VerificationReportORM.created_at.is_(None),
-                VerificationReportORM.created_at >= report.created_at,
-            ),
-        )
-        .limit(1)
-    ).scalar_one_or_none()
-    if conflicting_report is not None:
+        .scalars()
+        .all()
+    )
+    report, effective_status = resolve_effective_verification(reports)
+    if report is None or effective_status != "PASS":
         raise ApiException(
             status_code=409,
             error_code="VERIFICATION_NOT_PASSED",
