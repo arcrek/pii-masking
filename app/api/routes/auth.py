@@ -90,10 +90,8 @@ def login(
     client_ip = extract_client_ip(request, cfg.trusted_proxy_cidrs)
 
     # Atomically reserve attempt slot BEFORE slow Argon2id verification to prevent TOCTOU burst bypass
-    is_locked, attempt_count, retry_after = rate_limiter.reserve_attempt(
-        db, payload.username, client_ip
-    )
-    if is_locked:
+    reservation = rate_limiter.reserve_attempt(db, payload.username, client_ip)
+    if reservation.blocked:
         record_audit_event(
             db,
             action="AUTH_LOGIN_BLOCKED",
@@ -105,19 +103,21 @@ def login(
             status_code=429,
             error_code="TOO_MANY_ATTEMPTS",
             message="Too many failed login attempts. Please try again later.",
-            details={"retry_after_seconds": retry_after or 60},
-            headers={"Retry-After": str(retry_after or 60), "Cache-Control": "no-store"},
+            details={"retry_after_seconds": reservation.retry_after or 60},
+            headers={
+                "Retry-After": str(reservation.retry_after or 60),
+                "Cache-Control": "no-store",
+            },
         )
 
     user = session_service.verify_user_credentials(db, payload.username, payload.password)
     if user is None:
-        now_locked = attempt_count >= rate_limiter.max_attempts
         record_audit_event(
             db,
             action="AUTH_LOGIN_FAILED",
             resource_type="auth",
             status="FAILED",
-            metadata={"locked": now_locked},
+            metadata={"locked": reservation.triggered_lockout},
         )
         raise ApiException(
             status_code=401,

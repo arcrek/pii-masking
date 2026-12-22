@@ -8,11 +8,12 @@ This runbook documents production/demo operations for the self-hosted **PII Dete
 
 Never store `.env` files, TLS private keys, or credentials inside the git working tree (`scripts/check_secrets.py` blocks commits if `.env`, `*.key`, or `*.pem` exist in the repo).
 
-1. Create an external environment file with restricted permissions:
+1. Create an external environment file owned by the operator running Docker Compose with restricted permissions:
    ```bash
-   sudo install -d -m 750 /etc/pii-masking
-   sudo install -m 600 .env.example /etc/pii-masking/prod.env
+   sudo install -d -o "$USER" -g "$USER" -m 750 /etc/pii-masking
+   sudo install -o "$USER" -g "$USER" -m 600 .env.example /etc/pii-masking/prod.env
    ```
+   *(If you prefer keeping `/etc/pii-masking/prod.env` owned by `root:root` `0600`, run every `docker compose --env-file /etc/pii-masking/prod.env ...` command below with `sudo`.)*
 2. Set mandatory production values in `/etc/pii-masking/prod.env`:
    - `APP_ENV=production`
    - `COOKIE_SECURE=true`
@@ -22,13 +23,12 @@ Never store `.env` files, TLS private keys, or credentials inside the git workin
    - `PII_DOMAIN=<your-domain>`
    - `TRUSTED_PROXY_CIDRS=<docker-frontend-net-cidr>` (e.g. `172.16.0.0/12`)
    - `ALLOWED_ORIGINS=` (leave empty for strict same-origin behind Caddy)
-3. Start the default `lightweight_cpu` stack with HTTPS termination:
+3. Start the default `lightweight_cpu` stack with HTTPS termination (the one-shot `migrate` service automatically runs `alembic upgrade head` before `api` and `worker` start):
    ```bash
    docker compose --env-file /etc/pii-masking/prod.env --profile https up -d --build
    ```
-4. Apply PostgreSQL migrations and seed restricted demo accounts (pass explicit credentials via `DEMO_ADMIN_PASSWORD`, `DEMO_REVIEWER_PASSWORD`, and `DEMO_USER_PASSWORD`; otherwise `seed_demo_users.py` generates random passwords and does not print them unless `--show-generated` is explicitly added for stderr output):
+4. Seed restricted demo accounts (pass explicit credentials via `DEMO_ADMIN_PASSWORD`, `DEMO_REVIEWER_PASSWORD`, and `DEMO_USER_PASSWORD`; otherwise `seed_demo_users.py` generates random passwords and does not print them unless `--show-generated` is explicitly added for stderr output):
    ```bash
-   docker compose --env-file /etc/pii-masking/prod.env exec api alembic upgrade head
    docker compose --env-file /etc/pii-masking/prod.env exec \
      -e DEMO_ADMIN_PASSWORD='<strong-admin-password>' \
      -e DEMO_REVIEWER_PASSWORD='<strong-reviewer-password>' \
@@ -51,7 +51,7 @@ Never store `.env` files, TLS private keys, or credentials inside the git workin
 | Endpoint | Auth | Exposure | Purpose |
 | :--- | :---: | :---: | :--- |
 | `GET /health` | None | Internal / Proxy | Liveness probe (`status`, `version`, `api_version`) |
-| `GET /ready` | None | Internal / Proxy | PostgreSQL connectivity probe (`200` ready / `503` not_ready) |
+| `GET /ready` | None | Internal / Proxy | PostgreSQL connectivity, core schema tables, and Alembic head revision probe (`200` ready / `503` not_ready) |
 | `GET /metrics` | Admin Session Cookie | Blocked externally by `docker/Caddyfile` (`403`) | Admin-only PII-free queue counts, active/tombstoned document counts, storage disk headroom, and alert codes |
 
 Alert codes emitted by `GET /metrics`:
@@ -69,16 +69,20 @@ Follow this sequence to roll back a faulty release or model checkpoint:
    ```bash
    docker compose --env-file /etc/pii-masking/prod.env stop api worker
    ```
-2. **Check current Alembic revision and downgrade if schema changed:**
+2. **Check current Alembic revision and downgrade if schema changed** (pass `--no-deps` while `postgres` is running so Compose does not re-run the `migrate` service `upgrade head` before each downgrade):
    ```bash
-   docker compose --env-file /etc/pii-masking/prod.env run --rm api alembic current
-   # Only when rolling back a schema migration:
-   docker compose --env-file /etc/pii-masking/prod.env run --rm api alembic downgrade -1
+   docker compose --env-file /etc/pii-masking/prod.env run --rm --no-deps api alembic current
+   # Only when rolling back a schema migration (or specify an explicit target revision):
+   docker compose --env-file /etc/pii-masking/prod.env run --rm --no-deps api alembic downgrade -1
    ```
-3. **Checkout target release tag / commit and verify pinned models:**
+3. **Checkout target release tag / commit and verify/restore pinned model checkpoints:**
    ```bash
    git checkout <known-good-tag-or-sha>
    python3 scripts/hf_models.py status
+   ```
+   *(Note: `hf_models.py status` checks local file presence against `configs/models.json` and does not verify full file digests. When rolling back across a model weight change, force a clean re-fetch pinned to the commit revision in `configs/models.json` and verify SHA-256 checksums before restarting `ml-service`:)*
+   ```bash
+   python3 scripts/hf_models.py download --model all --force
    ```
 4. **Rebuild and restart services:**
    ```bash
