@@ -66,11 +66,12 @@ function detectFinishedJobTypes(oldJobs, nextJobs) {
   )
 
   if (!Array.isArray(oldJobs) || oldJobs.length === 0) {
+    if (activeJobTypes.size > 0) return finishedTypes
     const seenTypes = new Set()
     for (const job of nextJobs) {
       if (seenTypes.has(job.jobType)) continue
       seenTypes.add(job.jobType)
-      if (!activeJobTypes.has(job.jobType) && TERMINAL_JOB_STATUSES.has(job.status)) {
+      if (TERMINAL_JOB_STATUSES.has(job.status)) {
         finishedTypes.add(job.jobType)
       }
     }
@@ -920,11 +921,22 @@ export default function App() {
         addPendingRetryPollDocId(docId)
       }
     } catch (err) {
-      if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== docId) return
-      if (err instanceof AuthError || isDocumentNotFoundError(err)) {
+      if (epoch !== sessionEpochRef.current || authExpiredRef.current || loggingOutRef.current) {
+        return
+      }
+      if (err instanceof AuthError) {
         handleAdapterError(err, { docId })
         return
       }
+      if (isDocumentNotFoundError(err)) {
+        if (activeDocIdRef.current === docId) {
+          handleAdapterError(err, { docId })
+        } else {
+          revokeDeletedDocState(docId)
+        }
+        return
+      }
+      if (activeDocIdRef.current !== docId) return
       const msg = err?.message || 'Không thể khởi tạo tác vụ xuất PDF.'
       setDlpError(msg)
       notify(msg)
@@ -956,11 +968,22 @@ export default function App() {
       setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
       notify(`Đã tải xuống tệp PDF đã che (${filename}).`)
     } catch (err) {
-      if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== docId) return
-      if (err instanceof AuthError || isDocumentNotFoundError(err)) {
+      if (epoch !== sessionEpochRef.current || authExpiredRef.current || loggingOutRef.current) {
+        return
+      }
+      if (err instanceof AuthError) {
         handleAdapterError(err, { docId })
         return
       }
+      if (isDocumentNotFoundError(err)) {
+        if (activeDocIdRef.current === docId) {
+          handleAdapterError(err, { docId })
+        } else {
+          revokeDeletedDocState(docId)
+        }
+        return
+      }
+      if (activeDocIdRef.current !== docId) return
       const msg =
         err instanceof ConflictError
           ? err.message || 'Bị chặn tải xuống (fail-closed): Kiểm định DLP chưa đạt chuẩn PASS.'
@@ -1547,9 +1570,14 @@ export default function App() {
           if (
             queuedEpoch !== sessionEpochRef.current ||
             authExpiredRef.current ||
-            loggingOutRef.current ||
-            activeDocIdRef.current !== queuedDocId
+            loggingOutRef.current
           ) {
+            return
+          }
+          if (activeDocIdRef.current !== queuedDocId) {
+            if (!mockMode && !deletedDocIdsRef.current.has(queuedDocId)) {
+              addPendingRetryPollDocId(queuedDocId)
+            }
             return
           }
           clearHistory()

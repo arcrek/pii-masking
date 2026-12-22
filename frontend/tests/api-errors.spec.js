@@ -2285,12 +2285,17 @@ test('Test B2: Mid-poll doc switch guard and concurrent delete non-resurrection'
 
   docsCall2Release.resolve()
   await page.locator('[data-nav="queue"]').click()
-  await expect(page.locator('#queueTableBody')).toContainText('Chờ duyệt PII', { timeout: 6000 })
+  await expect(
+    page.locator('#queueTableBody tr').filter({ hasText: 'switch-a.pdf' }),
+  ).toContainText('Chờ duyệt PII', { timeout: 6000 })
   await expect(page.locator('#queueTableBody')).not.toContainText('delete-c.pdf')
   expect(reviewBCalls).toBe(1)
   expect(reviewACalls).toBe(1)
 
   await page.waitForTimeout(4200)
+  await expect(page.locator('#queueTableBody')).not.toContainText('delete-c.pdf')
+  expect(reviewBCalls).toBe(1)
+  expect(reviewACalls).toBe(1)
   expect(delCJobPolls).toBe(1)
 
   expect(pageErrors).toEqual([])
@@ -2942,6 +2947,314 @@ test('Test D: Early doc switch during slow init() keeps Studio busy without empt
   await expect(page.locator('#downloadExportBtn')).toBeEnabled()
   expect(exportsBCalls).toBeGreaterThanOrEqual(1)
   expect(verificationBCalls).toBeGreaterThanOrEqual(1)
+
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('Test B5: Cross-doc 404 on download revokes deleted doc and cross-doc 401 on export clears session PII', async ({
+  page,
+}) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [401, 404])
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+
+  const downloadStarted = makeDeferred()
+  const downloadRelease = makeDeferred()
+  const exportStarted = makeDeferred()
+  const exportRelease = makeDeferred()
+
+  await page.route('**/api/v1/documents', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        documents: [
+          {
+            document_id: 'doc-x-a',
+            filename: 'cross-a.pdf',
+            status: 'REDACTED',
+            page_count: 1,
+            processed_pages: 1,
+            total_pages: 1,
+            file_size_bytes: 1024,
+            page_type: 'NATIVE',
+          },
+          {
+            document_id: 'doc-x-b',
+            filename: 'cross-b.pdf',
+            status: 'ANALYZED',
+            page_count: 1,
+            processed_pages: 1,
+            total_pages: 1,
+            file_size_bytes: 1024,
+            page_type: 'NATIVE',
+          },
+          {
+            document_id: 'doc-x-c',
+            filename: 'cross-c.pdf',
+            status: 'ANALYZED',
+            page_count: 1,
+            processed_pages: 1,
+            total_pages: 1,
+            file_size_bytes: 1024,
+            page_type: 'NATIVE',
+          },
+        ],
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/*/review', async (route) => {
+    const url = route.request().url()
+    const id = url.includes('doc-x-a') ? 'doc-x-a' : url.includes('doc-x-b') ? 'doc-x-b' : 'doc-x-c'
+    const payload = makeReviewPayload(1)
+    payload.document_id = id
+    payload.filename = id === 'doc-x-a' ? 'cross-a.pdf' : id === 'doc-x-b' ? 'cross-b.pdf' : 'cross-c.pdf'
+    payload.revision_status = 'LOCKED'
+    payload.locked_revision = {
+      revision_id: `rev-${id}-1`,
+      revision_no: 1,
+      document_id: id,
+      filename: payload.filename,
+      status: 'LOCKED',
+      verification_status: id === 'doc-x-a' ? 'PASS' : null,
+      locked_at: '2026-12-21T10:00:00Z',
+      regions: payload.regions.map((r) => ({ ...r, status: 'ACCEPTED' })),
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) })
+  })
+
+  await page.route('**/api/v1/documents/*/exports', async (route) => {
+    if (route.request().method() === 'POST') {
+      exportStarted.resolve()
+      await exportRelease.promise
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: { error_code: 'AUTH_EXPIRED', message: 'Phiên đăng nhập đã hết hạn.' } }),
+      })
+      return
+    }
+    const isDocA = route.request().url().includes('doc-x-a')
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        exports: isDocA
+          ? [
+              {
+                export_id: 'exp-x-a-1',
+                document_id: 'doc-x-a',
+                revision_no: 1,
+                download_url: '/api/v1/documents/doc-x-a/exports/exp-x-a-1/download',
+                sha256_checksum: 'aaaa1111bbbb2222',
+                verification_status: 'PASS',
+                created_at: '2026-12-21T10:00:00Z',
+              },
+            ]
+          : [],
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/*/verification', async (route) => {
+    const isDocA = route.request().url().includes('doc-x-a')
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(
+        isDocA
+          ? {
+              report_id: 'rep-x-a-1',
+              export_id: 'exp-x-a-1',
+              document_id: 'doc-x-a',
+              revision_no: 1,
+              overall_status: 'PASS',
+              details: { text_leaks: 0 },
+              created_at: '2026-12-21T10:00:00Z',
+            }
+          : null,
+      ),
+    })
+  })
+
+  await page.route('**/api/v1/documents/*/jobs', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ jobs: [] }) })
+  })
+
+  await page.route('**/api/v1/documents/doc-x-a/exports/exp-x-a-1/download', async (route) => {
+    downloadStarted.resolve()
+    await downloadRelease.promise
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ detail: { error_code: 'DOCUMENT_NOT_FOUND', message: 'Tài liệu đã bị xóa.' } }),
+    })
+  })
+
+  await page.goto('/#dlp')
+  await expect(page.locator('#downloadExportBtn')).toBeEnabled()
+
+  // Start download on doc-x-a, switch to doc-x-b before 404 DOCUMENT_NOT_FOUND resolves
+  await page.locator('#downloadExportBtn').click()
+  await downloadStarted.promise
+  await page.locator('[data-nav="queue"]').click()
+  await page
+    .locator('#view-queue tr, #view-queue article.mobile-file')
+    .filter({ hasText: 'cross-b.pdf', visible: true })
+    .locator('a[data-open="studio"]')
+    .click()
+  await expect(page.locator('#sampleDocSelect')).toHaveValue('doc-x-b')
+
+  downloadRelease.resolve()
+  await page.locator('[data-nav="queue"]').click()
+  await expect(page.locator('#queueTableBody')).not.toContainText('cross-a.pdf', { timeout: 6000 })
+  await expect(page.locator('#queueTableBody')).toContainText('cross-b.pdf')
+
+  // Now trigger export on doc-x-b, switch to doc-x-c before 401 AuthError resolves
+  await page.locator('[data-nav="dlp"]').click()
+  await expect(page.locator('#triggerExportBtn')).toBeEnabled()
+  await page.locator('#triggerExportBtn').click()
+  await exportStarted.promise
+  await page.locator('[data-nav="queue"]').click()
+  await page
+    .locator('#view-queue tr, #view-queue article.mobile-file')
+    .filter({ hasText: 'cross-c.pdf', visible: true })
+    .locator('a[data-open="studio"]')
+    .click()
+  await expect(page.locator('#sampleDocSelect')).toHaveValue('doc-x-c')
+
+  exportRelease.resolve()
+  await expect(page.locator('#authExpiredBanner')).toBeVisible({ timeout: 6000 })
+  await expect(page.locator('#view-studio')).toHaveCount(0)
+
+  expect(pageErrors).toEqual([])
+  expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('Test B6: First /jobs poll with active EXPORT and historical terminal ANALYZE does not falsely reload Studio', async ({
+  page,
+}) => {
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [503])
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+
+  let reviewCalls = 0
+  let jobsCalls = 0
+
+  await page.route('**/api/v1/documents', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        documents: [
+          {
+            document_id: 'doc-first-poll',
+            filename: 'first-poll.pdf',
+            status: 'ANALYZED',
+            page_count: 1,
+            processed_pages: 1,
+            total_pages: 1,
+            file_size_bytes: 1024,
+            page_type: 'NATIVE',
+          },
+        ],
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/documents/doc-first-poll/review', async (route) => {
+    reviewCalls += 1
+    const payload = makeReviewPayload(1)
+    payload.document_id = 'doc-first-poll'
+    payload.filename = 'first-poll.pdf'
+    payload.revision_status = 'LOCKED'
+    payload.locked_revision = {
+      revision_id: 'rev-first-poll-1',
+      revision_no: 1,
+      document_id: 'doc-first-poll',
+      filename: 'first-poll.pdf',
+      status: 'LOCKED',
+      verification_status: null,
+      locked_at: '2026-12-21T10:00:00Z',
+      regions: payload.regions.map((r) => ({ ...r, status: 'ACCEPTED' })),
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) })
+  })
+
+  await page.route('**/api/v1/documents/doc-first-poll/exports', async (route) => {
+    if (route.request().method() === 'POST') {
+      await route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({ job_id: 'job-exp-1', revision_no: 1, reused: false }),
+      })
+      return
+    }
+    // Fail initial refreshDlpState transiently so jobsByDoc stays empty before Poll #1
+    if (jobsCalls === 0) {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: { error_code: 'SERVICE_UNAVAILABLE', message: 'Busy' } }),
+      })
+      return
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ exports: [] }) })
+  })
+
+  await page.route('**/api/v1/documents/doc-first-poll/verification', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(null) })
+  })
+
+  await page.route('**/api/v1/documents/doc-first-poll/jobs', async (route) => {
+    jobsCalls += 1
+    if (jobsCalls === 1) {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: { error_code: 'SERVICE_UNAVAILABLE', message: 'Busy' } }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        jobs: [
+          {
+            job_id: 'job-exp-1',
+            document_id: 'doc-first-poll',
+            job_type: 'EXPORT',
+            status: 'RUNNING',
+            attempt: 1,
+            max_attempts: 3,
+            error_message: null,
+          },
+          {
+            job_id: 'job-an-1',
+            document_id: 'doc-first-poll',
+            job_type: 'ANALYZE',
+            status: 'SUCCEEDED',
+            attempt: 1,
+            max_attempts: 3,
+            error_message: null,
+          },
+        ],
+      }),
+    })
+  })
+
+  await page.goto('/#dlp')
+  await expect(page.locator('#triggerExportBtn')).toBeEnabled()
+  expect(reviewCalls).toBe(1)
+
+  await page.locator('#triggerExportBtn').click()
+  await expect.poll(() => jobsCalls, { timeout: 10000 }).toBeGreaterThanOrEqual(2)
+  await page.waitForTimeout(400)
+  // Historical ANALYZE: SUCCEEDED alongside active EXPORT: RUNNING must NOT trigger a Studio /review reload
+  expect(reviewCalls).toBe(1)
 
   expect(pageErrors).toEqual([])
   expect(unexpectedConsoleErrors).toEqual([])
