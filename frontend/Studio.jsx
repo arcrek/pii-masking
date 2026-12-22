@@ -36,6 +36,7 @@ export default function Studio({
   reloadToken = 0,
   isMockMode,
   isSwitchingDoc = false,
+  retryingPage = false,
   lock,
   notify,
 }) {
@@ -740,11 +741,12 @@ export default function Studio({
               <span>
                 {page.warnings?.[0] || `Trang ${safePageNumber} gặp lỗi phân tích và đang chặn khóa duyệt.`}
               </span>
-              {isMockMode && (
+              {Boolean(onRetryFailedPage) && (
                 <button
                   type="button"
                   id="retryFailedPageBtn"
                   className="btn btn--secondary btn--sm"
+                  disabled={isSwitchingDoc || retryingPage || doc.revisionStatus === 'LOCKED'}
                   onClick={() => onRetryFailedPage(page.pageNumber)}
                 >
                   Thử lại phân tích trang

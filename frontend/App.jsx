@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import './view-layout.css'
 import Landing from './Landing'
 import Queue from './Queue'
@@ -10,13 +10,20 @@ import {
   AuthError,
   ConflictError,
   ForbiddenError,
+  NotFoundError,
   ValidationError,
+  deleteReviewDocument,
+  downloadDocumentExport,
+  getDocumentVerification,
   isMockMode,
+  listDocumentExports,
+  listDocumentJobs,
   listReviewDocuments,
   loadReviewDocument,
   lockReviewRevision,
   retryFailedPage,
   saveReviewDecisions,
+  triggerDocumentExport,
 } from './reviewAdapter'
 import { getCurrentUser, logout } from './authAdapter'
 import { readCsrfToken } from './apiClient'
@@ -39,6 +46,51 @@ const screens = {
 function subscribe(callback) {
   window.addEventListener('hashchange', callback)
   return () => window.removeEventListener('hashchange', callback)
+}
+
+const ACTIVE_JOB_STATUSES = new Set(['QUEUED', 'RUNNING'])
+const TERMINAL_JOB_STATUSES = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED'])
+
+function isDocumentNotFoundError(err) {
+  return err instanceof NotFoundError && (!err.errorCode || err.errorCode === 'DOCUMENT_NOT_FOUND')
+}
+
+function detectFinishedJobTypes(oldJobs, nextJobs) {
+  const finishedTypes = new Set()
+  if (!Array.isArray(nextJobs) || nextJobs.length === 0) return finishedTypes
+
+  const activeJobTypes = new Set(
+    nextJobs
+      .filter((job) => ACTIVE_JOB_STATUSES.has(job.status))
+      .map((job) => job.jobType),
+  )
+
+  if (!Array.isArray(oldJobs) || oldJobs.length === 0) {
+    if (activeJobTypes.size > 0) return finishedTypes
+    const seenTypes = new Set()
+    for (const job of nextJobs) {
+      if (seenTypes.has(job.jobType)) continue
+      seenTypes.add(job.jobType)
+      if (TERMINAL_JOB_STATUSES.has(job.status)) {
+        finishedTypes.add(job.jobType)
+      }
+    }
+    return finishedTypes
+  }
+
+  const oldById = new Map(oldJobs.map((job) => [job.jobId, job]))
+  for (const job of nextJobs) {
+    if (!TERMINAL_JOB_STATUSES.has(job.status)) continue
+    const prevJob = oldById.get(job.jobId)
+    if (prevJob) {
+      if (ACTIVE_JOB_STATUSES.has(prevJob.status)) {
+        finishedTypes.add(job.jobType)
+      }
+    } else if (!activeJobTypes.has(job.jobType)) {
+      finishedTypes.add(job.jobType)
+    }
+  }
+  return finishedTypes
 }
 
 function Header({ view, documents, pending, white, toggleTheme, mockMode, currentUser, loggingOut, onLogout }) {
@@ -202,18 +254,101 @@ export default function App() {
   const [sessionSyncToken, setSessionSyncToken] = useState(0)
   const [reloadToken, setReloadToken] = useState(0)
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 })
+  const [jobsByDoc, setJobsByDoc] = useState({})
+  const [pendingListRefresh, setPendingListRefresh] = useState(false)
+  const [pendingRetryPollDocIds, setPendingRetryPollDocIds] = useState([])
+  const [retryingPage, setRetryingPage] = useState(false)
+  const [deletingDocId, setDeletingDocId] = useState(null)
+  const [dlpExports, setDlpExports] = useState([])
+  const [dlpVerification, setDlpVerification] = useState(null)
+  const [dlpLoading, setDlpLoading] = useState(false)
+  const [dlpExporting, setDlpExporting] = useState(false)
+  const [dlpDownloading, setDlpDownloading] = useState(false)
+  const [dlpError, setDlpError] = useState(null)
 
   const activeDocIdRef = useRef(DEFAULT_DOC_ID)
   const activeDocRef = useRef(null)
   const selectedByDocRef = useRef({})
   const loadSeqRef = useRef(0)
+  const dlpSeqRef = useRef(0)
   const historyRef = useRef({ undo: [], redo: [] })
   const commitQueueRef = useRef(Promise.resolve())
   const authExpiredRef = useRef(false)
   const loggingOutRef = useRef(false)
   const sessionEpochRef = useRef(0)
   const currentUserRef = useRef(null)
+  const jobsByDocRef = useRef({})
+  const pollInFlightRef = useRef(null)
+  const pollTokenSeqRef = useRef(0)
+  const deletedDocIdsRef = useRef(new Set())
+  const pendingAnalyzeRefreshDocIdsRef = useRef(new Set())
+  const pendingExportRefreshDocIdsRef = useRef(new Set())
+  const pendingListRefreshRef = useRef(false)
+  const pendingRetryPollDocIdsRef = useRef(new Set())
+  const docListMutationSeqRef = useRef(0)
+  const retryingPageRef = useRef(false)
   const mockMode = isMockMode()
+
+  const updateJobsByDoc = useCallback((updater) => {
+    const prev = jobsByDocRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    if (next === prev) return prev
+    jobsByDocRef.current = next
+    setJobsByDoc(next)
+    return next
+  }, [])
+
+  const setPendingListRefreshFlag = useCallback((flag) => {
+    const next = Boolean(flag)
+    if (pendingListRefreshRef.current === next) return
+    pendingListRefreshRef.current = next
+    setPendingListRefresh(next)
+  }, [])
+
+  const addPendingRetryPollDocId = useCallback((docId) => {
+    if (!docId || deletedDocIdsRef.current.has(docId)) return
+    if (pendingRetryPollDocIdsRef.current.has(docId)) return
+    const nextSet = new Set(pendingRetryPollDocIdsRef.current)
+    nextSet.add(docId)
+    pendingRetryPollDocIdsRef.current = nextSet
+    setPendingRetryPollDocIds(Array.from(nextSet))
+  }, [])
+
+  const removePendingRetryPollDocIds = useCallback((docIds) => {
+    const toRemove = Array.isArray(docIds) ? docIds : [docIds]
+    let changed = false
+    const nextSet = new Set(pendingRetryPollDocIdsRef.current)
+    for (const id of toRemove) {
+      if (nextSet.delete(id)) changed = true
+    }
+    if (!changed) return
+    pendingRetryPollDocIdsRef.current = nextSet
+    setPendingRetryPollDocIds(Array.from(nextSet))
+  }, [])
+
+  const clearPendingRetryPollDocIds = useCallback(() => {
+    if (pendingRetryPollDocIdsRef.current.size === 0) return
+    pendingRetryPollDocIdsRef.current = new Set()
+    setPendingRetryPollDocIds([])
+  }, [])
+
+  const abortActivePoll = useCallback(() => {
+    const activePoll = pollInFlightRef.current
+    pollInFlightRef.current = null
+    activePoll?.controller?.abort()
+  }, [])
+
+  const queueFinishedJobRefreshes = useCallback((docId, finishedTypes) => {
+    for (const jobType of finishedTypes) {
+      if (jobType === 'EXPORT') {
+        pendingExportRefreshDocIdsRef.current.add(docId)
+      } else {
+        pendingAnalyzeRefreshDocIdsRef.current.add(docId)
+      }
+    }
+  }, [])
+
+  useEffect(() => abortActivePoll, [abortActivePoll])
 
   function syncHistoryCounts() {
     setHistoryCounts({
@@ -235,16 +370,35 @@ export default function App() {
     sessionEpochRef.current += 1
     authExpiredRef.current = markAuthExpired
     loadSeqRef.current += 1
+    dlpSeqRef.current += 1
+    docListMutationSeqRef.current += 1
+    abortActivePoll()
     activeDocRef.current = null
     activeDocIdRef.current = ''
     selectedByDocRef.current = {}
     currentUserRef.current = null
+    jobsByDocRef.current = {}
+    deletedDocIdsRef.current = new Set()
+    pendingAnalyzeRefreshDocIdsRef.current = new Set()
+    pendingExportRefreshDocIdsRef.current = new Set()
+    retryingPageRef.current = false
+    clearPendingRetryPollDocIds()
+    setPendingListRefreshFlag(false)
     clearHistory()
     setActiveDoc(null)
     setActiveDocId('')
     setDocList([])
     setDocuments([])
     setSelectedByDoc({})
+    setJobsByDoc({})
+    setRetryingPage(false)
+    setDeletingDocId(null)
+    setDlpExports([])
+    setDlpVerification(null)
+    setDlpLoading(false)
+    setDlpExporting(false)
+    setDlpDownloading(false)
+    setDlpError(null)
     setCurrentUser(null)
     setSearch('')
     setMessage(null)
@@ -281,13 +435,57 @@ export default function App() {
     }
   }
 
-  function handleAdapterError(err) {
+  function revokeDeletedDocState(docId) {
+    docListMutationSeqRef.current += 1
+    deletedDocIdsRef.current.add(docId)
+    removePendingRetryPollDocIds([docId])
+    pendingAnalyzeRefreshDocIdsRef.current.delete(docId)
+    pendingExportRefreshDocIdsRef.current.delete(docId)
+    setDocuments((docs) => docs.filter((item) => item.id !== docId))
+    setDocList((list) => list.filter((item) => item.id !== docId))
+    updateJobsByDoc((prev) => {
+      if (!Object.hasOwn(prev, docId)) return prev
+      const next = { ...prev }
+      delete next[docId]
+      return next
+    })
+    setSelectedByDoc((prev) => {
+      if (!Object.hasOwn(prev, docId)) return prev
+      const next = { ...prev }
+      delete next[docId]
+      selectedByDocRef.current = next
+      return next
+    })
+    if (activeDocIdRef.current === docId || activeDocRef.current?.id === docId) {
+      loadSeqRef.current += 1
+      dlpSeqRef.current += 1
+      activeDocRef.current = null
+      activeDocIdRef.current = ''
+      clearHistory()
+      setActiveDoc(null)
+      setActiveDocId('')
+      setDlpExports([])
+      setDlpVerification(null)
+      setDlpError(null)
+      setDlpLoading(false)
+    }
+  }
+
+  function handleAdapterError(err, { docId = null } = {}) {
     if (err instanceof AuthError) {
       clearSessionPiiState({ markAuthExpired: true })
       setAdapterError({ kind: 'auth', message: err.message })
       return
     }
     if (authExpiredRef.current || loggingOutRef.current) return
+    if (err instanceof NotFoundError) {
+      if (docId && isDocumentNotFoundError(err)) {
+        revokeDeletedDocState(docId)
+      }
+      setAdapterError({ kind: 'error', message: err.message })
+      notify(err.message)
+      return
+    }
     if (err instanceof ConflictError) {
       setAdapterError({ kind: 'conflict', message: err.message })
       notify(err.message)
@@ -322,6 +520,7 @@ export default function App() {
       }
       clearHistory()
       syncActiveDoc(loaded, { prevRegions })
+      setDocsLoaded(true)
       setAuthExpired(false)
       setReloadToken((t) => t + 1)
     } catch (err) {
@@ -334,9 +533,90 @@ export default function App() {
       ) {
         return
       }
-      handleAdapterError(err)
+      if (!(err instanceof AuthError)) {
+        setDocsLoaded(true)
+      }
+      handleAdapterError(err, { docId })
     }
   }
+
+  const refreshDlpState = useCallback(async (docId, { preserveError = false } = {}) => {
+    if (
+      mockMode ||
+      !docId ||
+      authExpiredRef.current ||
+      loggingOutRef.current ||
+      deletedDocIdsRef.current.has(docId)
+    ) {
+      return 'fatal'
+    }
+    const seq = ++dlpSeqRef.current
+    const epoch = sessionEpochRef.current
+    setDlpLoading(true)
+    if (!preserveError) {
+      setDlpError(null)
+    }
+    try {
+      const [exportsList, verification, jobs] = await Promise.all([
+        listDocumentExports(docId),
+        getDocumentVerification(docId),
+        listDocumentJobs(docId),
+      ])
+      if (
+        epoch !== sessionEpochRef.current ||
+        authExpiredRef.current ||
+        loggingOutRef.current ||
+        deletedDocIdsRef.current.has(docId)
+      ) {
+        return 'fatal'
+      }
+      if (seq !== dlpSeqRef.current || activeDocIdRef.current !== docId) {
+        return 'stale'
+      }
+      setDlpExports(exportsList)
+      setDlpVerification(verification)
+      updateJobsByDoc((prev) => ({ ...prev, [docId]: jobs }))
+      return 'ok'
+    } catch (err) {
+      if (
+        epoch !== sessionEpochRef.current ||
+        authExpiredRef.current ||
+        loggingOutRef.current ||
+        deletedDocIdsRef.current.has(docId)
+      ) {
+        return 'fatal'
+      }
+      if (err instanceof AuthError) {
+        handleAdapterError(err, { docId })
+        return 'fatal'
+      }
+      if (err instanceof NotFoundError) {
+        const isDocNotFound = isDocumentNotFoundError(err)
+        if (seq === dlpSeqRef.current && activeDocIdRef.current === docId) {
+          handleAdapterError(err, { docId })
+        } else if (isDocNotFound) {
+          revokeDeletedDocState(docId)
+        }
+        return 'fatal'
+      }
+      if (seq !== dlpSeqRef.current || activeDocIdRef.current !== docId) {
+        return 'stale'
+      }
+      setDlpError(err?.message || 'Không thể tải trạng thái xuất & kiểm định DLP.')
+      if (
+        err instanceof ForbiddenError ||
+        err instanceof ValidationError ||
+        err instanceof ConflictError
+      ) {
+        return 'fatal'
+      }
+      return 'transient'
+    } finally {
+      if (epoch === sessionEpochRef.current && seq === dlpSeqRef.current) {
+        setDlpLoading(false)
+      }
+    }
+  }, [mockMode, updateJobsByDoc])
 
   function broadcastSessionEvent() {
     try {
@@ -449,6 +729,7 @@ export default function App() {
     let cancelled = false
     const initEpoch = sessionEpochRef.current
     async function init() {
+      let initialId = null
       try {
         if (!isMockMode()) {
           setLogoutError(null)
@@ -465,13 +746,20 @@ export default function App() {
           setCurrentUser(user)
         }
         const list = await listReviewDocuments()
-        if (cancelled || authExpiredRef.current || loggingOutRef.current) return
+        if (
+          cancelled ||
+          initEpoch !== sessionEpochRef.current ||
+          authExpiredRef.current ||
+          loggingOutRef.current
+        ) {
+          return
+        }
+        docListMutationSeqRef.current += 1
         setDocList(list)
         if (!isMockMode()) {
           setDocuments(list)
         }
-        const initialId =
-          list.find((d) => d.id === DEFAULT_DOC_ID)?.id ?? list[0]?.id ?? null
+        initialId = list.find((d) => d.id === DEFAULT_DOC_ID)?.id ?? list[0]?.id ?? null
         activeDocIdRef.current = initialId || ''
         setActiveDocId(initialId || '')
         if (!initialId) {
@@ -482,19 +770,39 @@ export default function App() {
         const loaded = await loadReviewDocument(initialId)
         if (
           cancelled ||
+          initEpoch !== sessionEpochRef.current ||
           authExpiredRef.current ||
-          loggingOutRef.current ||
-          activeDocIdRef.current !== initialId
+          loggingOutRef.current
         ) {
+          return
+        }
+        if (activeDocIdRef.current !== initialId) {
+          if (activeDocIdRef.current === '') {
+            setDocsLoaded(true)
+          }
           return
         }
         syncActiveDoc(loaded)
         setDocsLoaded(true)
       } catch (err) {
-        if (!cancelled && !authExpiredRef.current && !loggingOutRef.current) {
-          setDocsLoaded(true)
-          handleAdapterError(err)
+        if (
+          cancelled ||
+          initEpoch !== sessionEpochRef.current ||
+          authExpiredRef.current ||
+          loggingOutRef.current
+        ) {
+          return
         }
+        if (!(err instanceof AuthError) && initialId && activeDocIdRef.current !== initialId) {
+          if (activeDocIdRef.current === '') {
+            setDocsLoaded(true)
+          }
+          return
+        }
+        if (!(err instanceof AuthError)) {
+          setDocsLoaded(true)
+        }
+        handleAdapterError(err, { docId: initialId })
       }
     }
     init()
@@ -536,9 +844,157 @@ export default function App() {
 
   function handleDocumentUploaded(created) {
     if (authExpiredRef.current || loggingOutRef.current || !created) return
-    setDocuments((docs) => [created, ...docs])
+    docListMutationSeqRef.current += 1
+    deletedDocIdsRef.current.delete(created.id)
+    setDocuments((docs) => [created, ...docs.filter((item) => item.id !== created.id)])
     if (!mockMode) {
       setDocList((list) => [created, ...list.filter((item) => item.id !== created.id)])
+    }
+  }
+
+  async function handleDeleteDocument(doc) {
+    if (!doc?.id || authExpiredRef.current || loggingOutRef.current || deletingDocId) return
+    const epoch = sessionEpochRef.current
+    setDeletingDocId(doc.id)
+    try {
+      const result = await deleteReviewDocument(doc.id)
+      if (epoch !== sessionEpochRef.current || authExpiredRef.current || loggingOutRef.current) {
+        return
+      }
+      revokeDeletedDocState(doc.id)
+      notify(
+        mockMode
+          ? `Đã xóa "${doc.filename}".`
+          : `Đã xóa "${doc.filename}" (hủy ${result.cancelledJobs} tác vụ, dọn ${result.purgedFiles} tệp).`,
+      )
+    } catch (err) {
+      if (epoch !== sessionEpochRef.current) return
+      if (err instanceof NotFoundError) {
+        revokeDeletedDocState(doc.id)
+        notify(`Hồ sơ "${doc.filename}" đã được xóa hoặc hết hạn trước đó.`)
+        return
+      }
+      handleAdapterError(err)
+    } finally {
+      if (epoch === sessionEpochRef.current) {
+        setDeletingDocId(null)
+      }
+    }
+  }
+
+  async function handleTriggerExport() {
+    const current = activeDocRef.current
+    if (mockMode || !current || current.revisionStatus !== 'LOCKED' || dlpExporting) return
+    const epoch = sessionEpochRef.current
+    const docId = current.id
+    setDlpExporting(true)
+    setDlpError(null)
+    try {
+      const triggered = await triggerDocumentExport(docId, {
+        revisionNo: current.revisionNo,
+      })
+      if (
+        epoch !== sessionEpochRef.current ||
+        authExpiredRef.current ||
+        loggingOutRef.current ||
+        deletedDocIdsRef.current.has(docId)
+      ) {
+        return
+      }
+      if (activeDocIdRef.current !== docId) {
+        addPendingRetryPollDocId(docId)
+        return
+      }
+      notify(
+        triggered.reused
+          ? `Đang dùng lại tác vụ xuất PDF hiện có (#${triggered.revisionNo}).`
+          : `Đã xếp hàng tác vụ xuất PDF (#${triggered.revisionNo}).`,
+      )
+      const status = await refreshDlpState(docId)
+      if (
+        (status === 'transient' || status === 'stale') &&
+        epoch === sessionEpochRef.current &&
+        !authExpiredRef.current &&
+        !loggingOutRef.current &&
+        !deletedDocIdsRef.current.has(docId)
+      ) {
+        addPendingRetryPollDocId(docId)
+      }
+    } catch (err) {
+      if (epoch !== sessionEpochRef.current || authExpiredRef.current || loggingOutRef.current) {
+        return
+      }
+      if (err instanceof AuthError) {
+        handleAdapterError(err, { docId })
+        return
+      }
+      if (isDocumentNotFoundError(err)) {
+        if (activeDocIdRef.current === docId) {
+          handleAdapterError(err, { docId })
+        } else {
+          revokeDeletedDocState(docId)
+        }
+        return
+      }
+      if (activeDocIdRef.current !== docId) return
+      const msg = err?.message || 'Không thể khởi tạo tác vụ xuất PDF.'
+      setDlpError(msg)
+      notify(msg)
+      if (err instanceof ConflictError) {
+        refreshDlpState(docId, { preserveError: true })
+      }
+    } finally {
+      if (epoch === sessionEpochRef.current) {
+        setDlpExporting(false)
+      }
+    }
+  }
+
+  async function handleDownloadExport(exportItem) {
+    const current = activeDocRef.current
+    if (mockMode || !current || !exportItem?.exportId || dlpDownloading) return
+    const epoch = sessionEpochRef.current
+    const docId = current.id
+    setDlpDownloading(true)
+    setDlpError(null)
+    try {
+      const { blob, filename } = await downloadDocumentExport(docId, exportItem.exportId)
+      if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== docId) return
+      const objectUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = filename
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+      notify(`Đã tải xuống tệp PDF đã che (${filename}).`)
+    } catch (err) {
+      if (epoch !== sessionEpochRef.current || authExpiredRef.current || loggingOutRef.current) {
+        return
+      }
+      if (err instanceof AuthError) {
+        handleAdapterError(err, { docId })
+        return
+      }
+      if (isDocumentNotFoundError(err)) {
+        if (activeDocIdRef.current === docId) {
+          handleAdapterError(err, { docId })
+        } else {
+          revokeDeletedDocState(docId)
+        }
+        return
+      }
+      if (activeDocIdRef.current !== docId) return
+      const msg =
+        err instanceof ConflictError
+          ? err.message || 'Bị chặn tải xuống (fail-closed): Kiểm định DLP chưa đạt chuẩn PASS.'
+          : err?.message || 'Không thể tải xuống tệp PDF đã che.'
+      setDlpError(msg)
+      notify(msg)
+      refreshDlpState(docId, { preserveError: true })
+    } finally {
+      if (epoch === sessionEpochRef.current) {
+        setDlpDownloading(false)
+      }
     }
   }
 
@@ -560,6 +1016,242 @@ export default function App() {
     selectDoc(doc.id)
   }
 
+  useEffect(() => {
+    if (
+      mockMode ||
+      view !== 'dlp' ||
+      !docsLoaded ||
+      !activeDocId ||
+      activeDoc?.id !== activeDocId ||
+      authExpired ||
+      loggingOut ||
+      !currentUser
+    ) {
+      return
+    }
+    refreshDlpState(activeDocId)
+  }, [mockMode, view, docsLoaded, activeDocId, activeDoc?.id, authExpired, loggingOut, currentUser, refreshDlpState])
+
+  async function syncDocumentListAndFlushRefreshes({ epoch, signal } = {}) {
+    const listSeq = docListMutationSeqRef.current
+    try {
+      const freshList = await listReviewDocuments({ signal })
+      if (
+        signal?.aborted ||
+        epoch !== sessionEpochRef.current ||
+        authExpiredRef.current ||
+        loggingOutRef.current
+      ) {
+        return
+      }
+      if (listSeq !== docListMutationSeqRef.current) {
+        setPendingListRefreshFlag(true)
+        return
+      }
+      const safeList = freshList.filter((item) => !deletedDocIdsRef.current.has(item.id))
+      setDocList(safeList)
+      setDocuments(safeList)
+      setPendingListRefreshFlag(false)
+    } catch (err) {
+      if (
+        err?.name === 'AbortError' ||
+        signal?.aborted ||
+        epoch !== sessionEpochRef.current ||
+        authExpiredRef.current ||
+        loggingOutRef.current
+      ) {
+        return
+      }
+      if (err instanceof AuthError) {
+        handleAdapterError(err)
+        return
+      }
+      setPendingListRefreshFlag(true)
+      return
+    }
+    if (
+      signal?.aborted ||
+      epoch !== sessionEpochRef.current ||
+      authExpiredRef.current ||
+      loggingOutRef.current
+    ) {
+      return
+    }
+    const pendingAnalyze = pendingAnalyzeRefreshDocIdsRef.current
+    const pendingExport = pendingExportRefreshDocIdsRef.current
+    pendingAnalyzeRefreshDocIdsRef.current = new Set()
+    pendingExportRefreshDocIdsRef.current = new Set()
+    const currentActiveDocId = activeDocIdRef.current
+    if (currentActiveDocId && !deletedDocIdsRef.current.has(currentActiveDocId)) {
+      if (pendingAnalyze.has(currentActiveDocId)) {
+        fetchAndActivateDoc(currentActiveDocId)
+      }
+      if (pendingExport.has(currentActiveDocId)) {
+        refreshDlpState(currentActiveDocId)
+      }
+    }
+  }
+
+  const canPoll = !mockMode && isWorkspaceView && Boolean(currentUser) && !authExpired && !loggingOut
+
+  const trackedPollKey = useMemo(() => {
+    if (!canPoll) return ''
+    const tracked = new Set()
+    for (const doc of documents) {
+      const docJobs = jobsByDoc[doc.id] || []
+      const hasActiveJob = docJobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status))
+      const hasOnlyTerminalJobs = docJobs.length > 0 && !hasActiveJob
+      if ((doc.status === 'processing' && !hasOnlyTerminalJobs) || hasActiveJob) {
+        tracked.add(doc.id)
+      }
+    }
+    if (view === 'dlp' && activeDocId) {
+      const activeJobs = jobsByDoc[activeDocId] || []
+      if (activeJobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status))) {
+        tracked.add(activeDocId)
+      }
+    }
+    for (const pendingId of pendingRetryPollDocIds) {
+      if (!deletedDocIdsRef.current.has(pendingId)) {
+        tracked.add(pendingId)
+      }
+    }
+    return Array.from(tracked).sort().join(',')
+  }, [canPoll, documents, jobsByDoc, pendingRetryPollDocIds, view, activeDocId])
+
+  useEffect(() => {
+    if (!canPoll || (trackedPollKey === '' && !pendingListRefresh)) return
+
+    let effectDisposed = false
+    let timerId = null
+    const pollEpoch = sessionEpochRef.current
+    const pollIds = trackedPollKey ? trackedPollKey.split(',') : []
+
+    async function pollOnce() {
+      if (effectDisposed || document.visibilityState === 'hidden') return
+      if (pollEpoch !== sessionEpochRef.current || authExpiredRef.current || loggingOutRef.current) {
+        return
+      }
+      if (pollInFlightRef.current) return
+
+      const token = ++pollTokenSeqRef.current
+      const controller = new AbortController()
+      pollInFlightRef.current = { token, controller }
+
+      try {
+        const updates =
+          pollIds.length > 0
+            ? await Promise.all(
+                pollIds.map(async (docId) => {
+                  try {
+                    const nextJobs = await listDocumentJobs(docId, { signal: controller.signal })
+                    return { docId, nextJobs, err: null }
+                  } catch (err) {
+                    return { docId, nextJobs: null, err }
+                  }
+                }),
+              )
+            : []
+        if (
+          controller.signal.aborted ||
+          pollEpoch !== sessionEpochRef.current ||
+          authExpiredRef.current ||
+          loggingOutRef.current
+        ) {
+          return
+        }
+
+        for (const { err } of updates) {
+          if (err instanceof AuthError) {
+            handleAdapterError(err)
+            return
+          }
+        }
+
+        const deletedDocIds = []
+        const settledRetryPollIds = []
+        for (const { docId, nextJobs, err } of updates) {
+          if (deletedDocIdsRef.current.has(docId)) continue
+          if (isDocumentNotFoundError(err)) {
+            deletedDocIds.push(docId)
+          } else if (
+            nextJobs ||
+            err instanceof ForbiddenError ||
+            err instanceof ConflictError ||
+            err instanceof ValidationError ||
+            err instanceof NotFoundError
+          ) {
+            settledRetryPollIds.push(docId)
+          }
+        }
+        const deletedSet = new Set(deletedDocIds)
+
+        const prevMap = jobsByDocRef.current
+        let nextMap = prevMap
+        let jobsChanged = false
+        let anyFinished = false
+
+        for (const { docId, nextJobs } of updates) {
+          if (!nextJobs) continue
+          if (deletedDocIdsRef.current.has(docId) || deletedSet.has(docId)) continue
+          const oldJobs = prevMap[docId] || []
+          const finishedTypes = detectFinishedJobTypes(oldJobs, nextJobs)
+          if (finishedTypes.size > 0) {
+            anyFinished = true
+            queueFinishedJobRefreshes(docId, finishedTypes)
+          }
+          if (!jobsChanged) {
+            nextMap = { ...prevMap }
+            jobsChanged = true
+          }
+          nextMap[docId] = nextJobs
+        }
+        if (jobsChanged) {
+          updateJobsByDoc(nextMap)
+        }
+
+        if (settledRetryPollIds.length > 0) {
+          removePendingRetryPollDocIds(settledRetryPollIds)
+        }
+
+        for (const docId of deletedDocIds) {
+          revokeDeletedDocState(docId)
+        }
+
+        if (anyFinished || pendingListRefreshRef.current) {
+          await syncDocumentListAndFlushRefreshes({ epoch: pollEpoch, signal: controller.signal })
+        }
+      } finally {
+        if (pollInFlightRef.current?.token === token) {
+          pollInFlightRef.current = null
+        }
+      }
+    }
+
+    function schedule() {
+      if (effectDisposed) return
+      timerId = setTimeout(run, 3500)
+    }
+
+    async function run() {
+      timerId = null
+      if (effectDisposed) return
+      try {
+        await pollOnce()
+      } finally {
+        if (!effectDisposed) {
+          schedule()
+        }
+      }
+    }
+
+    schedule()
+    return () => {
+      effectDisposed = true
+      if (timerId !== null) clearTimeout(timerId)
+    }
+  }, [canPoll, trackedPollKey, pendingListRefresh, refreshDlpState, updateJobsByDoc, queueFinishedJobRefreshes])
+
   function setSelected(regionId) {
     setSelectedByDoc((prev) => {
       const next = { ...prev, [activeDocId]: regionId }
@@ -571,6 +1263,11 @@ export default function App() {
   function selectDoc(nextDocId) {
     if (authExpiredRef.current || loggingOutRef.current) return
     clearHistory()
+    dlpSeqRef.current += 1
+    setDlpExports([])
+    setDlpVerification(null)
+    setDlpError(null)
+    setDlpLoading(false)
     activeDocIdRef.current = nextDocId
     setActiveDocId(nextDocId)
     fetchAndActivateDoc(nextDocId)
@@ -848,47 +1545,111 @@ export default function App() {
   function retryPage(pageNumber, explicitDocId) {
     const queuedDocId = explicitDocId ?? activeDocIdRef.current
     const queuedEpoch = sessionEpochRef.current
-    if (!queuedDocId || authExpiredRef.current || loggingOutRef.current) {
+    if (!queuedDocId || authExpiredRef.current || loggingOutRef.current || retryingPageRef.current) {
       return commitQueueRef.current
     }
+    retryingPageRef.current = true
+    setRetryingPage(true)
     commitQueueRef.current = commitQueueRef.current
       .catch(() => {})
       .then(async () => {
-        const current = activeDocRef.current
-        if (
-          !current ||
-          queuedEpoch !== sessionEpochRef.current ||
-          authExpiredRef.current ||
-          loggingOutRef.current ||
-          current.id !== queuedDocId ||
-          activeDocIdRef.current !== queuedDocId
-        ) {
-          return
+        try {
+          const current = activeDocRef.current
+          if (
+            !current ||
+            queuedEpoch !== sessionEpochRef.current ||
+            authExpiredRef.current ||
+            loggingOutRef.current ||
+            current.id !== queuedDocId ||
+            activeDocIdRef.current !== queuedDocId
+          ) {
+            return
+          }
+          const prevRegions = current.regions
+          const updated = await retryFailedPage(current.id, pageNumber)
+          if (
+            queuedEpoch !== sessionEpochRef.current ||
+            authExpiredRef.current ||
+            loggingOutRef.current
+          ) {
+            return
+          }
+          if (activeDocIdRef.current !== queuedDocId) {
+            if (!mockMode && !deletedDocIdsRef.current.has(queuedDocId)) {
+              addPendingRetryPollDocId(queuedDocId)
+            }
+            return
+          }
+          clearHistory()
+          setAdapterError(null)
+          syncActiveDoc(updated, { prevRegions })
+          setReloadToken((t) => t + 1)
+          if (!mockMode && !deletedDocIdsRef.current.has(updated.id)) {
+            listDocumentJobs(updated.id)
+              .then((jobs) => {
+                if (
+                  queuedEpoch !== sessionEpochRef.current ||
+                  authExpiredRef.current ||
+                  loggingOutRef.current ||
+                  deletedDocIdsRef.current.has(updated.id)
+                ) {
+                  return
+                }
+                const oldJobs = jobsByDocRef.current[updated.id] || []
+                updateJobsByDoc((prev) => ({ ...prev, [updated.id]: jobs }))
+                removePendingRetryPollDocIds([updated.id])
+                const finishedTypes = detectFinishedJobTypes(oldJobs, jobs)
+                if (finishedTypes.size > 0) {
+                  queueFinishedJobRefreshes(updated.id, finishedTypes)
+                  syncDocumentListAndFlushRefreshes({ epoch: queuedEpoch })
+                }
+              })
+              .catch((err) => {
+                if (
+                  queuedEpoch !== sessionEpochRef.current ||
+                  authExpiredRef.current ||
+                  loggingOutRef.current
+                ) {
+                  return
+                }
+                if (err instanceof AuthError || isDocumentNotFoundError(err)) {
+                  handleAdapterError(err, { docId: updated.id })
+                  return
+                }
+                if (deletedDocIdsRef.current.has(updated.id)) return
+                if (
+                  err instanceof ForbiddenError ||
+                  err instanceof ValidationError ||
+                  err instanceof ConflictError ||
+                  err instanceof NotFoundError
+                ) {
+                  return
+                }
+                addPendingRetryPollDocId(updated.id)
+              })
+          }
+          notify(
+            mockMode
+              ? `Đã phân tích lại trang ${pageNumber}. Vui lòng kiểm tra trực quan.`
+              : `Đã xếp hàng tác vụ phân tích lại trang ${pageNumber} — hệ thống sẽ tự cập nhật tiến trình.`,
+          )
+        } finally {
+          if (queuedEpoch === sessionEpochRef.current) {
+            retryingPageRef.current = false
+            setRetryingPage(false)
+          }
         }
-        const prevRegions = current.regions
-        const updated = await retryFailedPage(current.id, pageNumber)
-        if (
-          queuedEpoch !== sessionEpochRef.current ||
-          authExpiredRef.current ||
-          loggingOutRef.current ||
-          activeDocIdRef.current !== queuedDocId
-        ) {
-          return
-        }
-        clearHistory()
-        setAdapterError(null)
-        syncActiveDoc(updated, { prevRegions })
-        setReloadToken((t) => t + 1)
-        notify(
-          mockMode
-            ? `Đã phân tích lại trang ${pageNumber}. Vui lòng kiểm tra trực quan.`
-            : `Đã xếp hàng phân tích lại trang ${pageNumber}.`,
-        )
       })
       .catch((err) => {
-        if (queuedEpoch !== sessionEpochRef.current) return
+        if (
+          queuedEpoch !== sessionEpochRef.current ||
+          authExpiredRef.current ||
+          loggingOutRef.current
+        ) {
+          return
+        }
         if (!(err instanceof AuthError) && activeDocIdRef.current !== queuedDocId) return
-        handleAdapterError(err)
+        handleAdapterError(err, { docId: queuedDocId })
       })
     return commitQueueRef.current
   }
@@ -930,6 +1691,9 @@ export default function App() {
         location.hash = 'dlp'
         const revLabel = updated.lockedRevision?.id ?? `#${updated.revisionNo}`
         notify('Đã khóa bản ghi ' + revLabel + ' và chuyển sang Cổng DLP.')
+        if (!mockMode) {
+          refreshDlpState(updated.id)
+        }
       })
       .catch((err) => {
         if (queuedEpoch !== sessionEpochRef.current) return
@@ -990,13 +1754,15 @@ export default function App() {
           )}
           {view === 'queue' && workspaceAllowed && (
             <Queue
-              {...{ documents, search, setSearch, filter, setFilter, ttl, notify }}
+              {...{ documents, jobsByDoc, search, setSearch, filter, setFilter, ttl, notify }}
               accepted={activeRegions.filter((item) => item.status === 'accepted').length}
               isMockMode={mockMode}
+              deletingDocId={deletingDocId}
               onAuthExpired={handleAdapterError}
               onDocumentUploaded={handleDocumentUploaded}
               onRetryDocument={handleRetryQueueDocument}
               onOpenDocument={handleOpenQueueDocument}
+              onDeleteDocument={handleDeleteDocument}
             />
           )}
           {view === 'studio' && workspaceAllowed && (
@@ -1023,11 +1789,16 @@ export default function App() {
                 onReloadLatest={() => fetchAndActivateDoc(activeDocId)}
                 reloadToken={reloadToken}
                 isMockMode={mockMode}
+                retryingPage={retryingPage}
                 lock={() => lock(activeDoc.id)}
                 notify={notify}
               />
             ) : (
-              <section id="view-studio" className="view-section" aria-busy={!docsLoaded}>
+              <section
+                id="view-studio"
+                className="view-section"
+                aria-busy={!(docsLoaded && !activeDocId && docList.length === 0) && !adapterError}
+              >
                 <div className="page-container">
                   {adapterError && (
                     <div id="studioErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
@@ -1035,7 +1806,7 @@ export default function App() {
                     </div>
                   )}
                   <p>
-                    {docsLoaded
+                    {docsLoaded && !activeDocId && docList.length === 0
                       ? 'Chưa có hồ sơ nào cần kiểm duyệt.'
                       : 'Đang tải hồ sơ kiểm duyệt...'}
                   </p>
@@ -1051,6 +1822,16 @@ export default function App() {
               pass={pass}
               setPass={setPass}
               notify={notify}
+              exportsList={dlpExports}
+              verification={dlpVerification}
+              jobs={jobsByDoc[activeDocId] || []}
+              dlpLoading={dlpLoading}
+              dlpExporting={dlpExporting}
+              dlpDownloading={dlpDownloading}
+              dlpError={dlpError}
+              onTriggerExport={handleTriggerExport}
+              onDownloadExport={handleDownloadExport}
+              onRefreshDlp={() => refreshDlpState(activeDocId)}
             />
           )}
           {view === 'policy' && workspaceAllowed && (
