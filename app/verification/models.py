@@ -7,7 +7,7 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.contracts.api import VerificationStatus
 from app.contracts.geometry import VisualRect
@@ -124,17 +124,36 @@ class CheckResult(BaseModel):
 
 
 class ExpectedPageSpec(BaseModel):
-    """Expected pre-redaction page geometry contract for VER-04 integrity checks."""
+    """Expected pre-redaction page geometry contract for VER-04 integrity checks.
 
-    model_config = ConfigDict(extra="forbid")
+    Accepts both ``rotation`` and ``rotation_deg`` (used by DocumentPageORM / BE-06
+    export_stage.py) on input while serializing canonically as ``rotation``.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     page_number: int = Field(..., ge=1)
     visual_width: float = Field(..., gt=0.0)
     visual_height: float = Field(..., gt=0.0)
-    rotation: int = Field(default=0)
+    rotation: int = Field(
+        default=0,
+        validation_alias=AliasChoices("rotation", "rotation_deg"),
+    )
     user_unit: float = Field(default=1.0, gt=0.0)
     cropbox: Optional[Tuple[float, float, float, float]] = None
     mediabox: Optional[Tuple[float, float, float, float]] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_conflicting_rotation_aliases(cls, data: Any) -> Any:
+        if (
+            isinstance(data, dict)
+            and "rotation" in data
+            and "rotation_deg" in data
+            and data["rotation"] != data["rotation_deg"]
+        ):
+            raise ValueError("Conflicting values supplied for rotation and rotation_deg.")
+        return data
 
     @field_validator("visual_width", "visual_height", "user_unit")
     @classmethod
@@ -165,7 +184,17 @@ class ExpectedPageSpec(BaseModel):
 
 
 class RejectedRegionSpec(BaseModel):
-    """PII-free fingerprint of a user-rejected span for VER-06 suppression."""
+    """PII-free fingerprint of a user-rejected span for VER-06 1-to-1 suppression.
+
+    Supports two fail-closed anchoring modes:
+    1. Content-hash anchor (``context_sha256`` and/or ``page_content_sha256``): enforces
+       that the surrounding window or entire page text is unchanged post-redaction.
+    2. LOCKED review-region DB anchor (``region_id`` + ``canonical_group``): directly
+       constructible from ``ReviewRegionORM(status='REJECTED')`` + ``DetectedEntityORM.text_hash``
+       in ``export_stage.py`` on pages that mix ``ACCEPTED`` redactions (which mutate page
+       and nearby context hashes) with ``REJECTED`` spans, while still enforcing strict
+       per-page 1-to-1 suppression deduplicated by ``(page_number, region_id)``.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -180,12 +209,41 @@ class RejectedRegionSpec(BaseModel):
         default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"
     )
 
-    @model_validator(mode="after")
-    def _require_unchanged_content_anchor(self) -> RejectedRegionSpec:
-        if self.context_sha256 is None and self.page_content_sha256 is None:
+    @field_validator("region_id")
+    @classmethod
+    def _validate_optional_region_id(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if not value.strip() or not all(0x20 <= ord(ch) <= 0x7E for ch in value):
             raise ValueError(
-                "RejectedRegionSpec requires context_sha256 or page_content_sha256 "
-                "to prove content is unchanged."
+                "region_id must be non-empty printable ASCII without control characters."
+            )
+        return value
+
+    @field_validator("canonical_group")
+    @classmethod
+    def _validate_optional_canonical_group(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned or not all(0x20 <= ord(ch) <= 0x7E for ch in cleaned):
+            raise ValueError(
+                "canonical_group must be non-empty printable ASCII without control characters."
+            )
+        return cleaned
+
+    @model_validator(mode="after")
+    def _require_rejection_anchor(self) -> RejectedRegionSpec:
+        has_content_anchor = (
+            self.context_sha256 is not None or self.page_content_sha256 is not None
+        )
+        has_db_region_anchor = (
+            self.region_id is not None and self.canonical_group is not None
+        )
+        if not (has_content_anchor or has_db_region_anchor):
+            raise ValueError(
+                "RejectedRegionSpec requires context_sha256/page_content_sha256 "
+                "or both region_id and canonical_group to anchor 1-to-1 suppression."
             )
         return self
 

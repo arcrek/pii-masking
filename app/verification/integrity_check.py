@@ -135,10 +135,9 @@ def extract_expected_page_specs(pdf_path: Union[str, Path]) -> List[ExpectedPage
     return specs
 
 
-def _box_exceeds_tolerance(
+def _max_box_delta(
     actual: Tuple[float, float, float, float],
     expected: Tuple[float, float, float, float],
-    tolerance_pt: float,
 ) -> float:
     """Return max coordinate delta between two 4-element boxes."""
     return max(abs(a - e) for a, e in zip(actual, expected))
@@ -339,10 +338,7 @@ def verify_page_integrity(
 
                     if expected.cropbox is not None and actual.cropbox is not None:
                         cb_delta = (
-                            _box_exceeds_tolerance(
-                                actual.cropbox, expected.cropbox, dimension_tolerance_pt
-                            )
-                            * actual.user_unit
+                            _max_box_delta(actual.cropbox, expected.cropbox) * actual.user_unit
                         )
                         if cb_delta > dimension_tolerance_pt:
                             hard_findings.append(
@@ -360,10 +356,7 @@ def verify_page_integrity(
 
                     if expected.mediabox is not None and actual.mediabox is not None:
                         mb_delta = (
-                            _box_exceeds_tolerance(
-                                actual.mediabox, expected.mediabox, dimension_tolerance_pt
-                            )
-                            * actual.user_unit
+                            _max_box_delta(actual.mediabox, expected.mediabox) * actual.user_unit
                         )
                         if mb_delta > dimension_tolerance_pt:
                             hard_findings.append(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple, Union
 
 import pdfplumber
 
@@ -200,15 +200,22 @@ def verify_pii_rescan(
     extraction_error: Optional[str] = None,
     lang_hint: LangHint = "auto",
     request_id: Optional[str] = None,
+    on_heartbeat: Optional[Callable[[], None]] = None,
+    is_cancelled: Optional[Callable[[], bool]] = None,
 ) -> CheckResult:
     """Step 2 (parent worker): rescan residual page text via MlServiceClient.detect_blocks().
 
     Security invariants:
     - Strictly fail-closed (INCONCLUSIVE) on text extraction error, empty/incomplete page
-      coverage, missing ml_client, ML outage/auth/validation errors, or degraded regex-only
-      ML inference (never allows degraded fallback to PASS).
-    - Suppresses spans explicitly marked REJECTED on unchanged content via strict 1-to-1
-      matching (one RejectedRegionSpec suppresses at most one occurrence).
+      coverage, missing ml_client, ML outage/auth/validation errors, cancellation/tombstone,
+      or degraded regex-only ML inference (never allows degraded fallback to PASS).
+    - Invokes optional ``is_cancelled`` and ``on_heartbeat`` callbacks before every ML batch
+      so ``export_stage.py`` can renew its 120s worker lease and abort early on tombstone
+      without leaking or swallowing caller lease/tombstone exceptions.
+    - Suppresses spans explicitly marked REJECTED via strict 1-to-1 matching (one
+      ``RejectedRegionSpec`` suppresses at most one occurrence, anchored either by
+      ``context_sha256``/``page_content_sha256`` or by LOCKED ``region_id`` +
+      ``canonical_group`` for pages containing both ``ACCEPTED`` and ``REJECTED`` regions).
     - Returns FAIL (blocking export while preserving LOCKED review state) on any
       unapproved residual PII outside redacted regions, even when a batch is partial/degraded.
     - Zero raw PII text in findings or metadata (stores only sha256_text, counts, labels).
@@ -344,6 +351,32 @@ def verify_pii_rescan(
 
     chunks = _chunk_page_texts(extracted_pages)
     if not chunks:
+        if is_cancelled is not None and is_cancelled():
+            return CheckResult(
+                check_code=CHECK_CODE_VER06,
+                status="INCONCLUSIVE",
+                leak_count=0,
+                findings=[
+                    VerificationFinding(
+                        check_code=CHECK_CODE_VER06,
+                        category="VER06_CANCELLED",
+                        object_path="Document",
+                        detail=(
+                            "VER-06 PII rescan stopped early due to cancellation or "
+                            "document tombstone before completing verification."
+                        ),
+                    )
+                ],
+                metadata={
+                    "pages_scanned": len(extracted_pages),
+                    "blocks_submitted": 0,
+                    "ml_calls": 0,
+                    "ml_degraded": False,
+                    "suppressed_rejected_count": 0,
+                    "keep_review_locked": True,
+                    "cancelled": True,
+                },
+            )
         return CheckResult(
             check_code=CHECK_CODE_VER06,
             status="PASS",
@@ -377,10 +410,28 @@ def verify_pii_rescan(
     suppressed_count = 0
     ml_calls = 0
     ml_degraded = False
+    cancelled = False
     model_version: Optional[str] = None
     error_type: Optional[str] = None
 
     for batch_idx, batch in enumerate(batches):
+        if is_cancelled is not None and is_cancelled():
+            cancelled = True
+            inconclusive_findings.append(
+                VerificationFinding(
+                    check_code=CHECK_CODE_VER06,
+                    category="VER06_CANCELLED",
+                    object_path="Document",
+                    detail=(
+                        "VER-06 PII rescan stopped early due to cancellation or "
+                        "document tombstone before completing all ML batches."
+                    ),
+                )
+            )
+            break
+        if on_heartbeat is not None:
+            on_heartbeat()
+
         block_inputs = [
             DetectBlockInput(block_id=block_id, text=piece, lang_hint=lang_hint)
             for block_id, _, _, piece in batch
@@ -544,6 +595,8 @@ def verify_pii_rescan(
         metadata["model_version"] = model_version
     if error_type is not None:
         metadata["error_type"] = error_type
+    if cancelled:
+        metadata["cancelled"] = True
 
     return CheckResult(
         check_code=CHECK_CODE_VER06,
@@ -562,6 +615,8 @@ def verify_pdf_pii_rescan(
     expected_page_count: Optional[int] = None,
     lang_hint: LangHint = "auto",
     request_id: Optional[str] = None,
+    on_heartbeat: Optional[Callable[[], None]] = None,
+    is_cancelled: Optional[Callable[[], bool]] = None,
 ) -> CheckResult:
     """Convenience wrapper executing Step 1 extraction + Step 2 ML rescan in one call."""
     pages, extraction_error = extract_residual_page_texts(pdf_path)
@@ -573,6 +628,8 @@ def verify_pdf_pii_rescan(
         extraction_error=extraction_error,
         lang_hint=lang_hint,
         request_id=request_id,
+        on_heartbeat=on_heartbeat,
+        is_cancelled=is_cancelled,
     )
 
 

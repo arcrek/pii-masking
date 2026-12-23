@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -18,7 +19,7 @@ from PIL import Image, ImageDraw
 from pydantic import ValidationError
 
 from app.contracts.api import VerificationReportResponse
-from app.contracts.geometry import VisualRect
+from app.contracts.geometry import AffineMatrix2D, VisualRect
 from app.contracts.ml_service import (
     DetectBlockInput,
     DetectBlockResult,
@@ -41,6 +42,10 @@ from app.verification import (
     verify_page_integrity,
     verify_pdf_pii_rescan,
     verify_pii_rescan,
+)
+from app.verification.image_check import (
+    _extract_projected_raw_pixels,
+    _measure_samples_variation,
 )
 from tests.helpers.adversarial_pdf_factory import (
     DEFAULT_TARGET_VISUAL_RECT,
@@ -613,6 +618,333 @@ class TestVer02ImageAndOcrCheck:
         assert res_bool.status == "INCONCLUSIVE"
         assert any(f.category == "INVALID_CTM_OPERANDS" for f in res_bool.findings)
 
+    def test_explicit_image_mask_stream_and_rgba_la_alpha_silhouettes_fail(
+        self, tmp_path: Path
+    ) -> None:
+        """Explicit 1-bit /Mask stream and RGBA/LA alpha silhouettes MUST NOT bypass VER-02."""
+        target = RedactionTarget(
+            region_id="550e8400-e29b-41d4-a716-446655440114",
+            page_number=1,
+            rect=VisualRect(100.0, 212.0, 300.0, 292.0),
+        )
+
+        # 1. Solid black RGB + dirty 1-bit explicit /Mask stream + fake black overlay -> FAIL.
+        pdf_mask = pikepdf.Pdf.new()
+        page_m = pdf_mask.add_blank_page(page_size=(612.0, 792.0))
+        rgb = Image.new("RGB", (400, 200), color=(0, 0, 0))
+        img_stream = pdf_mask.make_stream(zlib.compress(rgb.tobytes()))
+        img_stream["/Type"] = pikepdf.Name("/XObject")
+        img_stream["/Subtype"] = pikepdf.Name("/Image")
+        img_stream["/Width"] = 400
+        img_stream["/Height"] = 200
+        img_stream["/ColorSpace"] = pikepdf.Name("/DeviceRGB")
+        img_stream["/BitsPerComponent"] = 8
+        img_stream["/Filter"] = pikepdf.Name("/FlateDecode")
+
+        dirty_mask = Image.new("1", (400, 200), color=1)
+        mdraw = ImageDraw.Draw(dirty_mask)
+        for x in range(60, 240, 10):
+            mdraw.line([(x, 80), (x, 140)], fill=0, width=3)
+        mask_stream = pdf_mask.make_stream(zlib.compress(dirty_mask.tobytes()))
+        mask_stream["/Type"] = pikepdf.Name("/XObject")
+        mask_stream["/Subtype"] = pikepdf.Name("/Image")
+        mask_stream["/Width"] = 400
+        mask_stream["/Height"] = 200
+        mask_stream["/ImageMask"] = True
+        mask_stream["/BitsPerComponent"] = 1
+        mask_stream["/Filter"] = pikepdf.Name("/FlateDecode")
+        img_stream["/Mask"] = pdf_mask.make_indirect(mask_stream)
+
+        page_m.obj["/Resources"] = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(Im0=pdf_mask.make_indirect(img_stream))
+        )
+        page_m.obj["/Contents"] = pdf_mask.make_stream(
+            b"q 400 0 0 200 50 450 cm /Im0 Do Q\nq 0 0 0 rg 100 500 200 80 re f Q\n"
+        )
+        mask_path = tmp_path / "dirty_explicit_mask.pdf"
+        pdf_mask.save(str(mask_path))
+
+        res_mask_fail = verify_image_redaction(mask_path, [target])
+        assert res_mask_fail.status == "FAIL"
+        assert any(f.category == "MASK_UNREDACTED_PIXELS" for f in res_mask_fail.findings)
+        assert res_mask_fail.metadata["masks_checked"] >= 1
+
+        # Clean explicit /Mask (uniform inside target) -> PASS.
+        pdf_mask_clean = pikepdf.Pdf.new()
+        page_mc = pdf_mask_clean.add_blank_page(page_size=(612.0, 792.0))
+        img_c = pdf_mask_clean.make_stream(zlib.compress(rgb.tobytes()))
+        img_c["/Type"] = pikepdf.Name("/XObject")
+        img_c["/Subtype"] = pikepdf.Name("/Image")
+        img_c["/Width"] = 400
+        img_c["/Height"] = 200
+        img_c["/ColorSpace"] = pikepdf.Name("/DeviceRGB")
+        img_c["/BitsPerComponent"] = 8
+        img_c["/Filter"] = pikepdf.Name("/FlateDecode")
+        clean_mask = Image.new("1", (400, 200), color=1)
+        ImageDraw.Draw(clean_mask).rectangle([45, 65, 255, 155], fill=0)
+        mc_stream = pdf_mask_clean.make_stream(zlib.compress(clean_mask.tobytes()))
+        mc_stream["/Type"] = pikepdf.Name("/XObject")
+        mc_stream["/Subtype"] = pikepdf.Name("/Image")
+        mc_stream["/Width"] = 400
+        mc_stream["/Height"] = 200
+        mc_stream["/ImageMask"] = True
+        mc_stream["/BitsPerComponent"] = 1
+        mc_stream["/Filter"] = pikepdf.Name("/FlateDecode")
+        img_c["/Mask"] = pdf_mask_clean.make_indirect(mc_stream)
+        page_mc.obj["/Resources"] = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(Im0=pdf_mask_clean.make_indirect(img_c))
+        )
+        page_mc.obj["/Contents"] = pdf_mask_clean.make_stream(
+            b"q 400 0 0 200 50 450 cm /Im0 Do Q\nq 0 0 0 rg 100 500 200 80 re f Q\n"
+        )
+        clean_mask_path = tmp_path / "clean_explicit_mask.pdf"
+        pdf_mask_clean.save(str(clean_mask_path))
+        res_mask_pass = verify_image_redaction(clean_mask_path, [target])
+        assert res_mask_pass.status == "PASS", res_mask_pass
+        assert res_mask_pass.metadata["masks_checked"] == 1
+
+        # 2. /JPXDecode RGBA with solid black RGB and unredacted alpha silhouette -> FAIL.
+        rgba = Image.new("RGBA", (400, 200), color=(0, 0, 0, 255))
+        adraw = ImageDraw.Draw(rgba)
+        for x in range(60, 240, 10):
+            adraw.line([(x, 80), (x, 140)], fill=(0, 0, 0, 0), width=3)
+        jpx_buf = io.BytesIO()
+        rgba.save(jpx_buf, format="JPEG2000")
+        pdf_jpx = pikepdf.Pdf.new()
+        page_j = pdf_jpx.add_blank_page(page_size=(612.0, 792.0))
+        jpx_stream = pdf_jpx.make_stream(jpx_buf.getvalue())
+        jpx_stream["/Type"] = pikepdf.Name("/XObject")
+        jpx_stream["/Subtype"] = pikepdf.Name("/Image")
+        jpx_stream["/Width"] = 400
+        jpx_stream["/Height"] = 200
+        jpx_stream["/ColorSpace"] = pikepdf.Name("/DeviceRGB")
+        jpx_stream["/BitsPerComponent"] = 8
+        jpx_stream["/Filter"] = pikepdf.Name("/JPXDecode")
+        jpx_stream["/SMaskInData"] = 1
+        page_j.obj["/Resources"] = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(ImJpx=pdf_jpx.make_indirect(jpx_stream))
+        )
+        page_j.obj["/Contents"] = pdf_jpx.make_stream(
+            b"q 400 0 0 200 50 450 cm /ImJpx Do Q\nq 0 0 0 rg 100 500 200 80 re f Q\n"
+        )
+        jpx_path = tmp_path / "dirty_jpx_rgba.pdf"
+        pdf_jpx.save(str(jpx_path))
+
+        res_jpx = verify_image_redaction(jpx_path, [target])
+        assert res_jpx.status == "FAIL"
+        assert any(f.category == "RASTER_UNREDACTED_PIXELS" for f in res_jpx.findings)
+
+        # 3. Direct LA (luminance + alpha) projection preserves alpha channel variation.
+        la = Image.new("LA", (400, 200), color=(0, 255))
+        la_draw = ImageDraw.Draw(la)
+        for x in range(60, 240, 10):
+            la_draw.line([(x, 80), (x, 140)], fill=(0, 0), width=3)
+        la_samples = _extract_projected_raw_pixels(
+            la,
+            target_rect=target.rect,
+            vis_to_iso=AffineMatrix2D(1.0, 0.0, 0.0, -1.0, 0.0, 792.0),
+            ctm=AffineMatrix2D(400.0, 0.0, 0.0, 200.0, 50.0, 450.0),
+            inset_px=1,
+        )
+        assert la_samples is not None
+        assert la_samples.shape[1] == 2
+        la_ptp, _ = _measure_samples_variation(la_samples)
+        assert la_ptp == 255
+
+    def test_small_high_contrast_text_in_large_target_triggers_ocr_fail(
+        self, tmp_path: Path
+    ) -> None:
+        """Small 7pt dark text inside a large 500x460pt target (high ptp, low std) must run OCR and FAIL."""
+        sentinel = "4829"
+        pdf = pikepdf.Pdf.new()
+        page = pdf.add_blank_page(page_size=(612.0, 792.0))
+        font = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/Font"),
+                Subtype=pikepdf.Name("/Type1"),
+                BaseFont=pikepdf.Name("/Helvetica"),
+            )
+        )
+        page.obj["/Resources"] = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=font))
+        page.obj["/Contents"] = pdf.make_stream(
+            f"BT /F1 7 Tf 1 0 0 1 120 400 Tm ({sentinel}) Tj ET\n".encode("ascii")
+        )
+        pdf_path = tmp_path / "small_text_large_box.pdf"
+        pdf.save(str(pdf_path))
+
+        large_target = RedactionTarget(
+            region_id="550e8400-e29b-41d4-a716-446655440115",
+            page_number=1,
+            rect=VisualRect(50.0, 150.0, 550.0, 610.0),
+        )
+        res = verify_image_redaction(pdf_path, [large_target])
+        assert res.status == "FAIL"
+        assert res.metadata["ocr_runs"] == 1
+        assert any(f.category == "RENDERED_OCR_TEXT_LEAK" for f in res.findings)
+        assert sentinel not in json.dumps(res.to_dict())
+
+    def test_form_xobject_dag_dos_and_pixel_budget_fail_closed_fast(
+        self, tmp_path: Path
+    ) -> None:
+        """Exponential Form XObject DAG and oversized decoded pixel budgets fail closed quickly."""
+        pdf = pikepdf.Pdf.new()
+        page = pdf.add_blank_page(page_size=(612.0, 792.0))
+        leaf = pdf.make_stream(b"q Q\n")
+        leaf["/Type"] = pikepdf.Name("/XObject")
+        leaf["/Subtype"] = pikepdf.Name("/Form")
+        leaf["/BBox"] = pikepdf.Array([0, 0, 10, 10])
+        child = pdf.make_indirect(leaf)
+        # 20-level acyclic binary DAG (2^20 = 1,048,576 invocations, depth 20 <= 32).
+        for _ in range(20):
+            node = pdf.make_stream(b"/C Do /C Do\n")
+            node["/Type"] = pikepdf.Name("/XObject")
+            node["/Subtype"] = pikepdf.Name("/Form")
+            node["/BBox"] = pikepdf.Array([0, 0, 10, 10])
+            node["/Resources"] = pikepdf.Dictionary(XObject=pikepdf.Dictionary(C=child))
+            child = pdf.make_indirect(node)
+        page.obj["/Resources"] = pikepdf.Dictionary(XObject=pikepdf.Dictionary(F0=child))
+        page.obj["/Contents"] = pdf.make_stream(b"/F0 Do\n")
+        dag_path = tmp_path / "form_dag_dos.pdf"
+        pdf.save(str(dag_path))
+
+        target = RedactionTarget(
+            region_id="550e8400-e29b-41d4-a716-446655440116",
+            page_number=1,
+            rect=VisualRect(10.0, 10.0, 100.0, 100.0),
+        )
+        t0 = time.monotonic()
+        res_dag = verify_image_redaction(dag_path, [target], run_rendered_ocr=False)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 2.0, f"Form DAG took too long ({elapsed:.2f}s)"
+        assert res_dag.status == "INCONCLUSIVE"
+        assert any(f.category == "CONTENT_STREAM_COMPLEXITY_EXCEEDED" for f in res_dag.findings)
+
+        # Decoded pixel budget cap fails closed before decoding oversized rasters.
+        img = Image.new("RGB", (400, 200), color=(0, 0, 0))
+        budget_pdf = _create_raster_pdf(tmp_path / "pixel_budget.pdf", image=img)
+        res_budget = verify_image_redaction(
+            budget_pdf,
+            [
+                RedactionTarget(
+                    region_id="550e8400-e29b-41d4-a716-446655440117",
+                    page_number=1,
+                    rect=VisualRect(100.0, 212.0, 300.0, 292.0),
+                )
+            ],
+            run_rendered_ocr=False,
+            max_decoded_pixels_per_page=10_000,
+        )
+        assert res_budget.status == "INCONCLUSIVE"
+        assert any(f.category == "IMAGE_PIXEL_BUDGET_EXCEEDED" for f in res_budget.findings)
+
+    def test_tiling_pattern_and_extgstate_smask_raster_images_fail_closed(
+        self, tmp_path: Path
+    ) -> None:
+        """Raster images inside Tiling /Pattern or /ExtGState /SMask /G fail closed without leaking names."""
+        target = RedactionTarget(
+            region_id="550e8400-e29b-41d4-a716-446655440118",
+            page_number=1,
+            rect=VisualRect(100.0, 212.0, 300.0, 292.0),
+        )
+        img = Image.new("RGB", (200, 200), color=(255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        for x in range(10, 190, 10):
+            draw.line([(x, 10), (x, 190)], fill=(0, 0, 0), width=3)
+
+        # 1. Tiling /Pattern (/PatternType 1) embedding an Image XObject + fake black overlay.
+        pii_pat_name = "0912345678_SecretPattern"
+        pdf_pat = pikepdf.Pdf.new()
+        p1 = pdf_pat.add_blank_page(page_size=(612.0, 792.0))
+        pat = pdf_pat.make_stream(b"q 200 0 0 200 0 0 cm /ImP Do Q\n")
+        pat["/Type"] = pikepdf.Name("/Pattern")
+        pat["/PatternType"] = 1
+        pat["/PaintType"] = 1
+        pat["/TilingType"] = 1
+        pat["/BBox"] = pikepdf.Array([0, 0, 200, 200])
+        pat["/XStep"] = 200
+        pat["/YStep"] = 200
+        pat["/Resources"] = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(ImP=_make_rgb_image_stream(pdf_pat, img))
+        )
+        pat_dict = pikepdf.Dictionary()
+        pat_dict[f"/{pii_pat_name}"] = pdf_pat.make_indirect(pat)
+        p1.obj["/Resources"] = pikepdf.Dictionary(Pattern=pat_dict)
+        p1.obj["/Contents"] = pdf_pat.make_stream(
+            f"q /Pattern cs /{pii_pat_name} scn 100 500 200 80 re f Q\n"
+            "q 0 0 0 rg 100 500 200 80 re f Q\n".encode("ascii")
+        )
+        pat_path = tmp_path / "tiling_pattern_image.pdf"
+        pdf_pat.save(str(pat_path))
+
+        res_pat = verify_image_redaction(pat_path, [target])
+        assert res_pat.status == "INCONCLUSIVE"
+        assert any(f.category == "UNSUPPORTED_PATTERN_IMAGE" for f in res_pat.findings)
+        assert pii_pat_name not in json.dumps(res_pat.to_dict())
+
+        # 2. /ExtGState /SMask /G embedding an Image XObject + fake black overlay.
+        pii_gs_name = "0987654321_SecretGS"
+        pdf_gs = pikepdf.Pdf.new()
+        p2 = pdf_gs.add_blank_page(page_size=(612.0, 792.0))
+        grp = pdf_gs.make_stream(b"q 200 0 0 200 100 500 cm /ImG Do Q\n")
+        grp["/Type"] = pikepdf.Name("/XObject")
+        grp["/Subtype"] = pikepdf.Name("/Form")
+        grp["/BBox"] = pikepdf.Array([0, 0, 612, 792])
+        grp["/Group"] = pikepdf.Dictionary(
+            S=pikepdf.Name("/Transparency"), CS=pikepdf.Name("/DeviceGray")
+        )
+        grp["/Resources"] = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(ImG=_make_rgb_image_stream(pdf_gs, img))
+        )
+        gs_dict = pikepdf.Dictionary()
+        gs_dict[f"/{pii_gs_name}"] = pikepdf.Dictionary(
+            Type=pikepdf.Name("/ExtGState"),
+            SMask=pikepdf.Dictionary(
+                Type=pikepdf.Name("/Mask"),
+                S=pikepdf.Name("/Luminosity"),
+                G=pdf_gs.make_indirect(grp),
+            ),
+        )
+        p2.obj["/Resources"] = pikepdf.Dictionary(ExtGState=gs_dict)
+        p2.obj["/Contents"] = pdf_gs.make_stream(
+            f"q /{pii_gs_name} gs 0 0 0 rg 100 500 200 80 re f Q\n"
+            "q 0 0 0 rg 100 500 200 80 re f Q\n".encode("ascii")
+        )
+        gs_path = tmp_path / "extgstate_smask_image.pdf"
+        pdf_gs.save(str(gs_path))
+
+        res_gs = verify_image_redaction(gs_path, [target])
+        assert res_gs.status == "INCONCLUSIVE"
+        assert any(f.category == "UNSUPPORTED_EXTGSTATE_SMASK_IMAGE" for f in res_gs.findings)
+        assert pii_gs_name not in json.dumps(res_gs.to_dict())
+
+        # 3. Clean pure-vector Tiling /Pattern + /ExtGState /SMask /None -> PASS (no false positive).
+        pdf_clean = pikepdf.Pdf.new()
+        p3 = pdf_clean.add_blank_page(page_size=(612.0, 792.0))
+        vec_pat = pdf_clean.make_stream(b"q 0 0 m 10 10 l S Q\n")
+        vec_pat["/Type"] = pikepdf.Name("/Pattern")
+        vec_pat["/PatternType"] = 1
+        vec_pat["/PaintType"] = 1
+        vec_pat["/TilingType"] = 1
+        vec_pat["/BBox"] = pikepdf.Array([0, 0, 10, 10])
+        vec_pat["/XStep"] = 10
+        vec_pat["/YStep"] = 10
+        p3.obj["/Resources"] = pikepdf.Dictionary(
+            Pattern=pikepdf.Dictionary(P1=pdf_clean.make_indirect(vec_pat)),
+            ExtGState=pikepdf.Dictionary(
+                GS0=pikepdf.Dictionary(
+                    Type=pikepdf.Name("/ExtGState"),
+                    SMask=pikepdf.Name("/None"),
+                )
+            ),
+        )
+        p3.obj["/Contents"] = pdf_clean.make_stream(
+            b"q /GS0 gs 0 0 0 rg 100 500 200 80 re f Q\n"
+        )
+        clean_pat_path = tmp_path / "clean_vector_pattern_and_gs.pdf"
+        pdf_clean.save(str(clean_pat_path))
+        res_clean = verify_image_redaction(clean_pat_path, [target])
+        assert res_clean.status == "PASS", res_clean
+
 
 class TestVer04PageIntegrityCheck:
     """VER-04 pikepdf page count, CropBox, /Rotate, and /UserUnit verification."""
@@ -721,6 +1053,41 @@ class TestVer04PageIntegrityCheck:
         res_uu = verify_page_integrity(uu_pdf, expected_uu)
         assert res_uu.status == "FAIL"
         assert any(f.category == "PAGE_CROPBOX_MISMATCH" for f in res_uu.findings)
+
+    def test_expected_page_spec_accepts_rotation_deg_alias_and_rejects_conflict(
+        self, tmp_path: Path
+    ) -> None:
+        """ExpectedPageSpec accepts BE-06 DocumentPageORM rotation_deg while serializing rotation."""
+        spec = ExpectedPageSpec.model_validate(
+            {
+                "page_number": 1,
+                "visual_width": 792.0,
+                "visual_height": 612.0,
+                "rotation_deg": 90,
+            }
+        )
+        assert spec.rotation == 90
+        dumped = spec.model_dump(mode="json")
+        assert dumped["rotation"] == 90
+        assert "rotation_deg" not in dumped
+
+        with pytest.raises(ValidationError):
+            ExpectedPageSpec.model_validate(
+                {
+                    "page_number": 1,
+                    "visual_width": 612.0,
+                    "visual_height": 792.0,
+                    "rotation": 0,
+                    "rotation_deg": 90,
+                }
+            )
+
+        rot_pdf = tmp_path / "rot90_alias.pdf"
+        pdf = pikepdf.Pdf.new()
+        p = pdf.add_blank_page(page_size=(612.0, 792.0))
+        p.obj["/Rotate"] = 90
+        pdf.save(str(rot_pdf))
+        assert verify_page_integrity(rot_pdf, [spec]).status == "PASS"
 
 
 class TestVer06PiiRescanCheck:
@@ -941,6 +1308,126 @@ class TestVer06PiiRescanCheck:
         )
         assert res_leak.status == "FAIL"
         assert "SYNTHETIC-SAFE-FOOTER-002" not in json.dumps(res_leak.to_dict())
+
+    def test_db_anchored_rejected_region_on_mixed_accepted_rejected_page(self) -> None:
+        """Mixed ACCEPTED+REJECTED page suppresses exact REJECTED span via DB region_id+canonical_group."""
+        token = "0988776655"
+        # Missing canonical_group or missing region_id without content hashes must still fail validation.
+        with pytest.raises(ValidationError):
+            RejectedRegionSpec(
+                page_number=1,
+                region_id="550e8400-e29b-41d4-a716-446655440301",
+                text_sha256=sha256_text(token),
+            )
+        with pytest.raises(ValidationError):
+            RejectedRegionSpec(
+                page_number=1,
+                canonical_group="CONTACT",
+                text_sha256=sha256_text(token),
+            )
+
+        # Simulate a page where an ACCEPTED name right next to REJECTED hotline was removed,
+        # mutating both page_content_sha256 and 24-char context_sha256.
+        post_redaction_text = f"Customer  public hotline {token} for support."
+        db_rejected = RejectedRegionSpec(
+            page_number=1,
+            region_id="550e8400-e29b-41d4-a716-446655440301",
+            canonical_group="CONTACT",
+            text_sha256=sha256_text(token),
+        )
+        ml = _FakeMlClient({token: ("CONTACT", "TELEPHONENUM")})
+
+        # Single occurrence matches DB anchor -> PASS.
+        res_pass = verify_pii_rescan(
+            [ExtractedPageText(page_number=1, text=post_redaction_text)],
+            ml_client=ml,
+            rejected_regions=[db_rejected],
+        )
+        assert res_pass.status == "PASS"
+        assert res_pass.metadata["suppressed_rejected_count"] == 1
+
+        # Second unapproved occurrence on same page still triggers FAIL (1-to-1 enforcement).
+        res_dup_fail = verify_pii_rescan(
+            [ExtractedPageText(page_number=1, text=f"{post_redaction_text} Backup {token}.")],
+            ml_client=ml,
+            rejected_regions=[db_rejected],
+        )
+        assert res_dup_fail.status == "FAIL"
+        assert res_dup_fail.metadata["suppressed_rejected_count"] == 1
+        assert res_dup_fail.leak_count == 1
+
+        # Wrong canonical_group does NOT suppress.
+        res_wrong_group = verify_pii_rescan(
+            [ExtractedPageText(page_number=1, text=post_redaction_text)],
+            ml_client=_FakeMlClient({token: ("ID", "IDNUM")}),
+            rejected_regions=[db_rejected],
+        )
+        assert res_wrong_group.status == "FAIL"
+        assert res_wrong_group.metadata["suppressed_rejected_count"] == 0
+
+    def test_ver06_heartbeat_and_cancellation_callbacks_across_batches(self) -> None:
+        """verify_pii_rescan invokes on_heartbeat per batch and aborts fail-closed on is_cancelled."""
+        # Create enough pages (> MAX_DETECT_BLOCKS=64) to force multiple ML batches.
+        pages = [
+            ExtractedPageText(page_number=i, text=f"Public summary text for page {i}.")
+            for i in range(1, 70)
+        ]
+
+        # 1. Normal multi-batch execution triggers on_heartbeat once per batch.
+        heartbeats = 0
+
+        def _hb() -> None:
+            nonlocal heartbeats
+            heartbeats += 1
+
+        ml_ok = _FakeMlClient()
+        res_ok = verify_pii_rescan(
+            pages,
+            ml_client=ml_ok,
+            on_heartbeat=_hb,
+            is_cancelled=lambda: False,
+        )
+        assert res_ok.status == "PASS"
+        assert len(ml_ok.calls) == 2
+        assert heartbeats == 2
+
+        # 2. Cancellation after first batch stops early without invoking second batch.
+        ml_cancel = _FakeMlClient()
+        cancel_checks = 0
+        hb_cancel = 0
+
+        def _is_cancelled_after_first() -> bool:
+            nonlocal cancel_checks
+            cancel_checks += 1
+            return cancel_checks > 1
+
+        def _hb_cancel() -> None:
+            nonlocal hb_cancel
+            hb_cancel += 1
+
+        res_cancelled = verify_pii_rescan(
+            pages,
+            ml_client=ml_cancel,
+            on_heartbeat=_hb_cancel,
+            is_cancelled=_is_cancelled_after_first,
+        )
+        assert res_cancelled.status == "INCONCLUSIVE"
+        assert any(f.category == "VER06_CANCELLED" for f in res_cancelled.findings)
+        assert res_cancelled.metadata["cancelled"] is True
+        assert res_cancelled.metadata["keep_review_locked"] is True
+        assert res_cancelled.metadata["ml_calls"] == 1
+        assert len(ml_cancel.calls) == 1
+        assert hb_cancel == 1
+
+        # 3. Caller lease/tombstone exceptions raised by on_heartbeat propagate unmodified.
+        class _LeaseLostSentinel(RuntimeError):
+            pass
+
+        def _raise_lease_lost() -> None:
+            raise _LeaseLostSentinel("lease expired")
+
+        with pytest.raises(_LeaseLostSentinel):
+            verify_pii_rescan(pages[:1], ml_client=_FakeMlClient(), on_heartbeat=_raise_lease_lost)
 
 
 class TestVer05RunnerAndSandboxCli:

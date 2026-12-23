@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Callable, Dict, Optional, Sequence, Union
 
 from app.contracts.ml_service import LangHint
 from app.verification.image_check import CHECK_CODE_VER02, verify_image_redaction
@@ -51,6 +51,8 @@ def run_verification(
     max_walk_depth: int = 32,
     lang_hint: LangHint = "auto",
     request_id: Optional[str] = None,
+    on_heartbeat: Optional[Callable[[], None]] = None,
+    is_cancelled: Optional[Callable[[], bool]] = None,
     verifier_version: str = VERIFIER_VERSION,
 ) -> VerificationSummary:
     """Execute independent verification checks and aggregate fail-closed.
@@ -137,6 +139,8 @@ def run_verification(
             extraction_error=resolved_error,
             lang_hint=lang_hint,
             request_id=request_id,
+            on_heartbeat=on_heartbeat,
+            is_cancelled=is_cancelled,
         )
 
     overall_status = combine_statuses(check.status for check in checks.values())

@@ -41,6 +41,9 @@ _DEFAULT_OCR_TIMEOUT_SECONDS = 15.0
 _DEFAULT_TESSERACT_LANG = "vie+eng"
 _MAX_CONTENT_WALK_DEPTH = 32
 _MAX_GRAPHICS_STACK_DEPTH = 256
+_MAX_FORM_INVOCATIONS_PER_PAGE = 1024
+_MAX_IMAGE_PLACEMENTS_PER_PAGE = 4096
+_MAX_DECODED_IMAGE_PIXELS_PER_PAGE = 64_000_000
 _LOSSY_FILTERS = frozenset({"/DCTDecode", "/JPXDecode"})
 
 
@@ -122,21 +125,331 @@ def _lookup_xobject(
     return None
 
 
+def _is_tiling_pattern_stream(obj: Any) -> bool:
+    """Return True if a pikepdf stream is a Type 1 tiling /Pattern."""
+    if not isinstance(obj, pikepdf.Stream):
+        return False
+    raw_pt = obj.get("/PatternType")
+    if raw_pt is None or isinstance(raw_pt, bool):
+        return False
+    try:
+        return int(raw_pt) == 1
+    except (TypeError, ValueError):
+        return False
+
+
+def _stream_declared_pixel_count(xobj: pikepdf.Stream) -> Optional[int]:
+    """Return declared Width * Height for a pikepdf image stream, or None if invalid."""
+    raw_w: Any = xobj.get("/Width")
+    raw_h: Any = xobj.get("/Height")
+    if raw_w is None or raw_h is None or isinstance(raw_w, bool) or isinstance(raw_h, bool):
+        return None
+    try:
+        width = int(raw_w)
+        height = int(raw_h)
+    except (TypeError, ValueError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return width * height
+
+
 def _collect_image_placements(
     page: pikepdf.Page,
     *,
     page_number: int,
     max_depth: int = _MAX_CONTENT_WALK_DEPTH,
+    max_form_invocations: int = _MAX_FORM_INVOCATIONS_PER_PAGE,
+    max_image_placements: int = _MAX_IMAGE_PLACEMENTS_PER_PAGE,
 ) -> Tuple[List[_ImagePlacement], List[VerificationFinding]]:
     """Trace page and nested Form XObject content streams to collect exact image CTMs.
 
     Uses strictly numeric/obj-id object paths (never raw PDF resource names) so
     document-controlled strings can never enter VerificationFinding reports.
+    Enforces per-page complexity caps (preventing exponential Form DAG DoS) and
+    fail-closed scans /Resources/Pattern (/PatternType 1) and /Resources/ExtGState/*/SMask/G
+    for embedded raster images.
     """
     placements: List[_ImagePlacement] = []
     errors: List[VerificationFinding] = []
     image_counter = 0
     form_counter = 0
+    complexity_exceeded = False
+    parsed_stream_cache: Dict[Tuple[int, int], List[Any]] = {}
+    scanned_resource_contexts: set[Tuple[Tuple[int, int], Tuple[Tuple[int, int], ...]]] = set()
+    reported_indirect_hazards: set[Tuple[str, str]] = set()
+
+    def _record_complexity_exceeded(prefix: str, detail: str) -> None:
+        nonlocal complexity_exceeded
+        if complexity_exceeded:
+            return
+        complexity_exceeded = True
+        errors.append(
+            VerificationFinding(
+                check_code=CHECK_CODE_VER02,
+                category="CONTENT_STREAM_COMPLEXITY_EXCEEDED",
+                page_number=page_number,
+                object_path=prefix,
+                detail=detail,
+            )
+        )
+
+    def _parse_stream_cached(stream_owner: Any) -> List[Any]:
+        objgen = (
+            getattr(stream_owner, "objgen", (0, 0))
+            if isinstance(stream_owner, pikepdf.Stream)
+            else (0, 0)
+        )
+        if objgen != (0, 0) and objgen in parsed_stream_cache:
+            return parsed_stream_cache[objgen]
+        instructions = list(pikepdf.parse_content_stream(stream_owner))
+        if objgen != (0, 0):
+            parsed_stream_cache[objgen] = instructions
+        return instructions
+
+    def _stream_contains_image_reference(
+        stream_owner: pikepdf.Stream,
+        resource_chain: Tuple[pikepdf.Dictionary, ...],
+        *,
+        prefix: str,
+        hazard_category: str,
+        hazard_detail: str,
+        depth: int,
+        active_streams: frozenset[Tuple[int, int]],
+    ) -> bool:
+        nonlocal form_counter
+        if complexity_exceeded:
+            return False
+        if depth > max_depth:
+            errors.append(
+                VerificationFinding(
+                    check_code=CHECK_CODE_VER02,
+                    category="CONTENT_STREAM_DEPTH_EXCEEDED",
+                    page_number=page_number,
+                    object_path=prefix,
+                    detail="Nested resource stream recursion depth exceeded safety limit.",
+                )
+            )
+            return False
+
+        own_resources = stream_owner.get("/Resources")
+        next_chain = (
+            (own_resources, *resource_chain)
+            if isinstance(own_resources, pikepdf.Dictionary)
+            else resource_chain
+        )
+
+        # Direct check: if the pattern/SMask group's own /Resources/XObject declares
+        # any /Image XObject, fail closed immediately.
+        if isinstance(own_resources, pikepdf.Dictionary):
+            own_xobjs = own_resources.get("/XObject")
+            if isinstance(own_xobjs, pikepdf.Dictionary):
+                for xkey in own_xobjs.keys():
+                    candidate = own_xobjs.get(xkey)
+                    if (
+                        isinstance(candidate, pikepdf.Stream)
+                        and str(candidate.get("/Subtype") or "") == "/Image"
+                    ):
+                        dedup_key = (hazard_category, prefix)
+                        if dedup_key not in reported_indirect_hazards:
+                            reported_indirect_hazards.add(dedup_key)
+                            errors.append(
+                                VerificationFinding(
+                                    check_code=CHECK_CODE_VER02,
+                                    category=hazard_category,
+                                    page_number=page_number,
+                                    object_path=prefix,
+                                    detail=hazard_detail,
+                                )
+                            )
+                        return True
+
+        try:
+            instructions = _parse_stream_cached(stream_owner)
+        except Exception as exc:
+            errors.append(
+                VerificationFinding(
+                    check_code=CHECK_CODE_VER02,
+                    category="CONTENT_STREAM_PARSE_ERROR",
+                    page_number=page_number,
+                    object_path=prefix,
+                    detail=f"Failed to parse nested resource content stream ({type(exc).__name__}).",
+                )
+            )
+            return False
+
+        for inst in instructions:
+            if complexity_exceeded:
+                return False
+            op = str(inst.operator)
+            operands = inst.operands
+            if op == "INLINE IMAGE":
+                dedup_key = (hazard_category, prefix)
+                if dedup_key not in reported_indirect_hazards:
+                    reported_indirect_hazards.add(dedup_key)
+                    errors.append(
+                        VerificationFinding(
+                            check_code=CHECK_CODE_VER02,
+                            category=hazard_category,
+                            page_number=page_number,
+                            object_path=prefix,
+                            detail=hazard_detail,
+                        )
+                    )
+                return True
+            if op == "Do":
+                if len(operands) != 1 or not isinstance(operands[0], pikepdf.Name):
+                    continue
+                target_xobj = _lookup_xobject(next_chain, str(operands[0]))
+                if not isinstance(target_xobj, pikepdf.Stream):
+                    continue
+                subtype = str(target_xobj.get("/Subtype") or "")
+                if subtype == "/Image":
+                    dedup_key = (hazard_category, prefix)
+                    if dedup_key not in reported_indirect_hazards:
+                        reported_indirect_hazards.add(dedup_key)
+                        errors.append(
+                            VerificationFinding(
+                                check_code=CHECK_CODE_VER02,
+                                category=hazard_category,
+                                page_number=page_number,
+                                object_path=prefix,
+                                detail=hazard_detail,
+                            )
+                        )
+                    return True
+                if subtype == "/Form":
+                    t_objgen = getattr(target_xobj, "objgen", (0, 0))
+                    if t_objgen != (0, 0) and t_objgen in active_streams:
+                        continue
+                    form_counter += 1
+                    if form_counter > max_form_invocations:
+                        _record_complexity_exceeded(
+                            prefix,
+                            f"Form XObject invocation count exceeded per-page safety limit ({max_form_invocations}).",
+                        )
+                        return False
+                    next_active = active_streams | ({t_objgen} if t_objgen != (0, 0) else set())
+                    if _stream_contains_image_reference(
+                        target_xobj,
+                        next_chain,
+                        prefix=prefix,
+                        hazard_category=hazard_category,
+                        hazard_detail=hazard_detail,
+                        depth=depth + 1,
+                        active_streams=next_active,
+                    ):
+                        return True
+
+        if isinstance(own_resources, pikepdf.Dictionary):
+            _scan_resources_for_indirect_images(
+                own_resources,
+                next_chain,
+                prefix=prefix,
+                depth=depth + 1,
+                active_streams=active_streams,
+            )
+        return False
+
+    def _scan_resources_for_indirect_images(
+        resources: pikepdf.Dictionary,
+        resource_chain: Tuple[pikepdf.Dictionary, ...],
+        *,
+        prefix: str,
+        depth: int,
+        active_streams: frozenset[Tuple[int, int]],
+    ) -> None:
+        nonlocal form_counter
+        if complexity_exceeded:
+            return
+        res_objgen = getattr(resources, "objgen", (0, 0))
+        if res_objgen != (0, 0):
+            chain_key = tuple(getattr(res, "objgen", (0, 0)) for res in resource_chain)
+            res_key = (res_objgen, chain_key)
+            if res_key in scanned_resource_contexts:
+                return
+            scanned_resource_contexts.add(res_key)
+
+        patterns = resources.get("/Pattern")
+        if isinstance(patterns, pikepdf.Dictionary):
+            for pat_idx, pat_key in enumerate(patterns.keys(), start=1):
+                if complexity_exceeded:
+                    return
+                pat_obj = patterns.get(pat_key)
+                if not isinstance(pat_obj, pikepdf.Stream) or not _is_tiling_pattern_stream(pat_obj):
+                    continue
+                p_objgen = getattr(pat_obj, "objgen", (0, 0))
+                if p_objgen != (0, 0) and p_objgen in active_streams:
+                    continue
+                form_counter += 1
+                if form_counter > max_form_invocations:
+                    _record_complexity_exceeded(
+                        f"{prefix}/Pattern[{pat_idx}]",
+                        f"Resource stream invocation count exceeded per-page safety limit ({max_form_invocations}).",
+                    )
+                    return
+                next_active = active_streams | ({p_objgen} if p_objgen != (0, 0) else set())
+                _stream_contains_image_reference(
+                    pat_obj,
+                    resource_chain,
+                    prefix=f"{prefix}/Pattern[{pat_idx}]",
+                    hazard_category="UNSUPPORTED_PATTERN_IMAGE",
+                    hazard_detail=(
+                        "Tiling /Pattern stream references a raster image that cannot "
+                        "be safely verified via direct XObject CTM projection."
+                    ),
+                    depth=depth + 1,
+                    active_streams=next_active,
+                )
+
+        ext_gstates = resources.get("/ExtGState")
+        if isinstance(ext_gstates, pikepdf.Dictionary):
+            for gs_idx, gs_key in enumerate(ext_gstates.keys(), start=1):
+                if complexity_exceeded:
+                    return
+                gs_obj = ext_gstates.get(gs_key)
+                if not isinstance(gs_obj, pikepdf.Dictionary):
+                    continue
+                smask_obj = gs_obj.get("/SMask")
+                if not isinstance(smask_obj, pikepdf.Dictionary):
+                    continue
+                group_stream = smask_obj.get("/G")
+                if group_stream is None:
+                    continue
+                if not isinstance(group_stream, pikepdf.Stream):
+                    errors.append(
+                        VerificationFinding(
+                            check_code=CHECK_CODE_VER02,
+                            category="INVALID_EXTGSTATE_SMASK",
+                            page_number=page_number,
+                            object_path=f"{prefix}/ExtGState[{gs_idx}]/SMask/G",
+                            detail="ExtGState /SMask /G entry is not a valid Form XObject stream.",
+                        )
+                    )
+                    continue
+                g_objgen = getattr(group_stream, "objgen", (0, 0))
+                if g_objgen != (0, 0) and g_objgen in active_streams:
+                    continue
+                form_counter += 1
+                if form_counter > max_form_invocations:
+                    _record_complexity_exceeded(
+                        f"{prefix}/ExtGState[{gs_idx}]/SMask/G",
+                        f"Resource stream invocation count exceeded per-page safety limit ({max_form_invocations}).",
+                    )
+                    return
+                next_active = active_streams | ({g_objgen} if g_objgen != (0, 0) else set())
+                _stream_contains_image_reference(
+                    group_stream,
+                    resource_chain,
+                    prefix=f"{prefix}/ExtGState[{gs_idx}]/SMask/G",
+                    hazard_category="UNSUPPORTED_EXTGSTATE_SMASK_IMAGE",
+                    hazard_detail=(
+                        "ExtGState /SMask /G group references a raster image that cannot "
+                        "be safely verified via direct XObject CTM projection."
+                    ),
+                    depth=depth + 1,
+                    active_streams=next_active,
+                )
 
     def _walk_stream(
         stream_owner: Any,
@@ -147,6 +460,8 @@ def _collect_image_placements(
         active_forms: frozenset[Tuple[int, int]],
     ) -> None:
         nonlocal image_counter, form_counter
+        if complexity_exceeded:
+            return
         if depth > max_depth:
             errors.append(
                 VerificationFinding(
@@ -159,8 +474,19 @@ def _collect_image_placements(
             )
             return
 
+        if resource_chain:
+            _scan_resources_for_indirect_images(
+                resource_chain[0],
+                resource_chain,
+                prefix=prefix,
+                depth=depth,
+                active_streams=active_forms,
+            )
+            if complexity_exceeded:
+                return
+
         try:
-            instructions = pikepdf.parse_content_stream(stream_owner)
+            instructions = _parse_stream_cached(stream_owner)
         except Exception as exc:
             errors.append(
                 VerificationFinding(
@@ -177,6 +503,8 @@ def _collect_image_placements(
         stack: List[AffineMatrix2D] = []
 
         for inst in instructions:
+            if complexity_exceeded:
+                return
             operands = inst.operands
             op = str(inst.operator)
             if op == "q":
@@ -248,6 +576,12 @@ def _collect_image_placements(
                     continue
                 subtype = str(xobj.get("/Subtype") or "")
                 if subtype == "/Image":
+                    if len(placements) >= max_image_placements:
+                        _record_complexity_exceeded(
+                            prefix,
+                            f"Image XObject placement count exceeded per-page safety limit ({max_image_placements}).",
+                        )
+                        return
                     image_counter += 1
                     objgen = getattr(xobj, "objgen", (0, 0))
                     suffix = (
@@ -267,6 +601,12 @@ def _collect_image_placements(
                     if objgen != (0, 0) and objgen in active_forms:
                         continue
                     form_counter += 1
+                    if form_counter > max_form_invocations:
+                        _record_complexity_exceeded(
+                            prefix,
+                            f"Nested Form XObject invocation count exceeded per-page safety limit ({max_form_invocations}).",
+                        )
+                        return
                     form_ctm = ctm
                     raw_matrix = xobj.get("/Matrix")
                     if raw_matrix is not None:
@@ -302,6 +642,8 @@ def _collect_image_placements(
                         depth + 1,
                         next_active,
                     )
+                    if complexity_exceeded:
+                        return
 
     page_resources = _resolve_inherited_page_attr(page.obj, "/Resources")
     initial_chain: Tuple[pikepdf.Dictionary, ...] = (
@@ -369,11 +711,29 @@ def _extract_projected_raw_pixels(
     if raw_x1 <= raw_x0 or raw_y1 <= raw_y0:
         return None
 
-    # Crop tight pixel bounding box and convert to (bh, bw, C) uint8 array.
+    # Crop tight pixel bounding box and preserve alpha/grayscale/CMYK channels
+    # so RGBA/LA alpha silhouettes and 1-bit /Mask images are fully inspected.
     cropped = pil_img.crop((raw_x0, raw_y0, raw_x1, raw_y1))
-    if cropped.mode not in ("L", "RGB"):
-        cropped = cropped.convert("RGB")
-    arr = np.asarray(cropped, dtype=np.uint8)
+    if "transparency" in pil_img.info and "transparency" not in cropped.info:
+        cropped.info["transparency"] = pil_img.info["transparency"]
+    if cropped.mode in ("L", "LA", "RGB", "RGBA", "CMYK"):
+        converted = cropped
+    elif cropped.mode == "1":
+        converted = cropped.convert("L")
+    elif (
+        "A" in cropped.mode
+        or "a" in cropped.mode
+        or "transparency" in cropped.info
+    ):
+        converted = cropped.convert("RGBA")
+    else:
+        converted = cropped.convert("RGB")
+    try:
+        arr = np.asarray(converted, dtype=np.uint8)
+    finally:
+        if converted is not cropped:
+            converted.close()
+        cropped.close()
     if arr.ndim == 2:
         arr = arr[:, :, np.newaxis]
     bh, bw, channels = arr.shape
@@ -484,7 +844,7 @@ def _render_page_png_with_pdftoppm(
     dpi: int,
     timeout_seconds: float,
 ) -> Path:
-    """Render a single PDF page CropBox to PNG via pdftoppm."""
+    """Render a single PDF page CropBox to PNG via pdftoppm (-singlefile)."""
     prefix = out_dir / f"page_{page_number}"
     cmd = [
         pdftoppm_exec,
@@ -496,6 +856,7 @@ def _render_page_png_with_pdftoppm(
         "-l",
         str(page_number),
         "-cropbox",
+        "-singlefile",
         str(pdf_path),
         str(prefix),
     ]
@@ -508,10 +869,10 @@ def _render_page_png_with_pdftoppm(
     )
     if proc.returncode != 0:
         raise RuntimeError(f"pdftoppm exited with code {proc.returncode}")
-    matches = sorted(out_dir.glob(f"page_{page_number}*.png"))
-    if not matches:
+    out_path = out_dir / f"page_{page_number}.png"
+    if not out_path.is_file():
         raise RuntimeError("pdftoppm produced no PNG output file.")
-    return matches[0]
+    return out_path
 
 
 def _run_tesseract_on_crop(
@@ -525,17 +886,21 @@ def _run_tesseract_on_crop(
 ) -> str:
     """Run tesseract OCR on an upscaled, white-padded crop image."""
     gray = crop_img.convert("L")
-    w, h = gray.size
-    scale = 2 if min(w, h) < 120 else 1
-    if scale > 1:
-        gray = gray.resize((max(1, w * scale), max(1, h * scale)), Image.Resampling.BICUBIC)
-    pad = 16
-    canvas = Image.new("L", (gray.width + 2 * pad, gray.height + 2 * pad), color=255)
-    canvas.paste(gray, (pad, pad))
-
+    resized: Optional[Image.Image] = None
+    canvas: Optional[Image.Image] = None
     crop_path = work_dir / f"{crop_name}.png"
-    canvas.save(crop_path, format="PNG")
     try:
+        w, h = gray.size
+        scale = 2 if min(w, h) < 120 else 1
+        src = gray
+        if scale > 1:
+            resized = gray.resize((max(1, w * scale), max(1, h * scale)), Image.Resampling.BICUBIC)
+            src = resized
+        pad = 16
+        canvas = Image.new("L", (src.width + 2 * pad, src.height + 2 * pad), color=255)
+        canvas.paste(src, (pad, pad))
+        canvas.save(crop_path, format="PNG")
+
         proc = subprocess.run(
             [
                 tesseract_exec,
@@ -555,6 +920,11 @@ def _run_tesseract_on_crop(
             raise RuntimeError(f"tesseract exited with code {proc.returncode}")
         return proc.stdout or ""
     finally:
+        if canvas is not None:
+            canvas.close()
+        if resized is not None:
+            resized.close()
+        gray.close()
         crop_path.unlink(missing_ok=True)
 
 
@@ -569,17 +939,22 @@ def verify_image_redaction(
     tool_timeout_seconds: float = _DEFAULT_TOOL_TIMEOUT_SECONDS,
     ocr_timeout_seconds: float = _DEFAULT_OCR_TIMEOUT_SECONDS,
     run_rendered_ocr: bool = True,
+    max_form_invocations: int = _MAX_FORM_INVOCATIONS_PER_PAGE,
+    max_image_placements: int = _MAX_IMAGE_PLACEMENTS_PER_PAGE,
+    max_decoded_pixels_per_page: int = _MAX_DECODED_IMAGE_PIXELS_PER_PAGE,
 ) -> CheckResult:
-    """Verify raster Image XObjects, /SMask streams, and rendered target crops (VER-02).
+    """Verify raster Image XObjects, /SMask, explicit /Mask, and rendered target crops (VER-02).
 
     Two-tier independent verification (pikepdf + Pillow/numpy + pdftoppm/tesseract):
     1. Traces exact PDF CTM placements (including nested Form XObjects, rotations, flips,
-       and shear) and inverse-projects target boxes into raw Image XObject & /SMask pixels
-       — defeats fake black overlays and low-contrast residual raster data.
-    2. Renders pages with pdftoppm (-cropbox) and runs tesseract OCR / visual residue checks
-       on non-uniform target crops to catch vector-outlined or invisible-layer leaks.
+       and shear) and inverse-projects target boxes into raw Image XObject, /SMask, and
+       explicit /Mask pixels (preserving RGBA/LA alpha channels) — defeats fake black
+       overlays and low-contrast residual raster data.
+    2. Renders pages with pdftoppm (-cropbox -singlefile) and runs tesseract OCR / visual
+       residue checks on non-uniform target crops to catch vector-outlined or invisible-layer leaks.
 
-    Fails closed (INCONCLUSIVE) on missing tools, singular CTM, inline images, or decode errors.
+    Fails closed (INCONCLUSIVE) on missing tools, singular CTM, inline images, tiling-pattern
+    or ExtGState /SMask /G images, complexity/pixel budget overflow, or decode errors.
     Never logs or emits raw OCR text or PDF resource names (only hashes and counts).
     """
     if render_dpi <= 0:
@@ -588,6 +963,12 @@ def verify_image_redaction(
         raise ValueError("tool_timeout_seconds must be a positive finite float.")
     if not math.isfinite(ocr_timeout_seconds) or ocr_timeout_seconds <= 0.0:
         raise ValueError("ocr_timeout_seconds must be a positive finite float.")
+    if max_form_invocations < 1:
+        raise ValueError("max_form_invocations must be >= 1.")
+    if max_image_placements < 1:
+        raise ValueError("max_image_placements must be >= 1.")
+    if max_decoded_pixels_per_page < 1:
+        raise ValueError("max_decoded_pixels_per_page must be >= 1.")
 
     path = Path(pdf_path)
     if not path.is_file():
@@ -647,6 +1028,7 @@ def verify_image_redaction(
     pages_checked = 0
     raw_images_checked = 0
     smasks_checked = 0
+    masks_checked = 0
     rendered_crops_checked = 0
     ocr_runs = 0
     error_type: Optional[str] = None
@@ -749,124 +1131,180 @@ def verify_image_redaction(
                     if not valid_targets:
                         continue
 
-                    # Tier 1: Exact inverse-CTM raw Image XObject & /SMask inspection.
+                    # Tier 1: Exact inverse-CTM raw Image XObject, /SMask & explicit /Mask inspection.
                     placements, stream_errors = _collect_image_placements(
-                        pike_page, page_number=page_number
+                        pike_page,
+                        page_number=page_number,
+                        max_form_invocations=max_form_invocations,
+                        max_image_placements=max_image_placements,
                     )
                     inconclusive_findings.extend(stream_errors)
 
                     decoded_cache: Dict[
-                        int, Tuple[Image.Image, bool, Optional[Image.Image], Optional[bool]]
+                        Tuple[int, int],
+                        Tuple[
+                            Image.Image,
+                            bool,
+                            Optional[Image.Image],
+                            Optional[bool],
+                            Optional[Image.Image],
+                            Optional[bool],
+                        ],
                     ] = {}
+                    decoded_pixels_page = 0
 
-                    for placement in placements:
-                        try:
-                            inv_ctm_check = placement.ctm.inverse()
-                            _ = inv_ctm_check
-                        except ValueError:
+                    def _decode_stream_bounded(
+                        stream: pikepdf.Stream,
+                        *,
+                        obj_path: str,
+                    ) -> Optional[Image.Image]:
+                        nonlocal decoded_pixels_page
+                        declared_px = _stream_declared_pixel_count(stream)
+                        if (
+                            declared_px is not None
+                            and decoded_pixels_page + declared_px > max_decoded_pixels_per_page
+                        ):
                             inconclusive_findings.append(
                                 VerificationFinding(
                                     check_code=CHECK_CODE_VER02,
-                                    category="IMAGE_GEOMETRY_ERROR",
+                                    category="IMAGE_PIXEL_BUDGET_EXCEEDED",
                                     page_number=page_number,
-                                    object_path=placement.object_path,
+                                    object_path=obj_path,
                                     detail=(
-                                        "Image placement CTM is singular and cannot be inverted."
+                                        "Decoded raster image pixel count exceeded per-page "
+                                        "memory safety budget."
                                     ),
                                 )
                             )
-                            continue
+                            return None
+                        decoded = _decode_pikepdf_image(stream)
+                        actual_px = max(0, decoded.width) * max(0, decoded.height)
+                        if decoded_pixels_page + actual_px > max_decoded_pixels_per_page:
+                            decoded.close()
+                            inconclusive_findings.append(
+                                VerificationFinding(
+                                    check_code=CHECK_CODE_VER02,
+                                    category="IMAGE_PIXEL_BUDGET_EXCEEDED",
+                                    page_number=page_number,
+                                    object_path=obj_path,
+                                    detail=(
+                                        "Decoded raster image pixel count exceeded per-page "
+                                        "memory safety budget."
+                                    ),
+                                )
+                            )
+                            return None
+                        decoded_pixels_page += actual_px
+                        return decoded
 
-                        cache_key = getattr(placement.xobj, "objgen", (0, 0))[0] or id(placement.xobj)
-                        if cache_key not in decoded_cache:
+                    try:
+                        for placement in placements:
                             try:
-                                base_pil = _decode_pikepdf_image(placement.xobj)
-                                base_lossy = _is_lossy_image_stream(placement.xobj)
-                                smask_pil: Optional[Image.Image] = None
-                                smask_lossy: Optional[bool] = None
-                                raw_smask = placement.xobj.get("/SMask")
-                                if isinstance(raw_smask, pikepdf.Stream):
-                                    smask_pil = _decode_pikepdf_image(raw_smask)
-                                    smask_lossy = _is_lossy_image_stream(raw_smask)
-                                decoded_cache[cache_key] = (
-                                    base_pil,
-                                    base_lossy,
-                                    smask_pil,
-                                    smask_lossy,
-                                )
-                            except Exception as dec_exc:
-                                inconclusive_findings.append(
-                                    VerificationFinding(
-                                        check_code=CHECK_CODE_VER02,
-                                        category="IMAGE_DECODE_ERROR",
-                                        page_number=page_number,
-                                        object_path=placement.object_path,
-                                        detail=(
-                                            f"Failed to decode raw Image XObject or /SMask "
-                                            f"({type(dec_exc).__name__})."
-                                        ),
-                                    )
-                                )
-                                continue
-
-                        base_pil, base_lossy, smask_pil, smask_lossy = decoded_cache[cache_key]
-                        base_inset = 2 if base_lossy else 1
-
-                        for target in valid_targets:
-                            try:
-                                raw_samples = _extract_projected_raw_pixels(
-                                    base_pil,
-                                    target_rect=target.rect,
-                                    vis_to_iso=vis_to_iso,
-                                    ctm=placement.ctm,
-                                    inset_px=base_inset,
-                                )
-                            except Exception as proj_exc:
+                                inv_ctm_check = placement.ctm.inverse()
+                                _ = inv_ctm_check
+                            except ValueError:
                                 inconclusive_findings.append(
                                     VerificationFinding(
                                         check_code=CHECK_CODE_VER02,
                                         category="IMAGE_GEOMETRY_ERROR",
                                         page_number=page_number,
-                                        region_id=sanitize_region_id(target.region_id),
                                         object_path=placement.object_path,
                                         detail=(
-                                            f"Failed to project target through image CTM "
-                                            f"({type(proj_exc).__name__})."
+                                            "Image placement CTM is singular and cannot be inverted."
                                         ),
                                     )
                                 )
                                 continue
 
-                            if raw_samples is not None:
-                                raw_images_checked += 1
-                                non_unif, ptp, std = _is_raw_samples_non_uniform(
-                                    raw_samples, lossy=base_lossy
-                                )
-                                if non_unif:
-                                    hard_findings.append(
+                            xobj_objgen = getattr(placement.xobj, "objgen", (0, 0))
+                            cache_key: Tuple[int, int] = (
+                                xobj_objgen
+                                if xobj_objgen != (0, 0)
+                                else (0, id(placement.xobj))
+                            )
+                            if cache_key not in decoded_cache:
+                                base_pil: Optional[Image.Image] = None
+                                smask_pil: Optional[Image.Image] = None
+                                mask_pil: Optional[Image.Image] = None
+                                try:
+                                    base_pil = _decode_stream_bounded(
+                                        placement.xobj,
+                                        obj_path=placement.object_path,
+                                    )
+                                    if base_pil is None:
+                                        continue
+                                    base_lossy = _is_lossy_image_stream(placement.xobj)
+
+                                    smask_lossy: Optional[bool] = None
+                                    raw_smask = placement.xobj.get("/SMask")
+                                    if isinstance(raw_smask, pikepdf.Stream):
+                                        smask_pil = _decode_stream_bounded(
+                                            raw_smask,
+                                            obj_path=f"{placement.object_path}/SMask",
+                                        )
+                                        if smask_pil is None:
+                                            base_pil.close()
+                                            continue
+                                        smask_lossy = _is_lossy_image_stream(raw_smask)
+
+                                    mask_lossy: Optional[bool] = None
+                                    raw_mask = placement.xobj.get("/Mask")
+                                    if isinstance(raw_mask, pikepdf.Stream):
+                                        mask_pil = _decode_stream_bounded(
+                                            raw_mask,
+                                            obj_path=f"{placement.object_path}/Mask",
+                                        )
+                                        if mask_pil is None:
+                                            if smask_pil is not None:
+                                                smask_pil.close()
+                                            base_pil.close()
+                                            continue
+                                        mask_lossy = _is_lossy_image_stream(raw_mask)
+
+                                    decoded_cache[cache_key] = (
+                                        base_pil,
+                                        base_lossy,
+                                        smask_pil,
+                                        smask_lossy,
+                                        mask_pil,
+                                        mask_lossy,
+                                    )
+                                except Exception as dec_exc:
+                                    for maybe_img in (mask_pil, smask_pil, base_pil):
+                                        if maybe_img is not None:
+                                            maybe_img.close()
+                                    inconclusive_findings.append(
                                         VerificationFinding(
                                             check_code=CHECK_CODE_VER02,
-                                            category="RASTER_UNREDACTED_PIXELS",
+                                            category="IMAGE_DECODE_ERROR",
                                             page_number=page_number,
-                                            region_id=sanitize_region_id(target.region_id),
                                             object_path=placement.object_path,
                                             detail=(
-                                                f"Raw Image XObject pixels inside redacted target "
-                                                f"are non-uniform (ptp={ptp}, std={std:.1f}); "
-                                                "possible unredacted raster or fake overlay."
+                                                f"Failed to decode raw Image XObject, /SMask, or /Mask "
+                                                f"({type(dec_exc).__name__})."
                                             ),
                                         )
                                     )
+                                    continue
 
-                            if smask_pil is not None:
-                                smask_inset = 2 if bool(smask_lossy) else 1
+                            (
+                                base_pil,
+                                base_lossy,
+                                smask_pil,
+                                smask_lossy,
+                                mask_pil,
+                                mask_lossy,
+                            ) = decoded_cache[cache_key]
+                            base_inset = 2 if base_lossy else 1
+
+                            for target in valid_targets:
                                 try:
-                                    smask_samples = _extract_projected_raw_pixels(
-                                        smask_pil,
+                                    raw_samples = _extract_projected_raw_pixels(
+                                        base_pil,
                                         target_rect=target.rect,
                                         vis_to_iso=vis_to_iso,
                                         ctm=placement.ctm,
-                                        inset_px=smask_inset,
+                                        inset_px=base_inset,
                                     )
                                 except Exception as proj_exc:
                                     inconclusive_findings.append(
@@ -875,34 +1313,142 @@ def verify_image_redaction(
                                             category="IMAGE_GEOMETRY_ERROR",
                                             page_number=page_number,
                                             region_id=sanitize_region_id(target.region_id),
-                                            object_path=f"{placement.object_path}/SMask",
+                                            object_path=placement.object_path,
                                             detail=(
-                                                f"Failed to project target through /SMask CTM "
+                                                f"Failed to project target through image CTM "
                                                 f"({type(proj_exc).__name__})."
                                             ),
                                         )
                                     )
                                     continue
 
-                                if smask_samples is not None:
-                                    smasks_checked += 1
-                                    sm_non_unif, sm_ptp, sm_std = _is_raw_samples_non_uniform(
-                                        smask_samples, lossy=bool(smask_lossy)
+                                if raw_samples is not None:
+                                    raw_images_checked += 1
+                                    non_unif, ptp, std = _is_raw_samples_non_uniform(
+                                        raw_samples, lossy=base_lossy
                                     )
-                                    if sm_non_unif:
+                                    if non_unif:
                                         hard_findings.append(
                                             VerificationFinding(
                                                 check_code=CHECK_CODE_VER02,
-                                                category="SMASK_UNREDACTED_PIXELS",
+                                                category="RASTER_UNREDACTED_PIXELS",
+                                                page_number=page_number,
+                                                region_id=sanitize_region_id(target.region_id),
+                                                object_path=placement.object_path,
+                                                detail=(
+                                                    f"Raw Image XObject pixels inside redacted target "
+                                                    f"are non-uniform (ptp={ptp}, std={std:.1f}); "
+                                                    "possible unredacted raster or fake overlay."
+                                                ),
+                                            )
+                                        )
+
+                                if smask_pil is not None:
+                                    smask_inset = 2 if bool(smask_lossy) else 1
+                                    try:
+                                        smask_samples = _extract_projected_raw_pixels(
+                                            smask_pil,
+                                            target_rect=target.rect,
+                                            vis_to_iso=vis_to_iso,
+                                            ctm=placement.ctm,
+                                            inset_px=smask_inset,
+                                        )
+                                    except Exception as proj_exc:
+                                        inconclusive_findings.append(
+                                            VerificationFinding(
+                                                check_code=CHECK_CODE_VER02,
+                                                category="IMAGE_GEOMETRY_ERROR",
                                                 page_number=page_number,
                                                 region_id=sanitize_region_id(target.region_id),
                                                 object_path=f"{placement.object_path}/SMask",
                                                 detail=(
-                                                    f"Raw /SMask pixels inside redacted target "
-                                                    f"are non-uniform (ptp={sm_ptp}, std={sm_std:.1f})."
+                                                    f"Failed to project target through /SMask CTM "
+                                                    f"({type(proj_exc).__name__})."
                                                 ),
                                             )
                                         )
+                                        continue
+
+                                    if smask_samples is not None:
+                                        smasks_checked += 1
+                                        sm_non_unif, sm_ptp, sm_std = _is_raw_samples_non_uniform(
+                                            smask_samples, lossy=bool(smask_lossy)
+                                        )
+                                        if sm_non_unif:
+                                            hard_findings.append(
+                                                VerificationFinding(
+                                                    check_code=CHECK_CODE_VER02,
+                                                    category="SMASK_UNREDACTED_PIXELS",
+                                                    page_number=page_number,
+                                                    region_id=sanitize_region_id(target.region_id),
+                                                    object_path=f"{placement.object_path}/SMask",
+                                                    detail=(
+                                                        f"Raw /SMask pixels inside redacted target "
+                                                        f"are non-uniform (ptp={sm_ptp}, std={sm_std:.1f})."
+                                                    ),
+                                                )
+                                            )
+
+                                if mask_pil is not None:
+                                    mask_inset = 2 if bool(mask_lossy) else 1
+                                    try:
+                                        mask_samples = _extract_projected_raw_pixels(
+                                            mask_pil,
+                                            target_rect=target.rect,
+                                            vis_to_iso=vis_to_iso,
+                                            ctm=placement.ctm,
+                                            inset_px=mask_inset,
+                                        )
+                                    except Exception as proj_exc:
+                                        inconclusive_findings.append(
+                                            VerificationFinding(
+                                                check_code=CHECK_CODE_VER02,
+                                                category="IMAGE_GEOMETRY_ERROR",
+                                                page_number=page_number,
+                                                region_id=sanitize_region_id(target.region_id),
+                                                object_path=f"{placement.object_path}/Mask",
+                                                detail=(
+                                                    f"Failed to project target through /Mask CTM "
+                                                    f"({type(proj_exc).__name__})."
+                                                ),
+                                            )
+                                        )
+                                        continue
+
+                                    if mask_samples is not None:
+                                        masks_checked += 1
+                                        m_non_unif, m_ptp, m_std = _is_raw_samples_non_uniform(
+                                            mask_samples, lossy=bool(mask_lossy)
+                                        )
+                                        if m_non_unif:
+                                            hard_findings.append(
+                                                VerificationFinding(
+                                                    check_code=CHECK_CODE_VER02,
+                                                    category="MASK_UNREDACTED_PIXELS",
+                                                    page_number=page_number,
+                                                    region_id=sanitize_region_id(target.region_id),
+                                                    object_path=f"{placement.object_path}/Mask",
+                                                    detail=(
+                                                        f"Raw explicit /Mask pixels inside redacted "
+                                                        f"target are non-uniform (ptp={m_ptp}, std={m_std:.1f})."
+                                                    ),
+                                                )
+                                            )
+                    finally:
+                        for (
+                            cached_base,
+                            _,
+                            cached_smask,
+                            _,
+                            cached_mask,
+                            _,
+                        ) in decoded_cache.values():
+                            cached_base.close()
+                            if cached_smask is not None:
+                                cached_smask.close()
+                            if cached_mask is not None:
+                                cached_mask.close()
+                        decoded_cache.clear()
 
                     # Tier 2: Rendered page crop via pdftoppm + tesseract OCR / residue check.
                     if run_rendered_ocr and pdftoppm_exec and tesseract_exec:
@@ -930,87 +1476,111 @@ def verify_image_redaction(
                             )
                             continue
 
-                        with Image.open(rendered_png) as rendered_img:
-                            rendered_rgb = rendered_img.convert("RGB")
-                            rw, rh = rendered_rgb.size
-                            scale_x = rw / page_spec.visual_width
-                            scale_y = rh / page_spec.visual_height
-
-                            for target_idx, target in enumerate(valid_targets):
-                                rendered_crops_checked += 1
-                                rx0 = max(0, min(rw - 1, int(math.floor(target.rect.x0 * scale_x))))
-                                ry0 = max(0, min(rh - 1, int(math.floor(target.rect.y0 * scale_y))))
-                                rx1 = max(rx0 + 1, min(rw, int(math.ceil(target.rect.x1 * scale_x))))
-                                ry1 = max(ry0 + 1, min(rh, int(math.ceil(target.rect.y1 * scale_y))))
-
-                                crop_pil = rendered_rgb.crop((rx0, ry0, rx1, ry1))
-                                crop_arr = np.asarray(crop_pil, dtype=np.uint8)
-                                inset = 2 if min(crop_arr.shape[0], crop_arr.shape[1]) >= 8 else 0
-                                r_ptp, r_std = _measure_patch_variation(crop_arr, inset_px=inset)
-
-                                # Uniform solid fill (black box or blank page) cannot contain visible text.
-                                if r_ptp <= 8 or r_std <= 2.5:
-                                    continue
-
+                        try:
+                            with Image.open(rendered_png) as rendered_img:
+                                rendered_rgb = rendered_img.convert("RGB")
                                 try:
-                                    ocr_runs += 1
-                                    ocr_raw = _run_tesseract_on_crop(
-                                        crop_pil,
-                                        work_dir=tmp_dir,
-                                        crop_name=f"p{page_number}_t{target_idx}",
-                                        tesseract_exec=tesseract_exec,
-                                        tesseract_lang=tesseract_lang,
-                                        timeout_seconds=ocr_timeout_seconds,
-                                    )
-                                except Exception as ocr_exc:
-                                    inconclusive_findings.append(
-                                        VerificationFinding(
-                                            check_code=CHECK_CODE_VER02,
-                                            category="OCR_EXECUTION_ERROR",
-                                            page_number=page_number,
-                                            region_id=sanitize_region_id(target.region_id),
-                                            object_path=f"Page[{page_number}]/RenderedCrop[{target_idx}]",
-                                            detail=(
-                                                f"Tesseract OCR check failed on page {page_number} "
-                                                f"({type(ocr_exc).__name__})."
-                                            ),
-                                        )
-                                    )
-                                    continue
+                                    rw, rh = rendered_rgb.size
+                                    scale_x = rw / page_spec.visual_width
+                                    scale_y = rh / page_spec.visual_height
 
-                                cleaned = "".join(ocr_raw.split())
-                                alnum_count = sum(1 for ch in cleaned if ch.isalnum())
-                                if alnum_count >= 2:
-                                    hard_findings.append(
-                                        VerificationFinding(
-                                            check_code=CHECK_CODE_VER02,
-                                            category="RENDERED_OCR_TEXT_LEAK",
-                                            page_number=page_number,
-                                            region_id=sanitize_region_id(target.region_id),
-                                            object_path=f"Page[{page_number}]/RenderedCrop[{target_idx}]",
-                                            char_count=len(cleaned),
-                                            text_sha256=sha256_text(cleaned),
-                                            detail=(
-                                                f"Rendered crop OCR detected {alnum_count} "
-                                                "residual alphanumeric character(s) inside target."
-                                            ),
+                                    for target_idx, target in enumerate(valid_targets):
+                                        rendered_crops_checked += 1
+                                        rx0 = max(
+                                            0, min(rw - 1, int(math.floor(target.rect.x0 * scale_x)))
                                         )
-                                    )
-                                elif r_ptp >= 48 and r_std >= 12.0:
-                                    hard_findings.append(
-                                        VerificationFinding(
-                                            check_code=CHECK_CODE_VER02,
-                                            category="RENDERED_VISUAL_RESIDUE",
-                                            page_number=page_number,
-                                            region_id=sanitize_region_id(target.region_id),
-                                            object_path=f"Page[{page_number}]/RenderedCrop[{target_idx}]",
-                                            detail=(
-                                                f"Rendered target interior retains high-contrast "
-                                                f"unredacted visual strokes (ptp={r_ptp}, std={r_std:.1f})."
-                                            ),
+                                        ry0 = max(
+                                            0, min(rh - 1, int(math.floor(target.rect.y0 * scale_y)))
                                         )
-                                    )
-                        rendered_png.unlink(missing_ok=True)
+                                        rx1 = max(
+                                            rx0 + 1, min(rw, int(math.ceil(target.rect.x1 * scale_x)))
+                                        )
+                                        ry1 = max(
+                                            ry0 + 1, min(rh, int(math.ceil(target.rect.y1 * scale_y)))
+                                        )
+
+                                        crop_pil = rendered_rgb.crop((rx0, ry0, rx1, ry1))
+                                        try:
+                                            crop_arr = np.asarray(crop_pil, dtype=np.uint8)
+                                            inset = (
+                                                2
+                                                if min(crop_arr.shape[0], crop_arr.shape[1]) >= 8
+                                                else 0
+                                            )
+                                            r_ptp, r_std = _measure_patch_variation(
+                                                crop_arr, inset_px=inset
+                                            )
+
+                                            # Uniform solid fill (black box or blank page) cannot contain visible text.
+                                            # Require BOTH low ptp AND low std so small high-contrast text in a large
+                                            # target box (high ptp, low std) is never skipped.
+                                            if r_ptp <= 8 and r_std <= 2.5:
+                                                continue
+
+                                            try:
+                                                ocr_runs += 1
+                                                ocr_raw = _run_tesseract_on_crop(
+                                                    crop_pil,
+                                                    work_dir=tmp_dir,
+                                                    crop_name=f"p{page_number}_t{target_idx}",
+                                                    tesseract_exec=tesseract_exec,
+                                                    tesseract_lang=tesseract_lang,
+                                                    timeout_seconds=ocr_timeout_seconds,
+                                                )
+                                            except Exception as ocr_exc:
+                                                inconclusive_findings.append(
+                                                    VerificationFinding(
+                                                        check_code=CHECK_CODE_VER02,
+                                                        category="OCR_EXECUTION_ERROR",
+                                                        page_number=page_number,
+                                                        region_id=sanitize_region_id(target.region_id),
+                                                        object_path=f"Page[{page_number}]/RenderedCrop[{target_idx}]",
+                                                        detail=(
+                                                            f"Tesseract OCR check failed on page {page_number} "
+                                                            f"({type(ocr_exc).__name__})."
+                                                        ),
+                                                    )
+                                                )
+                                                continue
+
+                                            cleaned = "".join(ocr_raw.split())
+                                            alnum_count = sum(1 for ch in cleaned if ch.isalnum())
+                                            if alnum_count >= 2:
+                                                hard_findings.append(
+                                                    VerificationFinding(
+                                                        check_code=CHECK_CODE_VER02,
+                                                        category="RENDERED_OCR_TEXT_LEAK",
+                                                        page_number=page_number,
+                                                        region_id=sanitize_region_id(target.region_id),
+                                                        object_path=f"Page[{page_number}]/RenderedCrop[{target_idx}]",
+                                                        char_count=len(cleaned),
+                                                        text_sha256=sha256_text(cleaned),
+                                                        detail=(
+                                                            f"Rendered crop OCR detected {alnum_count} "
+                                                            "residual alphanumeric character(s) inside target."
+                                                        ),
+                                                    )
+                                                )
+                                            elif r_ptp >= 48 and r_std >= 12.0:
+                                                hard_findings.append(
+                                                    VerificationFinding(
+                                                        check_code=CHECK_CODE_VER02,
+                                                        category="RENDERED_VISUAL_RESIDUE",
+                                                        page_number=page_number,
+                                                        region_id=sanitize_region_id(target.region_id),
+                                                        object_path=f"Page[{page_number}]/RenderedCrop[{target_idx}]",
+                                                        detail=(
+                                                            f"Rendered target interior retains high-contrast "
+                                                            f"unredacted visual strokes (ptp={r_ptp}, std={r_std:.1f})."
+                                                        ),
+                                                    )
+                                                )
+                                        finally:
+                                            crop_pil.close()
+                                finally:
+                                    rendered_rgb.close()
+                        finally:
+                            rendered_png.unlink(missing_ok=True)
     except Exception as exc:
         error_type = type(exc).__name__
         inconclusive_findings.append(
@@ -1040,6 +1610,7 @@ def verify_image_redaction(
         "targets_checked": len(targets),
         "raw_images_checked": raw_images_checked,
         "smasks_checked": smasks_checked,
+        "masks_checked": masks_checked,
         "rendered_crops_checked": rendered_crops_checked,
         "ocr_runs": ocr_runs,
         "render_dpi": render_dpi,
