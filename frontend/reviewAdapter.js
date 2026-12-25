@@ -49,6 +49,31 @@ export function fromBackendDocumentStatus(rawStatus) {
   return DOCUMENT_STATUS_MAP[upper] ?? 'processing'
 }
 
+function normalizePageType(rawType) {
+  const upper = typeof rawType === 'string' ? rawType.trim().toUpperCase() : ''
+  if (upper === 'SCANNED_FLATTENED') return 'SCANNED'
+  return upper || 'MIXED'
+}
+
+function parseStrictPositiveInt(rawValue) {
+  if (typeof rawValue === 'number') {
+    return Number.isInteger(rawValue) && rawValue >= 1 ? rawValue : null
+  }
+  if (typeof rawValue === 'string') {
+    const trimmed = rawValue.trim()
+    if (!/^[1-9]\d*$/.test(trimmed)) return null
+    const parsed = Number(trimmed)
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null
+  }
+  return null
+}
+
+function normalizeOptionalId(rawId) {
+  if (typeof rawId !== 'string') return null
+  const trimmed = rawId.trim()
+  return trimmed ? trimmed : null
+}
+
 export function normalizeQueueDocument(raw = {}, fallbackFile = null) {
   const processedPages = Math.max(
     0,
@@ -82,7 +107,7 @@ export function normalizeQueueDocument(raw = {}, fallbackFile = null) {
     title: String(raw?.title ?? (raw?.filename ?? fallbackFile?.name ?? '')),
     uploader: String(raw?.uploader ?? 'Tài khoản phiên hiện tại'),
     uploadedAt: raw?.uploadedAt ?? raw?.uploaded_at ?? raw?.created_at ?? 'Vừa tải lên',
-    pageType: raw?.pageType ?? raw?.page_type ?? 'MIXED',
+    pageType: normalizePageType(raw?.pageType ?? raw?.page_type),
     processedPages,
     totalPages,
     pageCount: totalPages,
@@ -214,6 +239,7 @@ function normalizeRegion(r) {
   const { status, provenance } = fromBackendRegionStatus(r.status, r.provenance)
   return {
     id: r.id ?? r.region_id,
+    entityId: normalizeOptionalId(r.entityId ?? r.entity_id),
     pageNumber: r.pageNumber ?? r.page_number ?? 1,
     label: r.label ?? r.canonicalGroup ?? r.canonical_group ?? 'Vùng',
     canonicalGroup: r.canonicalGroup ?? r.canonical_group ?? 'MANUAL',
@@ -465,13 +491,13 @@ function normalizeJob(raw = {}) {
 }
 
 function normalizeExportArtifact(raw = {}, docId = '') {
-  const exportId = raw?.exportId ?? raw?.export_id ?? ''
+  const exportId = normalizeOptionalId(raw?.exportId ?? raw?.export_id) ?? ''
   const fallbackPath = `/api/v1/documents/${encodeURIComponent(docId)}/exports/${encodeURIComponent(exportId)}/download`
   const candidateUrl = raw?.downloadUrl ?? raw?.download_url
   return {
     exportId,
     documentId: raw?.documentId ?? raw?.document_id ?? docId,
-    revisionNo: Number(raw?.revisionNo ?? raw?.revision_no ?? 1),
+    revisionNo: parseStrictPositiveInt(raw?.revisionNo ?? raw?.revision_no),
     downloadUrl:
       typeof candidateUrl === 'string' && isSafeApiPath(candidateUrl) ? candidateUrl : fallbackPath,
     sha256Checksum: raw?.sha256Checksum ?? raw?.sha256_checksum ?? '',
@@ -486,9 +512,9 @@ function normalizeVerificationReport(raw) {
   if (!raw || typeof raw !== 'object') return null
   return {
     reportId: raw?.reportId ?? raw?.report_id ?? '',
-    exportId: raw?.exportId ?? raw?.export_id ?? '',
+    exportId: normalizeOptionalId(raw?.exportId ?? raw?.export_id),
     documentId: raw?.documentId ?? raw?.document_id ?? '',
-    revisionNo: Number(raw?.revisionNo ?? raw?.revision_no ?? 1),
+    revisionNo: parseStrictPositiveInt(raw?.revisionNo ?? raw?.revision_no),
     overallStatus: String(raw?.overallStatus ?? raw?.overall_status ?? 'INCONCLUSIVE').toUpperCase(),
     details: raw?.details && typeof raw.details === 'object' ? { ...raw.details } : {},
     createdAt: raw?.createdAt ?? raw?.created_at ?? '',

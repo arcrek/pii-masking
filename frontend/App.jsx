@@ -26,6 +26,7 @@ import {
   triggerDocumentExport,
 } from './reviewAdapter'
 import { getCurrentUser, logout } from './authAdapter'
+import { formatPageWarning } from './dlpHelpers'
 import { readCsrfToken } from './apiClient'
 import {
   remapSelectedRegionId,
@@ -283,6 +284,7 @@ export default function App() {
   const deletedDocIdsRef = useRef(new Set())
   const pendingAnalyzeRefreshDocIdsRef = useRef(new Set())
   const pendingExportRefreshDocIdsRef = useRef(new Set())
+  const pendingAnalyzeErrorByDocRef = useRef(new Map())
   const pendingListRefreshRef = useRef(false)
   const pendingRetryPollDocIdsRef = useRef(new Set())
   const docListMutationSeqRef = useRef(0)
@@ -338,13 +340,24 @@ export default function App() {
     activePoll?.controller?.abort()
   }, [])
 
-  const queueFinishedJobRefreshes = useCallback((docId, finishedTypes) => {
+  const queueFinishedJobRefreshes = useCallback((docId, finishedTypes, nextJobs = []) => {
     for (const jobType of finishedTypes) {
       if (jobType === 'EXPORT') {
         pendingExportRefreshDocIdsRef.current.add(docId)
       } else {
         pendingAnalyzeRefreshDocIdsRef.current.add(docId)
       }
+    }
+    const finishedAnalyzeJob = Array.isArray(nextJobs)
+      ? nextJobs.find((job) => job.jobType !== 'EXPORT' && finishedTypes.has(job.jobType))
+      : null
+    if (finishedAnalyzeJob?.status === 'FAILED') {
+      const formattedJobErr =
+        formatPageWarning(finishedAnalyzeJob.errorMessage) ||
+        'Tác vụ phân tích lại trang thất bại.'
+      pendingAnalyzeErrorByDocRef.current.set(docId, formattedJobErr)
+    } else if (finishedAnalyzeJob) {
+      pendingAnalyzeErrorByDocRef.current.delete(docId)
     }
   }, [])
 
@@ -381,6 +394,7 @@ export default function App() {
     deletedDocIdsRef.current = new Set()
     pendingAnalyzeRefreshDocIdsRef.current = new Set()
     pendingExportRefreshDocIdsRef.current = new Set()
+    pendingAnalyzeErrorByDocRef.current = new Map()
     retryingPageRef.current = false
     clearPendingRetryPollDocIds()
     setPendingListRefreshFlag(false)
@@ -441,6 +455,7 @@ export default function App() {
     removePendingRetryPollDocIds([docId])
     pendingAnalyzeRefreshDocIdsRef.current.delete(docId)
     pendingExportRefreshDocIdsRef.current.delete(docId)
+    pendingAnalyzeErrorByDocRef.current.delete(docId)
     setDocuments((docs) => docs.filter((item) => item.id !== docId))
     setDocList((list) => list.filter((item) => item.id !== docId))
     updateJobsByDoc((prev) => {
@@ -487,6 +502,14 @@ export default function App() {
       return
     }
     if (err instanceof ConflictError) {
+      if (
+        err.errorCode === 'ANALYSIS_ALREADY_IN_PROGRESS' &&
+        docId &&
+        !mockMode &&
+        !deletedDocIdsRef.current.has(docId)
+      ) {
+        addPendingRetryPollDocId(docId)
+      }
       setAdapterError({ kind: 'conflict', message: err.message })
       notify(err.message)
       return
@@ -501,13 +524,15 @@ export default function App() {
     notify(fallbackMsg)
   }
 
-  async function fetchAndActivateDoc(docId) {
+  async function fetchAndActivateDoc(docId, { preservedErrorMessage = null } = {}) {
     if (!docId || authExpiredRef.current || loggingOutRef.current) return
     const seq = ++loadSeqRef.current
     const queuedEpoch = sessionEpochRef.current
     const prevRegions = activeDocRef.current?.id === docId ? activeDocRef.current.regions : null
     try {
-      setAdapterError(null)
+      if (!preservedErrorMessage) {
+        setAdapterError(null)
+      }
       const loaded = await loadReviewDocument(docId)
       if (
         queuedEpoch !== sessionEpochRef.current ||
@@ -520,6 +545,9 @@ export default function App() {
       }
       clearHistory()
       syncActiveDoc(loaded, { prevRegions })
+      if (preservedErrorMessage) {
+        setAdapterError({ kind: 'error', message: preservedErrorMessage })
+      }
       setDocsLoaded(true)
       setAuthExpired(false)
       setReloadToken((t) => t + 1)
@@ -602,6 +630,8 @@ export default function App() {
       if (seq !== dlpSeqRef.current || activeDocIdRef.current !== docId) {
         return 'stale'
       }
+      setDlpExports([])
+      setDlpVerification(null)
       setDlpError(err?.message || 'Không thể tải trạng thái xuất & kiểm định DLP.')
       if (
         err instanceof ForbiddenError ||
@@ -941,6 +971,9 @@ export default function App() {
       setDlpError(msg)
       notify(msg)
       if (err instanceof ConflictError) {
+        if (err.errorCode === 'ANALYSIS_ALREADY_IN_PROGRESS' && !deletedDocIdsRef.current.has(docId)) {
+          addPendingRetryPollDocId(docId)
+        }
         refreshDlpState(docId, { preserveError: true })
       }
     } finally {
@@ -1084,7 +1117,10 @@ export default function App() {
     const currentActiveDocId = activeDocIdRef.current
     if (currentActiveDocId && !deletedDocIdsRef.current.has(currentActiveDocId)) {
       if (pendingAnalyze.has(currentActiveDocId)) {
-        fetchAndActivateDoc(currentActiveDocId)
+        const preservedErrorMessage =
+          pendingAnalyzeErrorByDocRef.current.get(currentActiveDocId) || null
+        pendingAnalyzeErrorByDocRef.current.delete(currentActiveDocId)
+        fetchAndActivateDoc(currentActiveDocId, { preservedErrorMessage })
       }
       if (pendingExport.has(currentActiveDocId)) {
         refreshDlpState(currentActiveDocId)
@@ -1198,7 +1234,7 @@ export default function App() {
           const finishedTypes = detectFinishedJobTypes(oldJobs, nextJobs)
           if (finishedTypes.size > 0) {
             anyFinished = true
-            queueFinishedJobRefreshes(docId, finishedTypes)
+            queueFinishedJobRefreshes(docId, finishedTypes, nextJobs)
           }
           if (!jobsChanged) {
             nextMap = { ...prevMap }
@@ -1264,6 +1300,7 @@ export default function App() {
     if (authExpiredRef.current || loggingOutRef.current) return
     clearHistory()
     dlpSeqRef.current += 1
+    pendingAnalyzeErrorByDocRef.current.delete(nextDocId)
     setDlpExports([])
     setDlpVerification(null)
     setDlpError(null)
@@ -1354,7 +1391,7 @@ export default function App() {
       .catch((err) => {
         if (queuedEpoch !== sessionEpochRef.current) return
         if (!(err instanceof AuthError) && activeDocIdRef.current !== queuedDocId) return
-        handleAdapterError(err)
+        handleAdapterError(err, { docId: queuedDocId })
       })
     return commitQueueRef.current
   }, [])
@@ -1529,7 +1566,7 @@ export default function App() {
       .catch((err) => {
         if (queuedEpoch !== sessionEpochRef.current) return
         if (!(err instanceof AuthError) && activeDocIdRef.current !== queuedDocId) return
-        handleAdapterError(err)
+        handleAdapterError(err, { docId: queuedDocId })
       })
     return commitQueueRef.current
   }
@@ -1600,7 +1637,7 @@ export default function App() {
                 removePendingRetryPollDocIds([updated.id])
                 const finishedTypes = detectFinishedJobTypes(oldJobs, jobs)
                 if (finishedTypes.size > 0) {
-                  queueFinishedJobRefreshes(updated.id, finishedTypes)
+                  queueFinishedJobRefreshes(updated.id, finishedTypes, jobs)
                   syncDocumentListAndFlushRefreshes({ epoch: queuedEpoch })
                 }
               })
@@ -1698,7 +1735,7 @@ export default function App() {
       .catch((err) => {
         if (queuedEpoch !== sessionEpochRef.current) return
         if (!(err instanceof AuthError) && activeDocIdRef.current !== queuedDocId) return
-        handleAdapterError(err)
+        handleAdapterError(err, { docId: queuedDocId })
       })
     return commitQueueRef.current
   }
