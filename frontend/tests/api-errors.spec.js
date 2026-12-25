@@ -3360,14 +3360,15 @@ test('Test E1: entity_id UUID rotation disambiguates overlapping regions and kee
   expect(unexpectedConsoleErrors).toEqual([])
 })
 
-test('Test E2: Dlp.jsx stays fail-closed on INCONCLUSIVE/FAIL/mismatched exportId/503, clears stale state, and renders VER-01..06 table', async ({
+test('Test E2: Dlp.jsx stays fail-closed on INCONCLUSIVE/FAIL/mismatched exportId/404/503, clears stale state, and renders VER-01..06 table', async ({
   page,
 }) => {
-  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [503])
+  const { pageErrors, unexpectedConsoleErrors } = attachRuntimeWatches(page, [404, 503])
   await setCsrfCookie(page, 'test-csrf')
   await mockAuthenticatedMe(page)
 
   let scenario = 'inconclusive'
+  let passExportsNotFound = false
   const docs = [
     { ...DOC_ITEM, document_id: 'doc-e2-a', filename: 'e2-a.pdf', title: 'E2 A', status: 'LOCKED' },
     { ...DOC_ITEM, document_id: 'doc-e2-pass', filename: 'e2-pass.pdf', title: 'E2 PASS', status: 'REDACTED' },
@@ -3480,6 +3481,14 @@ test('Test E2: Dlp.jsx stays fail-closed on INCONCLUSIVE/FAIL/mismatched exportI
   })
 
   await page.route('**/api/v1/documents/doc-e2-pass/exports', async (route) => {
+    if (passExportsNotFound) {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ error_code: 'NOT_FOUND', message: 'Endpoint not found.' }),
+      })
+      return
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -3569,6 +3578,16 @@ test('Test E2: Dlp.jsx stays fail-closed on INCONCLUSIVE/FAIL/mismatched exportI
   await expect(page.locator('#downloadExportBtn')).toBeEnabled()
   await expect(page.locator('#dlpExportMeta')).toContainText('exp-e2-pass')
   await expect(page.locator('#view-dlp table.data-table').last().locator('.badge--success')).toHaveCount(3)
+
+  // Branch 3b: non-DOCUMENT_NOT_FOUND 404 clears stale PASS DLP state without evicting doc from Queue
+  passExportsNotFound = true
+  await page.locator('#refreshDlpBtn').click()
+  await expect(page.locator('#dlpErrorBanner')).toBeVisible()
+  await expect(page.locator('#dlpErrorBanner')).toContainText('Endpoint not found.')
+  await expect(page.locator('#dlpExportMeta')).toHaveCount(0)
+  await expect(page.locator('#downloadExportBtn')).toBeDisabled()
+  await page.locator('[data-nav="queue"]').click()
+  await expect(page.locator('#queueTableBody')).toContainText('e2-pass.pdf')
 
   // Branch 4: switching to 503 verification doc clears previous PASS DLP state
   await page.locator('[data-nav="studio"]').click()

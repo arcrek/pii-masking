@@ -42,6 +42,18 @@ const PAGE_WARNING_MESSAGES = {
     'Phát hiện chuỗi ký tự nhiễu hoặc sai bảng mã — cần kiểm tra trực quan kỹ.',
   HANDWRITING_SUSPECTED:
     'Nghi ngờ có chữ viết tay hoặc chữ ký — cần tự khoanh bổ sung nếu còn sót PII.',
+  VERIFICATION_FAILED:
+    'Kiểm định DLP thất bại (FAIL) — tài liệu chưa đạt điều kiện tải xuống.',
+  VERIFICATION_INCONCLUSIVE:
+    'Kiểm định DLP chưa thể kết luận (INCONCLUSIVE) — tải xuống bị khóa an toàn.',
+  EXPORT_SUPERSEDED:
+    'Tác vụ xuất PDF đã bị thay thế bởi phiên bản khóa mới hơn.',
+  PAGE_RETRY_SUPERSEDED:
+    'Tác vụ phân tích lại trang đã bị thay thế bởi yêu cầu mới hơn.',
+  JOB_LEASE_EXPIRED_MAX_ATTEMPTS:
+    'Tác vụ nền hết hạn giữ khóa sau khi vượt số lần thử tối đa.',
+  REDACTION_ENGINE_UNAVAILABLE:
+    'Bộ máy che hủy PDF tạm thời chưa sẵn sàng trên hệ thống.',
 }
 
 const MAX_WARNING_LENGTH = 240

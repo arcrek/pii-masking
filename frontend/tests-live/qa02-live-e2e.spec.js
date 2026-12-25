@@ -127,8 +127,10 @@ async function reviewAllPages(page, docId) {
     await expect(page.locator('#pageViewStatus')).toContainText(`Đã ghi nhận xem trang ${p}`, {
       timeout: 20_000,
     })
-    const pendingCount = Number((await page.locator('#cntPending').innerText()).trim())
-    if (pendingCount > 0) {
+    const unacceptedOnPage = await page
+      .locator('#studioSvg [data-region-id]:not([aria-label$="Đã ẩn"])')
+      .count()
+    if (unacceptedOnPage > 0) {
       await Promise.all([
         page.waitForResponse(
           (res) =>
@@ -143,6 +145,7 @@ async function reviewAllPages(page, docId) {
       await page.locator('#nextPageBtn').click()
     }
   }
+  await expect(page.locator('#cntPending')).toHaveText('0')
 }
 
 async function triggerAndWaitVerification(page) {

@@ -621,6 +621,11 @@ export default function App() {
       if (err instanceof NotFoundError) {
         const isDocNotFound = isDocumentNotFoundError(err)
         if (seq === dlpSeqRef.current && activeDocIdRef.current === docId) {
+          if (!isDocNotFound) {
+            setDlpExports([])
+            setDlpVerification(null)
+            setDlpError(err?.message || 'Không thể tải trạng thái xuất & kiểm định DLP.')
+          }
           handleAdapterError(err, { docId })
         } else if (isDocNotFound) {
           revokeDeletedDocState(docId)
