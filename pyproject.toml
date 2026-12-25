@@ -39,7 +39,7 @@ dependencies = [
 
 [project.optional-dependencies]
 pdf = [
-    "pymupdf>=1.25.0,<2.0.0",
+    "pymupdf>=1.27.2.3,<2.0.0",
     "pdfplumber>=0.11.0,<1.0.0",
     "pikepdf>=9.4.0,<10.0.0",
     "Pillow>=10.4.0,<12.0.0",

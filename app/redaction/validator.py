@@ -1,19 +1,21 @@
-"""Snapshot, bounds, and region validation + safe padding/merging (RED-01, RED-02)."""
+"""Snapshot, bounds, and region validation + safe merge-before-pad (RED-01, RED-02)."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.contracts.api import LockedRevisionDTO, ReviewPageDTO
 from app.contracts.geometry import VisualRect, clamp_and_pad_rect
 
 _ACTIVE_REDACT_STATUSES = frozenset({"ACCEPTED", "MANUAL"})
 _IGNORED_REDACT_STATUSES = frozenset({"REJECTED"})
 _ALL_KNOWN_REGION_STATUSES = frozenset({"PROPOSED", "ACCEPTED", "REJECTED", "MANUAL"})
+_VALID_ROTATIONS = frozenset({0, 90, 180, 270})
 
 
 class RedactionError(RuntimeError):
@@ -41,7 +43,7 @@ class UnsupportedPdfStructureError(RedactionError):
 
 
 class PageDimensionContract(BaseModel):
-    """Optional expected visual CropBox dimensions for a 1-based page from DB metadata."""
+    """Expected visual CropBox dimensions and rotation for a 1-based page from DB metadata."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -49,6 +51,16 @@ class PageDimensionContract(BaseModel):
     visual_width: float = Field(..., gt=0.0)
     visual_height: float = Field(..., gt=0.0)
     rotation_deg: Optional[int] = Field(default=None)
+
+    @field_validator("rotation_deg")
+    @classmethod
+    def _validate_rotation(cls, value: Optional[int]) -> Optional[int]:
+        if value is None:
+            return None
+        norm = int(value) % 360
+        if norm not in _VALID_ROTATIONS:
+            raise ValueError(f"Unsupported rotation_deg: {value!r}")
+        return norm
 
 
 class RedactionRegionInput(BaseModel):
@@ -58,8 +70,8 @@ class RedactionRegionInput(BaseModel):
 
     region_id: str = Field(..., min_length=1, max_length=128)
     page_number: int = Field(..., ge=1)
-    visual_rects: List[List[float]] = Field(..., min_length=1)
-    status: str = Field(default="ACCEPTED")
+    visual_rects: List[List[float]] = Field(...)
+    status: str = Field(...)
     provenance: str = Field(default="auto")
     canonical_group: str = Field(default="MANUAL")
     requires_touched_line_art: Optional[bool] = Field(default=None)
@@ -89,14 +101,57 @@ class RedactionRequest(BaseModel):
     document_id: str = Field(..., min_length=1, max_length=64)
     revision_id: str = Field(..., min_length=1, max_length=64)
     revision_no: int = Field(..., ge=1)
-    revision_status: str = Field(default="LOCKED")
-    regions: List[RedactionRegionInput] = Field(default_factory=list)
+    revision_status: str = Field(...)
+    regions: List[RedactionRegionInput] = Field(...)
     page_contracts: Dict[int, PageDimensionContract] = Field(default_factory=dict)
 
     @field_validator("revision_status")
     @classmethod
     def _normalize_rev_status(cls, value: str) -> str:
         return value.strip().upper()
+
+
+def from_locked_revision_dto(
+    dto: LockedRevisionDTO,
+    pages: Sequence[Union[ReviewPageDTO, PageDimensionContract]],
+) -> RedactionRequest:
+    """Adapt CORE-03 `LockedRevisionDTO` + page geometry metadata into `RedactionRequest`."""
+    page_contracts: Dict[int, PageDimensionContract] = {}
+    for page in pages:
+        pno = int(page.page_number)
+        if pno in page_contracts:
+            raise RedactionValidationError(
+                "DUPLICATE_PAGE_CONTRACT",
+                f"Duplicate page geometry contract supplied for page {pno}.",
+                details={"page_number": pno},
+            )
+        page_contracts[pno] = PageDimensionContract(
+            page_number=pno,
+            visual_width=float(page.visual_width),
+            visual_height=float(page.visual_height),
+            rotation_deg=page.rotation_deg,
+        )
+
+    regions = [
+        RedactionRegionInput(
+            region_id=reg.region_id,
+            page_number=int(reg.page_number),
+            visual_rects=[[float(c) for c in rect] for rect in reg.visual_rects],
+            status=reg.status,
+            provenance=reg.provenance,
+            canonical_group=reg.canonical_group,
+        )
+        for reg in dto.regions
+    ]
+
+    return RedactionRequest(
+        document_id=dto.document_id,
+        revision_id=dto.revision_id,
+        revision_no=int(dto.revision_no),
+        revision_status=dto.status,
+        regions=regions,
+        page_contracts=page_contracts,
+    )
 
 
 @dataclass(frozen=True)
@@ -110,6 +165,8 @@ class RedactionSettings:
     bounds_tolerance_pt: float = 0.5
     dimension_tolerance_pt: float = 1.5
     max_form_xobject_depth: int = 10
+    max_cloned_xrefs: int = 2048
+    max_pdf_object_depth: int = 64
     require_locked_revision: bool = True
     allow_zero_regions: bool = True
     fill_color: Tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -117,7 +174,7 @@ class RedactionSettings:
 
 @dataclass(frozen=True)
 class ValidatedRedactionBox:
-    """Clamped, padded, and possibly merged redaction box in visual top-left CropBox coords."""
+    """Clamped, merged, and padded redaction box in visual top-left CropBox coords."""
 
     page_number: int
     visual_rect: VisualRect
@@ -128,7 +185,7 @@ class ValidatedRedactionBox:
 
 @dataclass
 class ValidatedRedactionPlan:
-    """Validated per-page plan ready for PyMuPDF unrotated projection & execution."""
+    """Validated per-page plan ready for unrotated projection & execution."""
 
     document_id: str
     revision_id: str
@@ -184,7 +241,6 @@ def _assert_finite_positive_rect(
                 "visual_height": visual_height,
             },
         )
-    # Clamp minor floating-point overshoot within tolerance inside page bounds before padding
     cx0 = max(0.0, min(x0, visual_width))
     cy0 = max(0.0, min(y0, visual_height))
     cx1 = max(cx0, min(x1, visual_width))
@@ -207,7 +263,6 @@ def _pad_asym_and_clamp(
     pad_y: float,
 ) -> VisualRect:
     """Apply asymmetric X/Y safety padding while strictly clamping inside [0, W] x [0, H]."""
-    # Reuse CORE-02 clamp_and_pad_rect when padding is symmetric; clamp edges explicitly for asym.
     if abs(pad_x - pad_y) <= 1e-9:
         return clamp_and_pad_rect(rect, max_width=max_width, max_height=max_height, padding=pad_x)
     x0 = max(0.0, min(rect.x0 - max(0.0, pad_x), max_width))
@@ -217,19 +272,14 @@ def _pad_asym_and_clamp(
     return VisualRect(x0=x0, y0=y0, x1=x1, y1=y1)
 
 
-def _should_merge_boxes(
+def _should_merge_unpadded_boxes(
     a: VisualRect,
     b: VisualRect,
     *,
     vertical_overlap_ratio: float,
     horizontal_gap_pt: float,
 ) -> bool:
-    """Return True only when two boxes directly intersect or are tightly adjacent on the same line."""
-    # Direct intersection (strictly overlapping area)
-    if a.x0 < b.x1 and a.x1 > b.x0 and a.y0 < b.y1 and a.y1 > b.y0:
-        return True
-
-    # Same-line horizontal adjacency (never merge vertically distinct adjacent lines)
+    """Merge only unpadded boxes that lie on the same visual line (never across lines)."""
     y_overlap = min(a.y1, b.y1) - max(a.y0, b.y0)
     min_h = min(a.height, b.height)
     if min_h <= 0.0 or y_overlap <= 0.0:
@@ -248,41 +298,24 @@ def merge_and_pad_page_boxes(
     visual_height: float,
     settings: RedactionSettings,
 ) -> List[ValidatedRedactionBox]:
-    """Pad each validated box safely inside CropBox and merge overlapping/same-line boxes (RED-02)."""
-    padded: List[ValidatedRedactionBox] = []
-    for item in boxes:
-        padded_rect = _pad_asym_and_clamp(
-            item.visual_rect,
-            max_width=visual_width,
-            max_height=visual_height,
-            pad_x=settings.pad_x_pt,
-            pad_y=settings.pad_y_pt,
-        )
-        if padded_rect.width <= 0.0 or padded_rect.height <= 0.0:
-            continue
-        padded.append(
-            ValidatedRedactionBox(
-                page_number=item.page_number,
-                visual_rect=padded_rect,
-                source_region_ids=item.source_region_ids,
-                provenance=item.provenance,
-                requires_touched_line_art=item.requires_touched_line_art,
-            )
-        )
-
-    # Sort deterministically top-to-bottom, left-to-right before greedy connected-component merge
-    padded.sort(
+    """Merge same-line unpadded boxes first, then apply clamped safety padding (RED-02)."""
+    unpadded = sorted(
+        (
+            b
+            for b in boxes
+            if b.visual_rect.width > 0.0 and b.visual_rect.height > 0.0
+        ),
         key=lambda b: (
             round(b.visual_rect.y0, 4),
             round(b.visual_rect.x0, 4),
             round(b.visual_rect.y1, 4),
             round(b.visual_rect.x1, 4),
-        )
+        ),
     )
 
-    merged: List[ValidatedRedactionBox] = []
-    used = [False] * len(padded)
-    for idx, seed in enumerate(padded):
+    merged_unpadded: List[ValidatedRedactionBox] = []
+    used = [False] * len(unpadded)
+    for idx, seed in enumerate(unpadded):
         if used[idx]:
             continue
         used[idx] = True
@@ -294,11 +327,11 @@ def merge_and_pad_page_boxes(
         changed = True
         while changed:
             changed = False
-            for jdx in range(len(padded)):
+            for jdx in range(len(unpadded)):
                 if used[jdx]:
                     continue
-                cand = padded[jdx]
-                if _should_merge_boxes(
+                cand = unpadded[jdx]
+                if _should_merge_unpadded_boxes(
                     cur_rect,
                     cand.visual_rect,
                     vertical_overlap_ratio=settings.same_line_vertical_overlap_ratio,
@@ -318,22 +351,36 @@ def merge_and_pad_page_boxes(
                     touched = touched or cand.requires_touched_line_art
                     changed = True
 
+        padded_rect = _pad_asym_and_clamp(
+            cur_rect,
+            max_width=visual_width,
+            max_height=visual_height,
+            pad_x=settings.pad_x_pt,
+            pad_y=settings.pad_y_pt,
+        )
+        if padded_rect.width <= 0.0 or padded_rect.height <= 0.0:
+            continue
         merged_prov = "manual" if "manual" in provenance_set else "auto"
-        merged.append(
+        merged_unpadded.append(
             ValidatedRedactionBox(
                 page_number=seed.page_number,
-                visual_rect=cur_rect,
+                visual_rect=padded_rect,
                 source_region_ids=tuple(region_ids),
                 provenance=merged_prov,
                 requires_touched_line_art=touched,
             )
         )
 
-    return merged
+    return merged_unpadded
 
 
-def validate_redaction_paths(input_pdf: Path, output_pdf: Path) -> None:
-    """Validate input PDF readability and guarantee immutable original file separation (RED-01)."""
+def validate_redaction_paths(
+    input_pdf: Path,
+    output_pdf: Path,
+    *,
+    report_path: Optional[Path] = None,
+) -> None:
+    """Validate input PDF readability and guarantee immutable source/report separation (RED-01)."""
     in_resolved = input_pdf.resolve()
     out_resolved = output_pdf.resolve()
     if in_resolved == out_resolved:
@@ -341,10 +388,22 @@ def validate_redaction_paths(input_pdf: Path, output_pdf: Path) -> None:
             "IMMUTABLE_SOURCE_VIOLATION",
             "Output PDF path must not point to the immutable input PDF.",
         )
+    if report_path is not None:
+        rep_resolved = report_path.resolve()
+        if rep_resolved == in_resolved:
+            raise RedactionValidationError(
+                "IMMUTABLE_SOURCE_VIOLATION",
+                "Report path must not overwrite the immutable input PDF.",
+            )
+        if rep_resolved == out_resolved:
+            raise RedactionValidationError(
+                "REPORT_OUTPUT_CONFLICT",
+                "Report path must not overwrite the redacted output PDF.",
+            )
     if not in_resolved.is_file():
         raise RedactionValidationError(
             "INPUT_PDF_MISSING",
-            f"Input PDF not found: {in_resolved}",
+            f"Input PDF not found: {input_pdf.name}",
         )
     with in_resolved.open("rb") as fh:
         header = fh.read(5)
@@ -359,10 +418,11 @@ def validate_redaction_plan(
     request: RedactionRequest,
     *,
     page_visual_dimensions: Dict[int, Tuple[float, float]],
+    page_rotations: Optional[Dict[int, int]] = None,
     expected_document_id: Optional[str] = None,
     settings: Optional[RedactionSettings] = None,
 ) -> ValidatedRedactionPlan:
-    """Validate snapshot lock, page bounds, and build padded/merged plan (RED-01, RED-02)."""
+    """Validate snapshot lock, page geometry/rotation contracts, and build plan (RED-01, RED-02)."""
     cfg = settings or RedactionSettings()
 
     if expected_document_id is not None and request.document_id != expected_document_id:
@@ -390,6 +450,12 @@ def validate_redaction_plan(
         )
 
     for page_no, contract in request.page_contracts.items():
+        if contract.page_number != page_no:
+            raise RedactionValidationError(
+                "PAGE_CONTRACT_MISMATCH",
+                f"Page contract key {page_no} does not match contract.page_number {contract.page_number}.",
+                details={"key": page_no, "contract_page_number": contract.page_number},
+            )
         if page_no not in page_visual_dimensions:
             raise RedactionValidationError(
                 "PAGE_OUT_OF_RANGE",
@@ -405,6 +471,19 @@ def validate_redaction_plan(
                 f"Page {page_no} dimensions ({actual_w}x{actual_h}) mismatch snapshot "
                 f"({contract.visual_width}x{contract.visual_height}).",
             )
+        if (
+            contract.rotation_deg is not None
+            and page_rotations is not None
+            and page_no in page_rotations
+        ):
+            actual_rot = int(page_rotations[page_no]) % 360
+            expected_rot = int(contract.rotation_deg) % 360
+            if actual_rot != expected_rot:
+                raise RedactionValidationError(
+                    "PAGE_ROTATION_MISMATCH",
+                    f"Page {page_no} rotation ({actual_rot} deg) mismatches snapshot ({expected_rot} deg).",
+                    details={"page_number": page_no, "actual_rotation": actual_rot, "expected_rotation": expected_rot},
+                )
 
     raw_by_page: Dict[int, List[ValidatedRedactionBox]] = {}
     raw_box_count = 0
@@ -424,6 +503,12 @@ def validate_redaction_plan(
             raise RedactionValidationError(
                 "UNSUPPORTED_REGION_STATUS",
                 f"Unsupported region status {region.status!r} for {region.region_id}.",
+            )
+        if not region.visual_rects:
+            raise RedactionValidationError(
+                "INVALID_RECT_SHAPE",
+                f"Active region {region.region_id} must specify at least one visual rect.",
+                details={"region_id": region.region_id},
             )
 
         if region.page_number not in page_visual_dimensions:
@@ -501,6 +586,7 @@ __all__ = [
     "UnsupportedPdfStructureError",
     "ValidatedRedactionBox",
     "ValidatedRedactionPlan",
+    "from_locked_revision_dto",
     "merge_and_pad_page_boxes",
     "validate_redaction_paths",
     "validate_redaction_plan",

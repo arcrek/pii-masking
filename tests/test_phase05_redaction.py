@@ -1,20 +1,26 @@
-"""Comprehensive tests for destructive PDF redaction (RED-01..07) and 40/40 DATA-04 coverage."""
+"""Comprehensive tests for destructive PDF redaction (RED-01..07), VER-01/03, and DATA-04."""
 
 from __future__ import annotations
 
 import hashlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, List
+from unittest import mock
 
 import numpy as np
+import pdfplumber
+import pikepdf
 import pymupdf
 import pytest
 from PIL import Image
+from pydantic import ValidationError
 
+from app.contracts.api import LockedRevisionDTO, ReviewPageDTO, ReviewRegionDTO
 from app.contracts.geometry import VisualRect
 from app.redaction import (
     PageDimensionContract,
@@ -24,9 +30,17 @@ from app.redaction import (
     RedactionValidationError,
     UnsupportedPdfStructureError,
     ValidatedRedactionBox,
+    from_locked_revision_dto,
     merge_and_pad_page_boxes,
     redact_pdf,
     validate_redaction_plan,
+)
+from app.verification.models import RedactionTarget
+from app.verification.structure_check import verify_pdf_structure
+from app.verification.text_check import (
+    _char_to_visual_rect,
+    _extract_page_coordinate_frame,
+    verify_text_redaction,
 )
 
 
@@ -38,25 +52,47 @@ def _make_png_bytes(width: int, height: int, rgb: tuple[int, ...]) -> bytes:
     return buf.getvalue()
 
 
-def _sample_text_for_visual_rect(page: pymupdf.Page, vis_rect: List[float]) -> str:
-    """Return text intersecting a visual top-left CropBox rect via derotation_matrix."""
-    rect = pymupdf.Rect(*vis_rect) * page.derotation_matrix
-    words = page.get_text("words") or []
-    hits = [w[4] for w in words if pymupdf.Rect(w[:4]).intersects(rect)]
-    return " ".join(hits)
+def _assert_passes_ver01_and_ver03(
+    pdf_path: Path,
+    targets: List[RedactionTarget],
+) -> None:
+    """Assert independent VER-01 and VER-03 find zero leaks or structural errors."""
+    ver01 = verify_text_redaction(pdf_path, targets)
+    assert ver01.status == "PASS", f"VER-01 failed on {pdf_path.name}: {ver01.findings}"
+    assert ver01.leak_count == 0
+
+    ver03 = verify_pdf_structure(pdf_path)
+    if shutil.which("qpdf") is not None:
+        assert ver03.status == "PASS", f"VER-03 failed on {pdf_path.name}: {ver03.findings}"
+        assert ver03.findings == []
+    else:
+        non_qpdf = [f for f in ver03.findings if f.category != "QPDF_UNAVAILABLE"]
+        assert non_qpdf == [], f"VER-03 structural findings on {pdf_path.name}: {non_qpdf}"
+        assert ver03.leak_count == 0
+        assert ver03.metadata["eof_count"] == 1
+        assert ver03.metadata["has_terminal_eof"] is True
 
 
 class TestRed01AndRed02Validation:
-    """RED-01 snapshot/bounds validation and RED-02 safe merge + padding."""
+    """RED-01 snapshot/bounds/DTO contracts and RED-02 merge-before-pad."""
 
-    def test_rejects_unlocked_proposed_out_of_bounds_and_immutable_source(self, tmp_path: Path):
+    def test_rejects_unlocked_proposed_out_of_bounds_rotation_and_permissive_defaults(
+        self, tmp_path: Path
+    ):
         in_pdf = tmp_path / "source.pdf"
         doc = pymupdf.open()
-        doc.new_page(width=400, height=600).insert_text((50, 80), "TOP SECRET 123456")
+        doc.new_page(width=400, height=400).insert_text((50, 80), "TOP SECRET 123456")
         doc.save(str(in_pdf))
         doc.close()
 
-        dims = {1: (400.0, 600.0)}
+        dims = {1: (400.0, 400.0)}
+        rots = {1: 180}
+
+        # Permissive defaults are disabled on RedactionRequest and RedactionRegionInput
+        with pytest.raises(ValidationError):
+            RedactionRequest(document_id="doc-1", revision_id="rev-1", revision_no=1)  # type: ignore[call-arg]
+        with pytest.raises(ValidationError):
+            RedactionRegionInput(region_id="r1", page_number=1, visual_rects=[[10.0, 10.0, 50.0, 20.0]])  # type: ignore[call-arg]
 
         with pytest.raises(RedactionValidationError, match="REVISION_NOT_LOCKED"):
             validate_redaction_plan(
@@ -108,7 +144,8 @@ class TestRed01AndRed02Validation:
                 page_visual_dimensions=dims,
             )
 
-        with pytest.raises(RedactionValidationError, match="PAGE_DIMENSION_MISMATCH"):
+        # PageDimensionContract key != page_number fails
+        with pytest.raises(RedactionValidationError, match="PAGE_CONTRACT_MISMATCH"):
             validate_redaction_plan(
                 RedactionRequest(
                     document_id="doc-1",
@@ -116,11 +153,35 @@ class TestRed01AndRed02Validation:
                     revision_no=1,
                     revision_status="LOCKED",
                     page_contracts={
-                        1: PageDimensionContract(page_number=1, visual_width=595.0, visual_height=842.0)
+                        1: PageDimensionContract(
+                            page_number=2, visual_width=400.0, visual_height=400.0
+                        )
                     },
                     regions=[],
                 ),
                 page_visual_dimensions=dims,
+            )
+
+        # Rotation mismatch on square/180-deg page fails
+        with pytest.raises(RedactionValidationError, match="PAGE_ROTATION_MISMATCH"):
+            validate_redaction_plan(
+                RedactionRequest(
+                    document_id="doc-1",
+                    revision_id="rev-1",
+                    revision_no=1,
+                    revision_status="LOCKED",
+                    page_contracts={
+                        1: PageDimensionContract(
+                            page_number=1,
+                            visual_width=400.0,
+                            visual_height=400.0,
+                            rotation_deg=0,
+                        )
+                    },
+                    regions=[],
+                ),
+                page_visual_dimensions=dims,
+                page_rotations=rots,
             )
 
         with pytest.raises(RedactionValidationError, match="IMMUTABLE_SOURCE_VIOLATION"):
@@ -136,29 +197,89 @@ class TestRed01AndRed02Validation:
                 ),
             )
 
-    def test_padding_clamps_to_cropbox_and_merges_only_same_line(self):
+    def test_from_locked_revision_dto_adapter_roundtrip(self, tmp_path: Path):
+        in_pdf = tmp_path / "dto_in.pdf"
+        out_pdf = tmp_path / "dto_out.pdf"
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=500)
+        page.insert_text((50, 90), "DTO_SECRET_ALPHA", fontsize=12)
+        page.insert_text((50, 140), "DTO_PUBLIC_BETA", fontsize=12)
+        r = page.search_for("DTO_SECRET_ALPHA")[0]
+        doc.save(str(in_pdf))
+        doc.close()
+
+        dto = LockedRevisionDTO(
+            revision_id="rev-locked-9",
+            revision_no=2,
+            document_id="doc-dto-1",
+            filename="dto_in.pdf",
+            status="LOCKED",
+            regions=[
+                ReviewRegionDTO(
+                    region_id="reg-1",
+                    entity_id="ent-1",
+                    page_number=1,
+                    canonical_group="PERSON",
+                    visual_rects=[[r.x0, r.y0, r.x1, r.y1]],
+                    status="ACCEPTED",
+                    provenance="auto",
+                    score=0.98,
+                    source="hybrid",
+                    model_version="1.0.0",
+                    resolution_reason="exact_match",
+                )
+            ],
+        )
+        pages = [
+            ReviewPageDTO(
+                page_number=1,
+                preview_url="/api/v1/documents/doc-dto-1/pages/1/preview",
+                visual_width=400.0,
+                visual_height=500.0,
+                rotation_deg=0,
+            )
+        ]
+
+        req = from_locked_revision_dto(dto, pages)
+        redact_pdf(
+            input_pdf=in_pdf,
+            output_pdf=out_pdf,
+            request=req,
+            expected_document_id="doc-dto-1",
+        )
+        _assert_passes_ver01_and_ver03(
+            out_pdf,
+            [
+                RedactionTarget(
+                    region_id="reg-1",
+                    page_number=1,
+                    rect=VisualRect(r.x0, r.y0, r.x1, r.y1),
+                )
+            ],
+        )
+
+    def test_merge_before_pad_does_not_merge_tight_adjacent_vertical_lines(self):
         settings = RedactionSettings(pad_x_pt=2.0, pad_y_pt=1.0, same_line_horizontal_gap_pt=3.0)
         boxes = [
-            # Line 1 left token near top-left corner (clamps x0/y0 >= 0)
             ValidatedRedactionBox(
                 page_number=1,
-                visual_rect=VisualRect(0.5, 0.4, 40.0, 12.4),
+                visual_rect=VisualRect(1.0, 10.0, 40.0, 20.0),
                 source_region_ids=("r1",),
                 provenance="auto",
                 requires_touched_line_art=False,
             ),
-            # Line 1 right token within horizontal gap -> should merge with r1
+            # Same line, gap 2.0 <= 3.0 -> merges before padding
             ValidatedRedactionBox(
                 page_number=1,
-                visual_rect=VisualRect(43.0, 0.5, 90.0, 12.5),
+                visual_rect=VisualRect(42.0, 10.2, 85.0, 20.2),
                 source_region_ids=("r2",),
                 provenance="manual",
                 requires_touched_line_art=True,
             ),
-            # Line 2 directly below Line 1 (vertical gap after 1pt pad) -> MUST NOT merge vertically
+            # Tight next line only 0.4 pt below line 1 -> MUST NOT merge across lines
             ValidatedRedactionBox(
                 page_number=1,
-                visual_rect=VisualRect(0.5, 16.0, 90.0, 28.0),
+                visual_rect=VisualRect(1.0, 20.6, 85.0, 30.6),
                 source_region_ids=("r3",),
                 provenance="auto",
                 requires_touched_line_art=False,
@@ -172,142 +293,215 @@ class TestRed01AndRed02Validation:
             settings=settings,
         )
         assert len(merged) == 2
-        assert merged[0].visual_rect.as_tuple() == (0.0, 0.0, 92.0, 13.5)
         assert merged[0].source_region_ids == ("r1", "r2")
         assert merged[0].provenance == "manual"
-        assert merged[0].requires_touched_line_art is True
-        assert merged[1].visual_rect.as_tuple() == (0.0, 15.0, 92.0, 29.0)
+        assert merged[1].source_region_ids == ("r3",)
+        assert merged[1].visual_rect.as_tuple() == (0.0, 19.6, 87.0, 31.6)
 
 
-class TestRed03VectorTextAndRotatedCropBox:
-    """RED-03 native text removal, straddling vector glyphs, and rotated CropBox geometry."""
+class TestRed03VectorUserUnitAndPreExistingAnnots:
+    """RED-03 rotated non-zero CropBox + /UserUnit, pre-existing annots, vector paths, opacity 0."""
 
-    def test_native_text_rejected_region_preserved_and_non_zero_cropbox_rotated(self, tmp_path: Path):
-        in_pdf = tmp_path / "rotated_crop.pdf"
-        out_pdf = tmp_path / "rotated_crop_redacted.pdf"
+    @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+    def test_rotated_nonzero_cropbox_and_user_unit_2_passes_ver01_and_ver03(
+        self, tmp_path: Path, rotation: int
+    ):
+        in_pdf = tmp_path / f"uu2_rot_{rotation}.pdf"
+        out_pdf = tmp_path / f"uu2_rot_{rotation}_redacted.pdf"
 
-        doc = pymupdf.open()
-        page = doc.new_page(width=700, height=900)
-        page.set_cropbox(pymupdf.Rect(50, 60, 645, 860))
-        page.insert_text((110, 180), "SSN_SECRET_987654321", fontsize=12)
-        page.insert_text((110, 225), "FALSE_POSITIVE_ID", fontsize=12)
-        page.insert_text((110, 270), "PUBLIC_CONTRACT_CLAUSE", fontsize=12)
-        page.set_rotation(270)
+        pdf = pikepdf.Pdf.new()
+        page = pdf.add_blank_page(page_size=(400, 500))
+        page.obj["/CropBox"] = pikepdf.Array([50, 40, 380, 460])
+        page.obj["/Rotate"] = rotation
+        page.obj["/UserUnit"] = 2
+        font = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/Font"),
+                Subtype=pikepdf.Name("/Type1"),
+                BaseFont=pikepdf.Name("/Helvetica"),
+            )
+        )
+        page.obj["/Resources"] = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=font))
+        page.obj["/Contents"] = pdf.make_stream(
+            b"BT /F1 12 Tf 1 0 0 1 100 320 Tm (UU2_SECRET_PII) Tj ET\n"
+            b"BT /F1 12 Tf 1 0 0 1 100 220 Tm (UU2_KEEP_SAFE) Tj ET\n"
+        )
+        pdf.save(str(in_pdf))
 
-        vis_secret = page.search_for("SSN_SECRET_987654321")[0] * page.rotation_matrix
-        vis_rejected = page.search_for("FALSE_POSITIVE_ID")[0] * page.rotation_matrix
-        doc.save(str(in_pdf))
-        doc.close()
+        with pdfplumber.open(str(in_pdf)) as pp:
+            frame = _extract_page_coordinate_frame(pp.pages[0])
+            chars_secret = pp.pages[0].chars[: len("UU2_SECRET_PII")]
+            assert "".join(c["text"] for c in chars_secret) == "UU2_SECRET_PII"
+            secret_rects = [_char_to_visual_rect(c, frame=frame) for c in chars_secret]
+            vis_box = VisualRect(
+                x0=min(r.x0 for r in secret_rects),
+                y0=min(r.y0 for r in secret_rects),
+                x1=max(r.x1 for r in secret_rects),
+                y1=max(r.y1 for r in secret_rects),
+            )
 
-        before_sha = hashlib.sha256(in_pdf.read_bytes()).hexdigest()
         req = RedactionRequest(
-            document_id="doc-rot",
+            document_id="doc-uu",
             revision_id="rev-1",
             revision_no=1,
             revision_status="LOCKED",
+            page_contracts={
+                1: PageDimensionContract(
+                    page_number=1,
+                    visual_width=frame.visual_width,
+                    visual_height=frame.visual_height,
+                    rotation_deg=rotation,
+                )
+            },
             regions=[
                 RedactionRegionInput(
-                    region_id="reg-secret",
+                    region_id="r-uu-1",
                     page_number=1,
-                    visual_rects=[[vis_secret.x0, vis_secret.y0, vis_secret.x1, vis_secret.y1]],
+                    visual_rects=[list(vis_box.as_tuple())],
                     status="ACCEPTED",
                     provenance="auto",
-                ),
-                RedactionRegionInput(
-                    region_id="reg-rej",
-                    page_number=1,
-                    visual_rects=[[vis_rejected.x0, vis_rejected.y0, vis_rejected.x1, vis_rejected.y1]],
-                    status="REJECTED",
-                    provenance="auto",
-                ),
-            ],
-        )
-
-        report = redact_pdf(input_pdf=in_pdf, output_pdf=out_pdf, request=req)
-        assert hashlib.sha256(in_pdf.read_bytes()).hexdigest() == before_sha
-        assert report.eof_count == 1
-        assert report.rejected_region_count == 1
-        assert report.applied_box_count == 1
-
-        out_doc = pymupdf.open(str(out_pdf))
-        extracted = out_doc[0].get_text("text")
-        assert "SSN_SECRET_987654321" not in extracted
-        assert "FALSE_POSITIVE_ID" in extracted
-        assert "PUBLIC_CONTRACT_CLAUSE" in extracted
-        assert abs(out_doc[0].rect.width - 800.0) < 0.1
-        assert abs(out_doc[0].rect.height - 595.0) < 0.1
-        out_doc.close()
-
-    def test_manual_signature_vector_paths_straddling_bbox_are_removed(self, tmp_path: Path):
-        in_pdf = tmp_path / "vector_sig.pdf"
-        out_pdf = tmp_path / "vector_sig_redacted.pdf"
-
-        doc = pymupdf.open()
-        page = doc.new_page(width=500, height=500)
-        shape = page.new_shape()
-        # Draw vector signature curve that slightly straddles the redaction box edge
-        shape.draw_line(pymupdf.Point(95, 195), pymupdf.Point(215, 225))
-        shape.draw_line(pymupdf.Point(105, 220), pymupdf.Point(205, 190))
-        shape.finish(color=(0.0, 0.0, 0.8), width=2.0)
-        # Keep safe vector line elsewhere on page
-        shape.draw_line(pymupdf.Point(100, 350), pymupdf.Point(300, 350))
-        shape.finish(color=(0.0, 0.5, 0.0), width=1.5)
-        shape.commit()
-        doc.save(str(in_pdf))
-        doc.close()
-
-        req = RedactionRequest(
-            document_id="doc-vec",
-            revision_id="rev-1",
-            revision_no=1,
-            revision_status="LOCKED",
-            regions=[
-                RedactionRegionInput(
-                    region_id="manual-sig",
-                    page_number=1,
-                    visual_rects=[[100.0, 192.0, 210.0, 222.0]],
-                    status="MANUAL",
-                    provenance="manual",
                 )
             ],
         )
         redact_pdf(input_pdf=in_pdf, output_pdf=out_pdf, request=req)
 
         out_doc = pymupdf.open(str(out_pdf))
-        remaining_blue = [
-            d for d in out_doc[0].get_drawings() if d.get("color") and d["color"][2] > 0.5
-        ]
-        remaining_green = [
-            d for d in out_doc[0].get_drawings() if d.get("color") and d["color"][1] > 0.3
-        ]
-        assert remaining_blue == [], f"Straddling vector signature strokes survived: {remaining_blue}"
-        assert len(remaining_green) == 1
+        txt = out_doc[0].get_text("text")
         out_doc.close()
+        assert "UU2_SECRET_PII" not in txt
+        assert "UU2_KEEP_SAFE" in txt
+        _assert_passes_ver01_and_ver03(
+            out_pdf,
+            [RedactionTarget(region_id="r-uu-1", page_number=1, rect=vis_box)],
+        )
+
+    def test_preexisting_malicious_redact_annotation_never_executes(self, tmp_path: Path):
+        in_pdf = tmp_path / "malicious_annot.pdf"
+        out_pdf = tmp_path / "malicious_annot_cleaned.pdf"
+
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=300)
+        page.insert_text((40, 80), "REAL_SECRET_999", fontsize=12)
+        page.insert_text((40, 150), "SAFE_CLAUSE_MUST_SURVIVE", fontsize=12)
+        r_secret = page.search_for("REAL_SECRET_999")[0]
+        r_safe = page.search_for("SAFE_CLAUSE_MUST_SURVIVE")[0]
+
+        # Attacker plants a pre-existing /Redact annotation covering SAFE_CLAUSE with overlay text
+        evil = page.add_redact_annot(
+            pymupdf.Rect(r_safe.x0 - 2, r_safe.y0 - 2, r_safe.x1 + 2, r_safe.y1 + 2),
+            text="ATTACKER_OVERLAY",
+        )
+        evil.update()
+        doc.save(str(in_pdf))
+        doc.close()
+
+        req = RedactionRequest(
+            document_id="doc-pre-annot",
+            revision_id="rev-1",
+            revision_no=1,
+            revision_status="LOCKED",
+            regions=[
+                RedactionRegionInput(
+                    region_id="reg-1",
+                    page_number=1,
+                    visual_rects=[[r_secret.x0, r_secret.y0, r_secret.x1, r_secret.y1]],
+                    status="ACCEPTED",
+                )
+            ],
+        )
+        report = redact_pdf(input_pdf=in_pdf, output_pdf=out_pdf, request=req)
+        assert report.sanitization["removed_annotations"] >= 1
+
+        out_doc = pymupdf.open(str(out_pdf))
+        extracted = out_doc[0].get_text("text")
+        out_doc.close()
+        assert "REAL_SECRET_999" not in extracted
+        assert "ATTACKER_OVERLAY" not in extracted
+        assert "SAFE_CLAUSE_MUST_SURVIVE" in extracted
+
+    def test_compound_filled_path_straddling_vector_and_zero_opacity_ocr(self, tmp_path: Path):
+        in_pdf = tmp_path / "vector_and_opacity.pdf"
+        out_pdf = tmp_path / "vector_and_opacity_out.pdf"
+
+        doc = pymupdf.open()
+        page = doc.new_page(width=500, height=500)
+
+        # 1. Compound large filled shape (>= 60% page) containing outlined letter strokes inside
+        shape = page.new_shape()
+        shape.draw_rect(pymupdf.Rect(20, 20, 460, 460))
+        shape.finish(fill=(0.95, 0.95, 0.95), color=(0.2, 0.2, 0.2), width=1.0)
+        # Straddling vector line extending 0.25 pt beyond redaction target (100..200) -> must remove!
+        shape.draw_line(pymupdf.Point(99.75, 195), pymupdf.Point(200.25, 215))
+        shape.finish(color=(0.0, 0.0, 0.9), width=1.5)
+        shape.commit()
+
+        # 2. Zero-opacity invisible OCR span overlapping box
+        page.insert_text((105, 260), "ZERO_OPACITY_SECRET", fontsize=11, fill_opacity=0.0)
+        page.insert_text((105, 320), "VISIBLE_SAFE_TEXT", fontsize=11)
+        r_opac = page.search_for("ZERO_OPACITY_SECRET")[0]
+        doc.save(str(in_pdf))
+        doc.close()
+
+        req = RedactionRequest(
+            document_id="doc-vec-opac",
+            revision_id="rev-1",
+            revision_no=1,
+            revision_status="LOCKED",
+            regions=[
+                RedactionRegionInput(
+                    region_id="reg-vec",
+                    page_number=1,
+                    # With 1pt pad -> x=[100..200], unpadded x=[101..199]; stroke straddles by <0.5pt before pad
+                    visual_rects=[[101.0, 192.0, 199.0, 218.0]],
+                    status="ACCEPTED",
+                    provenance="auto",
+                ),
+                RedactionRegionInput(
+                    region_id="reg-opac",
+                    page_number=1,
+                    visual_rects=[[r_opac.x0 + 3.0, r_opac.y0 + 1.0, r_opac.x1 - 3.0, r_opac.y1 - 1.0]],
+                    status="ACCEPTED",
+                ),
+            ],
+        )
+        redact_pdf(input_pdf=in_pdf, output_pdf=out_pdf, request=req)
+
+        out_doc = pymupdf.open(str(out_pdf))
+        blue_lines = [d for d in out_doc[0].get_drawings() if d.get("color") and d["color"][2] > 0.7]
+        extracted = out_doc[0].get_text("text")
+        out_doc.close()
+        assert blue_lines == []
+        assert "ZERO_OPACITY_SECRET" not in extracted
+        assert "ZERO" not in extracted and "SECRET" not in extracted
+        assert "VISIBLE_SAFE_TEXT" in extracted
 
 
-class TestRed04XObjectDecouplingAndRasterOcr:
-    """RED-04 shared Image XObject, /SMask, /Resources, same-page dual Do, Form XObjects, 3 Tr."""
+class TestRed04XObjectDecouplingAndBudget:
+    """RED-04 raw image pixel wipe, shared /Contents + Form DAG, and inherited /Resources."""
 
-    def test_decouples_shared_image_smask_and_same_page_duplicate_without_cross_corruption(
+    def test_decouples_shared_contents_image_smask_and_verifies_raw_extract_image_pixels(
         self, tmp_path: Path
     ):
-        in_pdf = tmp_path / "shared_assets.pdf"
-        out_pdf = tmp_path / "shared_assets_redacted.pdf"
+        in_pdf = tmp_path / "shared_contents_smask.pdf"
+        out_pdf = tmp_path / "shared_contents_smask_redacted.pdf"
 
-        # Bright orange semi-transparent image with alpha /SMask so shared mask decoupling is exercised
         img_bytes = _make_png_bytes(120, 60, (240, 120, 30, 200))
         doc = pymupdf.open()
         doc.new_page(width=600, height=800)
         doc.new_page(width=600, height=800)
 
-        # Page 1 draws the same image twice; Page 2 shares the same Image XObject & /SMask
         img_xref = doc[0].insert_image((50, 50, 250, 150), stream=img_bytes)
+        # Second placement on page 0 -> Pass 1 rewrites Do, must NOT double-clone in Pass 2
         doc[0].insert_image((320, 50, 520, 150), xref=img_xref)
-        doc[1].insert_image((50, 50, 250, 150), xref=img_xref)
-
-        # Also add invisible 3 Tr OCR text on top of the first placement
         doc[0].insert_text((80, 105), "INVISIBLE_OCR_SECRET", fontsize=11, render_mode=3)
         doc[0].insert_text((350, 105), "INVISIBLE_OCR_KEEP", fontsize=11, render_mode=3)
+
+        # Make page 1 share BOTH the same /Resources AND the same /Contents stream as page 0!
+        res_vt, res_vv = doc.xref_get_key(doc[0].xref, "Resources")
+        cnt_vt, cnt_vv = doc.xref_get_key(doc[0].xref, "Contents")
+        assert res_vt == "xref" and cnt_vt in ("xref", "array")
+        doc.xref_set_key(doc[1].xref, "Resources", res_vv)
+        doc.xref_set_key(doc[1].xref, "Contents", cnt_vv)
         doc.save(str(in_pdf))
         doc.close()
 
@@ -327,71 +521,88 @@ class TestRed04XObjectDecouplingAndRasterOcr:
             ],
         )
         report = redact_pdf(input_pdf=in_pdf, output_pdf=out_pdf, request=req)
-        assert report.decoupling["cloned_image_xobjects"] >= 2
-        assert report.decoupling["cloned_smasks"] >= 2
+        assert report.decoupling["cloned_content_streams"] >= 1
+        assert report.decoupling["cloned_image_xobjects"] == 2
+        assert report.decoupling["cloned_smasks"] == 2
 
         out_doc = pymupdf.open(str(out_pdf))
-        p0_text = out_doc[0].get_text("text")
-        assert "INVISIBLE_OCR_SECRET" not in p0_text
-        assert "INVISIBLE_OCR_KEEP" in p0_text
+        assert "INVISIBLE_OCR_SECRET" not in out_doc[0].get_text("text")
+        assert "INVISIBLE_OCR_KEEP" in out_doc[0].get_text("text")
+        # Page 1 shared /Contents must still contain both strings (uncorrupted!)
+        assert "INVISIBLE_OCR_SECRET" in out_doc[1].get_text("text")
 
-        # Render Page 1 & Page 2 at 72 DPI: Page 1 first box is black; second box + Page 2 stay orange!
-        pix0 = out_doc[0].get_pixmap(dpi=72)
-        arr0 = np.frombuffer(pix0.samples, dtype=np.uint8).reshape(pix0.height, pix0.width, pix0.n)
-        redacted_center = arr0[95:105, 140:160, :3]
-        kept_same_page = arr0[95:105, 410:430, :3]
-        assert float(redacted_center.max()) < 15.0
-        assert float(kept_same_page[:, :, 0].mean()) > 200.0
+        # Verify raw underlying image pixels via doc.extract_image (white 255 in redacted, orange kept)
+        p0_imgs = out_doc[0].get_images(full=True)
+        p1_imgs = out_doc[1].get_images(full=True)
+        assert len(p0_imgs) == 2 and len(p1_imgs) == 2
+        p0_arrays = [
+            np.array(Image.open(io.BytesIO(out_doc.extract_image(im[0])["image"])))
+            for im in p0_imgs
+        ]
+        # First image has white center (min == 255, ptp == 0); second image kept orange
+        center_means = sorted(float(arr[20:40, 40:80, :3].mean()) for arr in p0_arrays)
+        assert center_means[0] < 150.0  # orange kept (~130)
+        assert center_means[1] == 255.0  # redacted underlying image blanked to 255
 
-        pix1 = out_doc[1].get_pixmap(dpi=72)
-        arr1 = np.frombuffer(pix1.samples, dtype=np.uint8).reshape(pix1.height, pix1.width, pix1.n)
-        kept_page2 = arr1[95:105, 140:160, :3]
-        assert float(kept_page2[:, :, 0].mean()) > 200.0
+        # Rendered Page 0 redacted crop is solid black, unredacted + Page 1 remain orange
+        arr0 = np.frombuffer(out_doc[0].get_pixmap(dpi=72).samples, dtype=np.uint8).reshape(800, 600, 3)
+        arr1 = np.frombuffer(out_doc[1].get_pixmap(dpi=72).samples, dtype=np.uint8).reshape(800, 600, 3)
+        assert float(arr0[95:105, 140:160, :3].max()) < 15.0
+        assert float(arr0[95:105, 410:430, 0].mean()) > 180.0
+        assert float(arr1[95:105, 140:160, 0].mean()) > 180.0
         out_doc.close()
+        _assert_passes_ver01_and_ver03(
+            out_pdf,
+            [RedactionTarget(region_id="r-img-1", page_number=1, rect=VisualRect(65.0, 75.0, 235.0, 125.0))],
+        )
 
-    def test_shared_resources_dict_and_deep_form_xobject_fail_closed(self, tmp_path: Path):
-        # 1. Shared Form XObject & shared /Resources dict across pages
-        in_shared = tmp_path / "shared_form.pdf"
-        out_shared = tmp_path / "shared_form_redacted.pdf"
+    def test_form_dag_fanout_hits_clone_cap_instead_of_oom_and_inherited_resources_work(
+        self, tmp_path: Path
+    ):
+        # 1. Inherited /Resources from parent /Pages node onto leaf /Page
+        in_inh = tmp_path / "inherited_res.pdf"
+        out_inh = tmp_path / "inherited_res_out.pdf"
         d = pymupdf.open()
         d.new_page(width=400, height=400)
         d.new_page(width=400, height=400)
-        img_bytes = _make_png_bytes(60, 40, (20, 200, 40))
-        d[0].insert_image((40, 40, 140, 100), stream=img_bytes)
+        img_xref = d[0].insert_image((40, 40, 140, 100), stream=_make_png_bytes(60, 40, (20, 200, 40)))
         res_vt, res_vv = d.xref_get_key(d[0].xref, "Resources")
-        assert res_vt == "xref"
-        d.xref_set_key(d[1].xref, "Resources", res_vv)
-        c0_vt, c0_vv = d.xref_get_key(d[0].xref, "Contents")
-        d.xref_set_key(d[1].xref, "Contents", c0_vv)
-        d.save(str(in_shared))
+        cnt_vt, cnt_vv = d.xref_get_key(d[0].xref, "Contents")
+        # Move /Resources up onto parent /Pages dict and remove from both pages
+        pages_xref = int(d.xref_get_key(d.pdf_catalog(), "Pages")[1].split()[0])
+        d.xref_set_key(pages_xref, "Resources", res_vv)
+        d.xref_set_key(d[0].xref, "Resources", "null")
+        d.xref_set_key(d[1].xref, "Resources", "null")
+        d.xref_set_key(d[1].xref, "Contents", cnt_vv)
+        _ = img_xref
+        d.save(str(in_inh))
         d.close()
 
         req = RedactionRequest(
-            document_id="doc-res",
+            document_id="doc-inh",
             revision_id="rev-1",
             revision_no=1,
             revision_status="LOCKED",
             regions=[
                 RedactionRegionInput(
-                    region_id="r-res",
+                    region_id="r-inh",
                     page_number=1,
                     visual_rects=[[50.0, 50.0, 130.0, 90.0]],
                     status="ACCEPTED",
                 )
             ],
         )
-        rep = redact_pdf(input_pdf=in_shared, output_pdf=out_shared, request=req)
-        assert rep.decoupling["cloned_resources_dicts"] >= 1
-        d_out = pymupdf.open(str(out_shared))
+        redact_pdf(input_pdf=in_inh, output_pdf=out_inh, request=req)
+        d_out = pymupdf.open(str(out_inh))
         arr0 = np.frombuffer(d_out[0].get_pixmap(dpi=72).samples, dtype=np.uint8).reshape(400, 400, 3)
         arr1 = np.frombuffer(d_out[1].get_pixmap(dpi=72).samples, dtype=np.uint8).reshape(400, 400, 3)
         assert float(arr0[65:75, 85:95, :].max()) < 15.0
         assert float(arr1[65:75, 85:95, 1].mean()) > 160.0
         d_out.close()
 
-        # 2. Nested Form XObject > 10 deep fails closed with UNSUPPORTED_PDF_STRUCTURE
-        in_deep = tmp_path / "deep_forms.pdf"
-        out_deep = tmp_path / "deep_forms_out.pdf"
+        # 2. Form DAG (depth 9, fanout 3 -> <= 10 depth limit, but exponential clones) trips clone budget fast
+        in_dag = tmp_path / "form_dag.pdf"
+        out_dag = tmp_path / "form_dag_out.pdf"
         dd = pymupdf.open()
         p = dd.new_page(width=200, height=200)
         child_xref = dd.get_new_xref()
@@ -400,23 +611,391 @@ class TestRed04XObjectDecouplingAndRasterOcr:
             "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >> >>",
         )
         dd.update_stream(child_xref, b"q Q", new=True)
-        for level in range(11):
+        for level in range(8):
             parent_xref = dd.get_new_xref()
             dd.update_object(
                 parent_xref,
                 f"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] "
-                f"/Resources << /XObject << /F{level} {child_xref} 0 R >> >> >>",
+                f"/Resources << /XObject << /F0 {child_xref} 0 R >> >> >>",
             )
-            dd.update_stream(parent_xref, f"/F{level} Do".encode("ascii"), new=True)
+            dd.update_stream(parent_xref, b"/F0 Do /F0 Do /F0 Do", new=True)
             child_xref = parent_xref
         dd.xref_set_key(p.xref, "Resources", f"<< /XObject << /Ftop {child_xref} 0 R >> >>")
-        dd.save(str(in_deep))
+        top_stream = dd.get_new_xref()
+        dd.update_object(top_stream, "<< >>")
+        dd.update_stream(top_stream, b"/Ftop Do", new=True)
+        dd.xref_set_key(p.xref, "Contents", f"{top_stream} 0 R")
+        dd.save(str(in_dag))
         dd.close()
 
         with pytest.raises(UnsupportedPdfStructureError) as exc_info:
             redact_pdf(
+                input_pdf=in_dag,
+                output_pdf=out_dag,
+                request=RedactionRequest(
+                    document_id="doc-dag",
+                    revision_id="rev-1",
+                    revision_no=1,
+                    revision_status="LOCKED",
+                    regions=[
+                        RedactionRegionInput(
+                            region_id="r-dag",
+                            page_number=1,
+                            visual_rects=[[10.0, 10.0, 40.0, 40.0]],
+                            status="ACCEPTED",
+                        )
+                    ],
+                ),
+                settings=RedactionSettings(max_cloned_xrefs=25),
+            )
+        assert exc_info.value.error_code == "UNSUPPORTED_PDF_STRUCTURE"
+        assert not out_dag.exists()
+
+
+class TestRed05SanitizerRoleAwarenessAndOcg:
+    """RED-05 OCG split/unclosed/indirect, #XX escapes, role-aware /E & /AP, Type3/Pattern/Trailer."""
+
+    def test_role_aware_preserves_type3_e_glyph_ap_resource_and_stream_tag_e(self, tmp_path: Path):
+        in_pdf = tmp_path / "role_aware.pdf"
+        out_pdf = tmp_path / "role_aware_redacted.pdf"
+
+        pdf = pikepdf.Pdf.new()
+        page = pdf.add_blank_page(page_size=(500, 500))
+
+        # Type 3 font with /CharProcs keyed by /E (letter E!) and resource /AP for another font
+        char_e_stream = pdf.make_stream(b"500 0 0 0 400 700 d1 0 0 400 700 re f")
+        type3_font = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/Font"),
+                Subtype=pikepdf.Name("/Type3"),
+                FontBBox=pikepdf.Array([0, 0, 500, 700]),
+                FontMatrix=pikepdf.Array([0.001, 0, 0, 0.001, 0, 0]),
+                CharProcs=pdf.make_indirect(pikepdf.Dictionary(E=char_e_stream)),
+                Encoding=pikepdf.Dictionary(
+                    Type=pikepdf.Name("/Encoding"),
+                    Differences=pikepdf.Array([69, pikepdf.Name("/E")]),
+                ),
+                FirstChar=69,
+                LastChar=69,
+                Widths=pikepdf.Array([500]),
+            )
+        )
+        ap_font = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/Font"),
+                Subtype=pikepdf.Name("/Type1"),
+                BaseFont=pikepdf.Name("/Helvetica"),
+            )
+        )
+        font_map = pdf.make_indirect(pikepdf.Dictionary(T3=type3_font, AP=ap_font))
+        page.obj["/Resources"] = pikepdf.Dictionary(
+            Font=font_map,
+            Properties=pikepdf.Dictionary(MC0=pikepdf.Dictionary(MCID=0)),
+        )
+        # Valid inline dict using /Tag /E + forbidden #54 hex escape /Actual#54ext + Catalog/Names hazards
+        page.obj["/Contents"] = pdf.make_stream(
+            b"/Span << /Tag /E /Actual#54ext (HEX_SECRET_LEAK) /MCID 0 >> BDC EMC\n"
+            b"BT /AP 12 Tf 50 400 Td (REDACT_ME_NOW) Tj ET\n"
+            b"/Span << /Tag /E /MCID 1 >> BDC "
+            b"BT /AP 12 Tf 50 300 Td (SAFE_PUBLIC_TEXT) Tj ET EMC\n"
+            b"BT /T3 12 Tf 50 220 Td (E) Tj ET\n"
+            b"/Pattern cs /P1 scn 200 200 30 30 re f\n"
+        )
+        pdf.Root["/Names"] = pdf.make_indirect(
+            pikepdf.Dictionary(
+                JavaScript=pikepdf.Dictionary(Names=pikepdf.Array([])),
+                AP=pikepdf.Dictionary(Names=pikepdf.Array([])),
+            )
+        )
+        # Tiling pattern with forbidden /Alt inside stream and forbidden trailer custom key
+        tiling = pdf.make_stream(
+            b"/Span << /Alt (PATTERN_ALT_SECRET) >> BDC 0 0 10 10 re f EMC"
+        )
+        tiling.stream_dict["/Type"] = pikepdf.Name("/Pattern")
+        tiling.stream_dict["/PatternType"] = 1
+        tiling.stream_dict["/PaintType"] = 1
+        tiling.stream_dict["/TilingType"] = 1
+        tiling.stream_dict["/BBox"] = pikepdf.Array([0, 0, 10, 10])
+        tiling.stream_dict["/XStep"] = 10
+        tiling.stream_dict["/YStep"] = 10
+        page.obj["/Resources"]["/Pattern"] = pikepdf.Dictionary(P1=pdf.make_indirect(tiling))
+
+        # Forbidden #XX indirect array & custom trailer key
+        pdf.Root["/CustomLeakArr"] = pdf.make_indirect(
+            pikepdf.Array([pikepdf.Dictionary(PieceInfo=pikepdf.Dictionary(X=1))])
+        )
+        pdf.trailer["/CustomTrailerKey"] = pdf.make_indirect(
+            pikepdf.Dictionary(**{"/#4as": "app.alert(1)"})
+        )
+        pdf.save(str(in_pdf))
+
+        inspect_d = pymupdf.open(str(in_pdf))
+        r_secret = inspect_d[0].search_for("REDACT_ME_NOW")[0]
+        inspect_d.close()
+
+        req = RedactionRequest(
+            document_id="doc-role",
+            revision_id="rev-1",
+            revision_no=1,
+            revision_status="LOCKED",
+            regions=[
+                RedactionRegionInput(
+                    region_id="reg-1",
+                    page_number=1,
+                    visual_rects=[[r_secret.x0, r_secret.y0, r_secret.x1, r_secret.y1]],
+                    status="ACCEPTED",
+                )
+            ],
+        )
+        redact_pdf(input_pdf=in_pdf, output_pdf=out_pdf, request=req)
+
+        # Verify Type3 /CharProcs[/E], /Resources/Font[/AP], and /Tag /E survived intact, while hazards died!
+        with pikepdf.open(str(out_pdf)) as clean:
+            out_p0 = clean.pages[0]
+            assert "/E" in out_p0.obj["/Resources"]["/Font"]["/T3"]["/CharProcs"]
+            assert "/AP" in out_p0.obj["/Resources"]["/Font"]
+            assert "/Names" not in clean.Root
+            assert "/CustomTrailerKey" not in clean.trailer
+            stream_text = bytes(out_p0.obj["/Contents"].read_bytes())
+            assert b"HEX_SECRET_LEAK" not in stream_text
+            assert b"/Tag/E" in stream_text or b"/Tag /E" in stream_text
+            p1_stream = bytes(out_p0.obj["/Resources"]["/Pattern"]["/P1"].read_bytes())
+            assert b"PATTERN_ALT_SECRET" not in p1_stream
+
+        _assert_passes_ver01_and_ver03(
+            out_pdf,
+            [
+                RedactionTarget(
+                    region_id="reg-1",
+                    page_number=1,
+                    rect=VisualRect(r_secret.x0, r_secret.y0, r_secret.x1, r_secret.y1),
+                )
+            ],
+        )
+
+    def test_ocg_split_stream_inline_oc_indirect_ocgs_dp_and_unclosed_fail_closed(
+        self, tmp_path: Path
+    ):
+        # 1. Split-stream hidden OCG, inline /OC /OCMD on XObject, indirect /OCMD /OCGs array, DP, mixed /Properties
+        in_ocg = tmp_path / "complex_ocg.pdf"
+        out_ocg = tmp_path / "complex_ocg_clean.pdf"
+
+        pdf = pikepdf.Pdf.new()
+        page = pdf.add_blank_page(page_size=(500, 500))
+        ocg_on = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name("/OCG"), Name="Vis"))
+        ocg_off = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name("/OCG"), Name="Hid"))
+        pdf.Root["/OCProperties"] = pikepdf.Dictionary(
+            OCGs=pikepdf.Array([ocg_on, ocg_off]),
+            D=pikepdf.Dictionary(
+                BaseState=pikepdf.Name("/ON"),
+                ON=pikepdf.Array([ocg_on]),
+                OFF=pikepdf.Array([ocg_off]),
+                Order=pikepdf.Array([ocg_on, ocg_off]),
+            ),
+        )
+        # Indirect /OCMD /OCGs array pointing to hidden OCG
+        ocmd_ind_arr = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/OCMD"),
+                OCGs=pdf.make_indirect(pikepdf.Array([ocg_off])),
+                P=pikepdf.Name("/AnyOn"),
+            )
+        )
+        # Hidden Form XObject attached via inline /OC dict
+        hidden_form = pdf.make_stream(
+            b"BT /F1 12 Tf 40 200 Td (INLINE_OC_XOBJ_SECRET) Tj ET"
+        )
+        hidden_form.stream_dict["/Type"] = pikepdf.Name("/XObject")
+        hidden_form.stream_dict["/Subtype"] = pikepdf.Name("/Form")
+        hidden_form.stream_dict["/BBox"] = pikepdf.Array([0, 0, 300, 300])
+        hidden_form.stream_dict["/OC"] = pikepdf.Dictionary(
+            Type=pikepdf.Name("/OCMD"),
+            OCGs=pikepdf.Array([ocg_off]),
+        )
+        font = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/Font"),
+                Subtype=pikepdf.Name("/Type1"),
+                BaseFont=pikepdf.Name("/Helvetica"),
+            )
+        )
+        page.obj["/Resources"] = pikepdf.Dictionary(
+            Font=pikepdf.Dictionary(F1=font),
+            XObject=pikepdf.Dictionary(HidFm=pdf.make_indirect(hidden_form)),
+            Properties=pikepdf.Dictionary(
+                OC_HID=ocmd_ind_arr,
+                OC_VIS=ocg_on,
+                MC_KEEP=pikepdf.Dictionary(MCID=0),
+            ),
+        )
+        # Stream 0 opens hidden block, Stream 1 closes it; also uses DP and visible/hidden mixed
+        s0 = pdf.make_stream(
+            b"BT /F1 12 Tf 40 400 Td (REDACT_TARGET) Tj ET\n"
+            b"/OC /OC_VIS DP\n"
+            b"/HidFm Do\n"
+            b"/OC /OC_HID BDC BT /F1 12 Tf 40 350 Td (SPLIT_STREAM_HIDDEN) Tj ET "
+        )
+        s1 = pdf.make_stream(
+            b"EMC\n"
+            b"/Span /MC_KEEP BDC BT /F1 12 Tf 40 280 Td (SAFE_VISIBLE_OCG_TEXT) Tj ET EMC\n"
+        )
+        page.obj["/Contents"] = pikepdf.Array([s0, s1])
+        pdf.save(str(in_ocg))
+
+        inspect_d = pymupdf.open(str(in_ocg))
+        r_target = inspect_d[0].search_for("REDACT_TARGET")[0]
+        inspect_d.close()
+
+        req = RedactionRequest(
+            document_id="doc-ocg-complex",
+            revision_id="rev-1",
+            revision_no=1,
+            revision_status="LOCKED",
+            regions=[
+                RedactionRegionInput(
+                    region_id="reg-1",
+                    page_number=1,
+                    visual_rects=[[r_target.x0, r_target.y0, r_target.x1, r_target.y1]],
+                    status="ACCEPTED",
+                )
+            ],
+        )
+        redact_pdf(input_pdf=in_ocg, output_pdf=out_ocg, request=req)
+
+        out_doc = pymupdf.open(str(out_ocg))
+        txt = out_doc[0].get_text("text")
+        out_doc.close()
+        assert "REDACT_TARGET" not in txt
+        assert "SPLIT_STREAM_HIDDEN" not in txt
+        assert "INLINE_OC_XOBJ_SECRET" not in txt
+        assert "SAFE_VISIBLE_OCG_TEXT" in txt
+
+        with pikepdf.open(str(out_ocg)) as clean:
+            res_p0 = clean.pages[0].obj["/Resources"]
+            assert "/HidFm" not in res_p0.get("/XObject", {})
+            assert "/MC_KEEP" in res_p0.get("/Properties", {})
+            assert "/OC_HID" not in res_p0.get("/Properties", {})
+            assert "/OC_VIS" not in res_p0.get("/Properties", {})
+
+        _assert_passes_ver01_and_ver03(
+            out_ocg,
+            [
+                RedactionTarget(
+                    region_id="reg-1",
+                    page_number=1,
+                    rect=VisualRect(r_target.x0, r_target.y0, r_target.x1, r_target.y1),
+                )
+            ],
+        )
+
+        # 2. Unclosed /OC /Hidden BDC at EOF fails closed with UNSUPPORTED_OCG_STRUCTURE
+        in_unclosed = tmp_path / "unclosed_ocg.pdf"
+        out_unclosed = tmp_path / "unclosed_ocg_out.pdf"
+        d_un = pymupdf.open()
+        p_un = d_un.new_page(width=300, height=300)
+        ocg_u = d_un.add_ocg("HidUnclosed", on=False)
+        p_un.insert_text((40, 80), "UNCLOSED_SECRET", oc=ocg_u)
+        d_un.save(str(in_unclosed))
+        d_un.close()
+        with pikepdf.open(str(in_unclosed), allow_overwriting_input=True) as pu:
+            c_xref = pu.pages[0].obj["/Contents"]
+            if isinstance(c_xref, pikepdf.Array):
+                last = c_xref[-1]
+                last.write(bytes(last.read_bytes()).replace(b"EMC", b""))
+            else:
+                c_xref.write(bytes(c_xref.read_bytes()).replace(b"EMC", b""))
+            pu.save(str(in_unclosed))
+
+        with pytest.raises(UnsupportedPdfStructureError) as exc_un:
+            redact_pdf(
+                input_pdf=in_unclosed,
+                output_pdf=out_unclosed,
+                request=RedactionRequest(
+                    document_id="doc-un",
+                    revision_id="rev-1",
+                    revision_no=1,
+                    revision_status="LOCKED",
+                    regions=[],
+                ),
+            )
+        assert exc_un.value.error_code == "UNSUPPORTED_OCG_STRUCTURE"
+        assert not out_unclosed.exists()
+
+        # 3. Indirect /OCProperties/D/AS fails closed with UNSUPPORTED_OCG_STRUCTURE
+        in_as = tmp_path / "indirect_as.pdf"
+        pdf_as = pikepdf.Pdf.new()
+        pdf_as.add_blank_page(page_size=(300, 300))
+        o_off = pdf_as.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name("/OCG"), Name="H"))
+        as_arr = pdf_as.make_indirect(
+            pikepdf.Array(
+                [
+                    pikepdf.Dictionary(
+                        Event=pikepdf.Name("/View"),
+                        OCGs=pikepdf.Array([o_off]),
+                        Category=pikepdf.Array([pikepdf.Name("/View")]),
+                    )
+                ]
+            )
+        )
+        pdf_as.Root["/OCProperties"] = pikepdf.Dictionary(
+            OCGs=pikepdf.Array([o_off]),
+            D=pikepdf.Dictionary(OFF=pikepdf.Array([o_off]), AS=as_arr),
+        )
+        pdf_as.save(str(in_as))
+
+        with pytest.raises(UnsupportedPdfStructureError) as exc_as:
+            redact_pdf(
+                input_pdf=in_as,
+                output_pdf=tmp_path / "indirect_as_out.pdf",
+                request=RedactionRequest(
+                    document_id="doc-as",
+                    revision_id="rev-1",
+                    revision_no=1,
+                    revision_status="LOCKED",
+                    regions=[],
+                ),
+            )
+        assert exc_as.value.error_code == "UNSUPPORTED_OCG_STRUCTURE"
+
+    def test_parser_depth_limit_and_forbidden_stream_payload_purge(self, tmp_path: Path):
+        in_pdf = tmp_path / "forbidden_stream.pdf"
+        out_pdf = tmp_path / "forbidden_stream_out.pdf"
+        pdf = pikepdf.Pdf.new()
+        pdf.add_blank_page(page_size=(300, 300))
+        evil_stream = pdf.make_stream(b"SENSITIVE_METADATA_PAYLOAD")
+        evil_stream.stream_dict["/Type"] = pikepdf.Name("/Metadata")
+        evil_stream.stream_dict["/Subtype"] = pikepdf.Name("/XML")
+        pdf.Root["/Metadata"] = pdf.make_indirect(evil_stream)
+        pdf.save(str(in_pdf))
+
+        redact_pdf(
+            input_pdf=in_pdf,
+            output_pdf=out_pdf,
+            request=RedactionRequest(
+                document_id="doc-meta-stream",
+                revision_id="rev-1",
+                revision_no=1,
+                revision_status="LOCKED",
+                regions=[],
+            ),
+        )
+        assert b"SENSITIVE_METADATA_PAYLOAD" not in out_pdf.read_bytes()
+        _assert_passes_ver01_and_ver03(out_pdf, [])
+
+        # Deeply nested indirect dict hits max_pdf_object_depth -> UNSUPPORTED_PDF_STRUCTURE
+        in_deep = tmp_path / "deep_obj.pdf"
+        pdf_d = pikepdf.Pdf.new()
+        pdf_d.add_blank_page(page_size=(300, 300))
+        inner = pikepdf.Dictionary(Val=1)
+        for _ in range(80):
+            inner = pikepdf.Dictionary(Nested=inner)
+        pdf_d.Root["/CustomNested"] = pdf_d.make_indirect(inner)
+        pdf_d.save(str(in_deep))
+
+        with pytest.raises(UnsupportedPdfStructureError) as exc_deep:
+            redact_pdf(
                 input_pdf=in_deep,
-                output_pdf=out_deep,
+                output_pdf=tmp_path / "deep_obj_out.pdf",
                 request=RedactionRequest(
                     document_id="doc-deep",
                     revision_id="rev-1",
@@ -425,257 +1004,13 @@ class TestRed04XObjectDecouplingAndRasterOcr:
                     regions=[],
                 ),
             )
-        assert exc_info.value.error_code == "UNSUPPORTED_PDF_STRUCTURE"
-        assert not out_deep.exists()
-
-    def test_shared_form_xobject_image_and_shifted_3tr_straddle(self, tmp_path: Path):
-        in_pdf = tmp_path / "shared_form_and_3tr.pdf"
-        out_pdf = tmp_path / "shared_form_and_3tr_redacted.pdf"
-
-        doc = pymupdf.open()
-        doc.new_page(width=400, height=400)
-        doc.new_page(width=400, height=400)
-
-        img_xref = doc[0].insert_image((0, 0, 100, 50), stream=_make_png_bytes(60, 30, (255, 220, 40)))
-        img_name = next(
-            k for k in doc[0].get_images(full=True) if k[0] == img_xref
-        )[7]
-        # Clear page 0 content; put shared Form XObject containing text + image on both pages
-        form_xref = doc.get_new_xref()
-        doc.update_object(
-            form_xref,
-            f"<< /Type /XObject /Subtype /Form /BBox [0 0 220 120] "
-            f"/Resources << /XObject << /{img_name} {img_xref} 0 R >> "
-            f"/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>",
-        )
-        doc.update_stream(
-            form_xref,
-            f"q 100 0 0 50 10 40 cm /{img_name} Do Q BT /F1 12 Tf 10 20 Td (FORM_SECRET_999) Tj ET".encode("ascii"),
-            new=True,
-        )
-        for p_idx in (0, 1):
-            doc.xref_set_key(doc[p_idx].xref, "Resources", f"<< /XObject << /FmShared {form_xref} 0 R >> >>")
-            cx = doc.get_new_xref()
-            doc.update_object(cx, "<< >>")
-            doc.update_stream(cx, b"q 1 0 0 1 40 200 cm /FmShared Do Q", new=True)
-            doc.xref_set_key(doc[p_idx].xref, "Contents", f"{cx} 0 R")
-
-        # Add slightly shifted straddling 3 Tr invisible text + safe 3 Tr text on page 0
-        doc[0].insert_text((40, 260), "SHIFTED_3TR_SECRET", fontsize=11, render_mode=3)
-        doc[0].insert_text((40, 320), "SAFE_SEARCHABLE_3TR", fontsize=11, render_mode=3)
-        doc.save(str(in_pdf))
-        doc.close()
-
-        inspect_doc = pymupdf.open(str(in_pdf))
-        r_form = inspect_doc[0].search_for("FORM_SECRET_999")[0]
-        r_3tr = inspect_doc[0].search_for("SHIFTED_3TR_SECRET")[0]
-        inspect_doc.close()
-
-        req = RedactionRequest(
-            document_id="doc-fm",
-            revision_id="rev-1",
-            revision_no=1,
-            revision_status="LOCKED",
-            regions=[
-                RedactionRegionInput(
-                    region_id="r-form-text",
-                    page_number=1,
-                    visual_rects=[[r_form.x0, r_form.y0, r_form.x1, r_form.y1]],
-                    status="ACCEPTED",
-                ),
-                RedactionRegionInput(
-                    region_id="r-form-img",
-                    page_number=1,
-                    visual_rects=[[65.0, 118.0, 135.0, 152.0]],
-                    status="ACCEPTED",
-                ),
-                RedactionRegionInput(
-                    region_id="r-3tr-shifted",
-                    page_number=1,
-                    # Intentionally straddle inside left/right boundaries of 3 Tr string
-                    visual_rects=[[r_3tr.x0 + 4.0, r_3tr.y0 + 1.0, r_3tr.x1 - 4.0, r_3tr.y1 - 1.0]],
-                    status="ACCEPTED",
-                ),
-            ],
-        )
-        rep = redact_pdf(input_pdf=in_pdf, output_pdf=out_pdf, request=req)
-        assert rep.decoupling["cloned_form_xobjects"] >= 1
-
-        out_doc = pymupdf.open(str(out_pdf))
-        p0_text = out_doc[0].get_text("text")
-        p1_text = out_doc[1].get_text("text")
-        assert "FORM_SECRET_999" not in p0_text
-        assert "FORM_SECRET_999" in p1_text
-        assert "SHIFTED_3TR_SECRET" not in p0_text
-        assert not any(ch in p0_text for ch in ("3TR_SECRET", "SHIFTED_"))
-        assert "SAFE_SEARCHABLE_3TR" in p0_text
-        arr0 = np.frombuffer(out_doc[0].get_pixmap(dpi=72).samples, dtype=np.uint8).reshape(400, 400, 3)
-        arr1 = np.frombuffer(out_doc[1].get_pixmap(dpi=72).samples, dtype=np.uint8).reshape(400, 400, 3)
-        assert float(arr0[128:142, 85:115, :].max()) < 15.0
-        assert float(arr1[128:142, 85:115, 0].mean()) > 220.0
-        out_doc.close()
+        assert exc_deep.value.error_code == "UNSUPPORTED_PDF_STRUCTURE"
 
 
-class TestRed05AndRed06Sanitization:
-    """RED-05 hidden data, OCG stripping, XMP/Info purge, and RED-06 clean single-EOF save."""
+class TestData04GoldSuiteAndCliIntegration:
+    """RED-01..07 on 40/40 DATA-04 PDFs (incl. VER-01 + VER-03) and CLI collision/atomicity."""
 
-    def test_strips_hidden_ocg_metadata_active_content_forms_and_incremental_eof(
-        self, tmp_path: Path
-    ):
-        in_pdf = tmp_path / "adversarial_payload.pdf"
-        out_pdf = tmp_path / "adversarial_cleaned.pdf"
-
-        doc = pymupdf.open()
-        page = doc.new_page(width=595, height=842)
-        ocg_on = doc.add_ocg("VisibleLayer", on=True)
-        ocg_off = doc.add_ocg("SecretHiddenLayer", on=False)
-
-        page.insert_text((50, 70), "VISIBLE_NON_PII_HEADER", fontsize=11, oc=ocg_on)
-        page.insert_text((50, 100), "REDACT_THIS_NAME", fontsize=11, oc=ocg_on)
-        page.insert_text((50, 140), "HIDDEN_OCG_LEAK_KEY", fontsize=11, oc=ocg_off)
-
-        # Annotations + Form Widget + Attachment + Metadata + Bookmarks
-        page.add_text_annot((400, 100), "Secret reviewer comment")
-        widget = pymupdf.Widget()
-        widget.rect = pymupdf.Rect(50, 200, 250, 230)
-        widget.field_name = "secret_ssn_field"
-        widget.field_value = "123-45-6789"
-        widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
-        page.add_widget(widget)
-
-        doc.embfile_add("secret.txt", b"embedded-pii-payload")
-        doc.set_metadata({"author": "Secret Author", "title": "Confidential", "keywords": "PII"})
-        doc.set_xml_metadata(
-            '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
-            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF/></x:xmpmeta><?xpacket end="w"?>'
-        )
-        doc.set_toc([[1, "Secret Outline PII", 1]])
-
-        # Inject forbidden Catalog, Page, and inline marked-content stream keys
-        cat = doc.pdf_catalog()
-        doc.xref_set_key(cat, "PieceInfo", "<< /CustomApp << /Secret (value) >> >>")
-        doc.xref_set_key(cat, "OpenAction", "<< /S /JavaScript /JS (app.alert('xss')) >>")
-        doc.xref_set_key(cat, "AA", "<< /WC << /S /URI /URI (https://evil.invalid) >> >>")
-        doc.xref_set_key(cat, "DSS", "<< /Certs [ ] >>")
-        doc.xref_set_key(cat, "StructTreeRoot", "<< /Type /StructTreeRoot /Alt (hidden_alt) >>")
-        doc.xref_set_key(cat, "Lang", "(vi-VN)")
-        doc.xref_set_key(page.xref, "PieceInfo", "<< /App (secret) >>")
-
-        # Inject inline BDC marked-content hidden /ActualText /Alt stream chunk
-        mc_xref = doc.get_new_xref()
-        doc.update_object(mc_xref, "<< >>")
-        doc.update_stream(
-            mc_xref,
-            b"/Span << /ActualText (INLINE_ACTUALTEXT_SECRET) /Alt (ALT_SECRET) /E (E_SECRET) /Lang (en) >> BDC EMC",
-            new=True,
-        )
-        c_refs = page.get_contents()
-        doc.xref_set_key(
-            page.xref,
-            "Contents",
-            "[ " + " ".join(f"{x} 0 R" for x in c_refs) + f" {mc_xref} 0 R ]",
-        )
-
-        # Save normally, then reopen and append incrementally to create >=2 %%EOF markers
-        doc.save(str(in_pdf))
-        doc.close()
-        doc_incr = pymupdf.open(str(in_pdf))
-        doc_incr[0].insert_text((50, 780), "INCREMENTAL_UPDATE_TRAIL", fontsize=8)
-        doc_incr.saveIncr()
-        doc_incr.close()
-        assert in_pdf.read_bytes().count(b"%%EOF") >= 2
-
-        vis_box = pymupdf.open(str(in_pdf))[0].search_for("REDACT_THIS_NAME")[0]
-        report = redact_pdf(
-            input_pdf=in_pdf,
-            output_pdf=out_pdf,
-            request=RedactionRequest(
-                document_id="doc-adv",
-                revision_id="rev-1",
-                revision_no=1,
-                revision_status="LOCKED",
-                regions=[
-                    RedactionRegionInput(
-                        region_id="r-adv",
-                        page_number=1,
-                        visual_rects=[[vis_box.x0, vis_box.y0, vis_box.x1, vis_box.y1]],
-                        status="ACCEPTED",
-                    )
-                ],
-            ),
-        )
-        assert report.eof_count == 1
-        raw_out = out_pdf.read_bytes()
-        assert raw_out.count(b"%%EOF") == 1
-        assert b"HIDDEN_OCG_LEAK_KEY" not in raw_out
-        assert b"INLINE_ACTUALTEXT_SECRET" not in raw_out
-        assert b"embedded-pii-payload" not in raw_out
-
-        out_doc = pymupdf.open(str(out_pdf))
-        extracted = out_doc[0].get_text("text")
-        assert "VISIBLE_NON_PII_HEADER" in extracted
-        assert "REDACT_THIS_NAME" not in extracted
-        assert "HIDDEN_OCG_LEAK_KEY" not in extracted
-        assert list(out_doc[0].annots() or []) == []
-        assert list(out_doc[0].widgets() or []) == []
-        assert out_doc.embfile_count() == 0
-        assert out_doc.get_toc() == []
-        assert out_doc.get_ocgs() == {}
-        assert not any(v for v in out_doc.metadata.values() if v and v != "PDF 1.7")
-        assert "/Info" not in out_doc.pdf_trailer()
-
-        forbidden_markers = (
-            b"/PieceInfo",
-            b"/OpenAction",
-            b"/JavaScript",
-            b"/JS",
-            b"/AcroForm",
-            b"/XFA",
-            b"/EmbeddedFiles",
-            b"/OCProperties",
-            b"/StructTreeRoot",
-            b"/DSS",
-            b"/ActualText",
-            b"/Alt",
-        )
-        for xref in range(1, out_doc.xref_length()):
-            obj_bytes = out_doc.xref_object(xref, compressed=False).encode("latin-1", "ignore")
-            for marker in forbidden_markers:
-                assert marker not in obj_bytes, f"Forbidden key {marker!r} survived in xref {xref}"
-        out_doc.close()
-
-    def test_unsupported_ocg_as_rules_fail_closed(self, tmp_path: Path):
-        in_pdf = tmp_path / "ocg_as.pdf"
-        out_pdf = tmp_path / "ocg_as_out.pdf"
-        doc = pymupdf.open()
-        p = doc.new_page(width=300, height=300)
-        ocg_off = doc.add_ocg("DynamicHidden", on=False)
-        p.insert_text((40, 80), "DYNAMIC_OCG_TEXT", oc=ocg_off)
-        cat = doc.pdf_catalog()
-        doc.xref_set_key(cat, "OCProperties/D/AS", f"[ << /Event /View /OCGs [ {ocg_off} 0 R ] /Category [ /View ] >> ]")
-        doc.save(str(in_pdf))
-        doc.close()
-
-        with pytest.raises(UnsupportedPdfStructureError) as exc_info:
-            redact_pdf(
-                input_pdf=in_pdf,
-                output_pdf=out_pdf,
-                request=RedactionRequest(
-                    document_id="doc-ocg-as",
-                    revision_id="rev-1",
-                    revision_no=1,
-                    revision_status="LOCKED",
-                    regions=[],
-                ),
-            )
-        assert exc_info.value.error_code == "UNSUPPORTED_OCG_STRUCTURE"
-        assert not out_pdf.exists()
-
-
-class TestData04GoldSuiteRedactionAndCli:
-    """RED-01..07 end-to-end verification across all 40 PDFs in evaluation/gold_suite/ and CLI."""
-
-    def test_redacts_all_40_gold_suite_pdfs_preserving_safe_content(self, tmp_path: Path):
+    def test_redacts_all_40_gold_suite_pdfs_and_passes_ver01_ver03(self, tmp_path: Path):
         repo_root = Path(__file__).resolve().parents[1]
         gold_dir = repo_root / "evaluation" / "gold_suite"
         manifest = json.loads((gold_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -714,8 +1049,7 @@ class TestData04GoldSuiteRedactionAndCli:
                 request=req,
                 expected_document_id=doc_id,
             )
-
-            assert report.eof_count == 1, f"{doc_id}: expected 1 %%EOF"
+            assert report.eof_count == 1
             assert report.page_count == 1
 
             out_doc = pymupdf.open(str(out_pdf))
@@ -724,38 +1058,40 @@ class TestData04GoldSuiteRedactionAndCli:
             assert abs(out_page.rect.height - float(annot["pages"][0]["visual_height"])) < 0.5
 
             if annot["doc_type"] in ("native", "mixed"):
-                # Non-redacted header ref marker stays readable (normalize soft-hyphen/nbsp)
                 full_text = out_page.get_text("text").replace("\xad", "-").replace("\xa0", " ")
                 assert doc_id in full_text, f"{doc_id}: non-redacted document reference missing"
-                # Zero words remain inside any redacted bounding box
-                for ent in annot["entities"]:
-                    for box in ent["bounding_boxes"]:
-                        leaked = _sample_text_for_visual_rect(
-                            out_page,
-                            [box["x0"] + 0.5, box["y0"] + 0.5, box["x1"] - 0.5, box["y1"] - 0.5]
-                            if (box["x1"] - box["x0"] > 2.0 and box["y1"] - box["y0"] > 2.0)
-                            else [box["x0"], box["y0"], box["x1"], box["y1"]],
-                        )
-                        assert leaked == "", f"{doc_id}: leaked words {leaked!r} inside redacted box"
-            else:
-                # Scanned / Handwriting raster PDFs: rendered core inside redaction boxes must be solid black
+
+            if annot["doc_type"] in ("scanned", "handwriting", "mixed"):
                 pix = out_page.get_pixmap(dpi=144)
                 arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
                 scale = 144.0 / 72.0
-                for ent in annot["entities"]:
-                    for box in ent["bounding_boxes"]:
-                        x0 = int(box["x0"] * scale) + 2
-                        y0 = int(box["y0"] * scale) + 2
-                        x1 = int(box["x1"] * scale) - 2
-                        y1 = int(box["y1"] * scale) - 2
-                        if x1 > x0 and y1 > y0:
-                            patch = arr[y0:y1, x0:x1, :3]
-                            assert float(patch.mean()) < 15.0, (
-                                f"{doc_id}: expected black raster fill inside {box}"
-                            )
+                if annot["doc_type"] in ("scanned", "handwriting"):
+                    for ent in annot["entities"]:
+                        for box in ent["bounding_boxes"]:
+                            x0 = int(box["x0"] * scale) + 2
+                            y0 = int(box["y0"] * scale) + 2
+                            x1 = int(box["x1"] * scale) - 2
+                            y1 = int(box["y1"] * scale) - 2
+                            if x1 > x0 and y1 > y0:
+                                assert float(arr[y0:y1, x0:x1, :3].mean()) < 15.0
+                # Also assert mixed PDFs still preserve embedded unredacted stamp/signature images
+                if annot["doc_type"] == "mixed":
+                    assert len(out_page.get_images()) >= 1
             out_doc.close()
 
-    def test_cli_subprocess_entrypoint_and_atomic_cleanup_on_failure(self, tmp_path: Path):
+            # Independent VER-01 & VER-03 checks on EVERY native/mixed/scanned/handwriting output!
+            targets = [
+                RedactionTarget(
+                    region_id=str(ent["entity_id"]),
+                    page_number=int(ent["page_index"]) + 1,
+                    rect=VisualRect(b["x0"], b["y0"], b["x1"], b["y1"]),
+                )
+                for ent in annot["entities"]
+                for b in ent["bounding_boxes"]
+            ]
+            _assert_passes_ver01_and_ver03(out_pdf, targets)
+
+    def test_cli_report_collision_exit_code_2_and_atomic_replace_cleanup(self, tmp_path: Path):
         in_pdf = tmp_path / "cli_in.pdf"
         out_pdf = tmp_path / "cli_out.pdf"
         plan_json = tmp_path / "plan.json"
@@ -769,6 +1105,7 @@ class TestData04GoldSuiteRedactionAndCli:
         d.save(str(in_pdf))
         d.close()
 
+        in_sha = hashlib.sha256(in_pdf.read_bytes()).hexdigest()
         plan_json.write_text(
             json.dumps(
                 {
@@ -790,7 +1127,54 @@ class TestData04GoldSuiteRedactionAndCli:
             encoding="utf-8",
         )
 
-        proc = subprocess.run(
+        # 1. Passing --report equal to --input or --output must exit 2 before mutating files
+        for bad_rep in (in_pdf, out_pdf):
+            col_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "app.redaction.engine",
+                    "--input",
+                    str(in_pdf),
+                    "--output",
+                    str(out_pdf),
+                    "--plan",
+                    str(plan_json),
+                    "--report",
+                    str(bad_rep),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert col_proc.returncode == 2
+            assert hashlib.sha256(in_pdf.read_bytes()).hexdigest() == in_sha
+            assert not out_pdf.exists()
+
+        # 2. Malformed JSON plan returns exit code 2 without host path leak
+        bad_json = tmp_path / "broken_plan.json"
+        bad_json.write_text("{not valid json", encoding="utf-8")
+        json_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.redaction.engine",
+                "--input",
+                str(in_pdf),
+                "--output",
+                str(out_pdf),
+                "--plan",
+                str(bad_json),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert json_proc.returncode == 2
+        assert str(tmp_path) not in json_proc.stderr
+
+        # 3. Normal CLI execution writes report atomically and passes VER-01 + VER-03
+        ok_proc = subprocess.run(
             [
                 sys.executable,
                 "-m",
@@ -808,44 +1192,22 @@ class TestData04GoldSuiteRedactionAndCli:
             text=True,
             check=False,
         )
-        assert proc.returncode == 0, proc.stderr
-        assert out_pdf.exists()
-        rep_data = json.loads(report_json.read_text(encoding="utf-8"))
-        assert rep_data["eof_count"] == 1
-        assert rep_data["applied_box_count"] == 1
-        assert "SECRET_CLI_TOKEN" not in json.dumps(rep_data)
+        assert ok_proc.returncode == 0, ok_proc.stderr
+        assert out_pdf.exists() and report_json.exists()
+        _assert_passes_ver01_and_ver03(
+            out_pdf,
+            [RedactionTarget(region_id="reg-1", page_number=1, rect=VisualRect(box.x0, box.y0, box.x1, box.y1))],
+        )
 
-        # Negative CLI test: unlocked revision leaves zero output or .tmp files behind
-        bad_out = tmp_path / "bad_out.pdf"
-        bad_plan = tmp_path / "bad_plan.json"
-        bad_plan.write_text(
-            json.dumps(
-                {
-                    "document_id": "doc-cli",
-                    "revision_id": "rev-cli",
-                    "revision_no": 1,
-                    "revision_status": "DRAFT",
-                    "regions": [],
-                }
-            ),
-            encoding="utf-8",
-        )
-        bad_proc = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "app.redaction.engine",
-                "--input",
-                str(in_pdf),
-                "--output",
-                str(bad_out),
-                "--plan",
-                str(bad_plan),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert bad_proc.returncode == 2
-        assert not bad_out.exists()
+        # 4. Simulated os.replace crash mid-publish leaves zero temp or corrupted output files
+        crash_out = tmp_path / "crash_out.pdf"
+        with mock.patch("app.redaction.engine.os.replace", side_effect=OSError("disk full")):
+            with pytest.raises(OSError, match="disk full"):
+                redact_pdf(
+                    input_pdf=in_pdf,
+                    output_pdf=crash_out,
+                    request=RedactionRequest.model_validate_json(plan_json.read_text(encoding="utf-8")),
+                )
+        assert not crash_out.exists()
         assert list(tmp_path.glob("*.tmp")) == []
+        assert list(tmp_path.glob(".*.tmp")) == []

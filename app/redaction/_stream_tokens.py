@@ -1,4 +1,4 @@
-"""Byte-preserving PDF content stream tokenizer for safe XObject/OCG rewriting."""
+"""Byte-preserving PDF content stream tokenizer, #XX name decoder, and bounded object AST."""
 
 from __future__ import annotations
 
@@ -8,7 +8,33 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 import pymupdf
 
+from app.redaction.validator import UnsupportedPdfStructureError
+
+_WHITESPACE = frozenset(b"\x00\x09\x0a\x0c\x0d\x20")
+_DELIMITERS = frozenset(b"()<>[]{}/%")
+_STOP_BYTES = _WHITESPACE | _DELIMITERS
 _XREF_REF_RE = re.compile(r"^\s*(\d+)\s+\d+\s+R\s*$")
+
+
+def decode_pdf_name(raw_name: str) -> str:
+    """Decode ISO 32000-1 `#XX` hex escapes in a PDF name (e.g. `/Actual#54ext` -> `/ActualText`)."""
+    if "#" not in raw_name:
+        return raw_name
+    prefix = "/" if raw_name.startswith("/") else ""
+    body = raw_name[1:] if prefix else raw_name
+    decoded_bytes = bytearray()
+    idx = 0
+    n = len(body)
+    while idx < n:
+        if body[idx] == "#" and idx + 2 < n:
+            hex_pair = body[idx + 1 : idx + 3]
+            if all(c in "0123456789abcdefABCDEF" for c in hex_pair):
+                decoded_bytes.append(int(hex_pair, 16))
+                idx += 3
+                continue
+        decoded_bytes.extend(body[idx].encode("latin-1", "replace"))
+        idx += 1
+    return prefix + decoded_bytes.decode("latin-1")
 
 
 @dataclass
@@ -31,12 +57,13 @@ _AST_STOP = _AST_WS | frozenset("()<>[]{}/%")
 
 
 class PdfObjectParser:
-    """Lossless recursive parser for PyMuPDF dictionary/array object strings."""
+    """Lossless depth-bounded recursive parser for PyMuPDF dictionary/array object strings."""
 
-    def __init__(self, src: str) -> None:
+    def __init__(self, src: str, *, max_depth: int = 64) -> None:
         self.src = src
         self.n = len(src)
         self.pos = 0
+        self.max_depth = max_depth
 
     def _skip_ws_and_comments(self) -> None:
         while self.pos < self.n:
@@ -82,17 +109,23 @@ class PdfObjectParser:
             self.pos += 1
         return self.src[start : self.pos]
 
-    def parse_value(self) -> Optional[Any]:
+    def parse_value(self, _depth: int = 0) -> Optional[Any]:
+        if _depth > self.max_depth:
+            raise UnsupportedPdfStructureError(
+                "UNSUPPORTED_PDF_STRUCTURE",
+                f"PDF object container nesting exceeded maximum depth ({self.max_depth}).",
+                details={"max_depth": self.max_depth},
+            )
         self._skip_ws_and_comments()
         if self.pos >= self.n:
             return None
         ch = self.src[self.pos]
         if ch == "<":
             if self.pos + 1 < self.n and self.src[self.pos + 1] == "<":
-                return self._parse_dict()
+                return self._parse_dict(_depth + 1)
             return self._read_hex_string()
         if ch == "[":
-            return self._parse_array()
+            return self._parse_array(_depth + 1)
         if ch == "(":
             return self._read_literal_string()
         if ch == "/":
@@ -114,40 +147,61 @@ class PdfObjectParser:
             self.pos = saved
         return PdfRawAtom(w1)
 
-    def _parse_dict(self) -> PdfDictObj:
+    def _parse_dict(self, depth: int) -> PdfDictObj:
         self.pos += 2
         entries: List[Tuple[str, Any]] = []
         while self.pos < self.n:
             self._skip_ws_and_comments()
             if self.pos >= self.n:
-                break
+                raise UnsupportedPdfStructureError(
+                    "UNSUPPORTED_PDF_STRUCTURE",
+                    "Unterminated PDF dictionary.",
+                )
             if self.src.startswith(">>", self.pos):
                 self.pos += 2
-                break
+                return PdfDictObj(entries)
             if self.src[self.pos] != "/":
-                raise ValueError("Malformed PDF dictionary key.")
+                raise UnsupportedPdfStructureError(
+                    "UNSUPPORTED_PDF_STRUCTURE",
+                    "Malformed PDF dictionary key.",
+                )
             key = self._read_word_or_name()
-            val = self.parse_value()
+            val = self.parse_value(depth)
             if val is None:
-                raise ValueError("Malformed PDF dictionary value.")
+                raise UnsupportedPdfStructureError(
+                    "UNSUPPORTED_PDF_STRUCTURE",
+                    "Malformed PDF dictionary value.",
+                )
             entries.append((key, val))
-        return PdfDictObj(entries)
+        raise UnsupportedPdfStructureError(
+            "UNSUPPORTED_PDF_STRUCTURE",
+            "Unterminated PDF dictionary.",
+        )
 
-    def _parse_array(self) -> PdfArrayObj:
+    def _parse_array(self, depth: int) -> PdfArrayObj:
         self.pos += 1
         items: List[Any] = []
         while self.pos < self.n:
             self._skip_ws_and_comments()
             if self.pos >= self.n:
-                break
+                raise UnsupportedPdfStructureError(
+                    "UNSUPPORTED_PDF_STRUCTURE",
+                    "Unterminated PDF array.",
+                )
             if self.src[self.pos] == "]":
                 self.pos += 1
-                break
-            val = self.parse_value()
+                return PdfArrayObj(items)
+            val = self.parse_value(depth)
             if val is None:
-                break
+                raise UnsupportedPdfStructureError(
+                    "UNSUPPORTED_PDF_STRUCTURE",
+                    "Malformed PDF array item.",
+                )
             items.append(val)
-        return PdfArrayObj(items)
+        raise UnsupportedPdfStructureError(
+            "UNSUPPORTED_PDF_STRUCTURE",
+            "Unterminated PDF array.",
+        )
 
 
 def serialize_pdf_obj(obj: Any) -> str:
@@ -162,26 +216,37 @@ def serialize_pdf_obj(obj: Any) -> str:
     return str(obj)
 
 
-def read_subdict_keys(doc: pymupdf.Document, owner_xref: int, subpath: str) -> List[str]:
-    """Return unprefixed entry keys under `subpath` whether stored inline or via indirect xref."""
+def read_subdict_keys(
+    doc: pymupdf.Document,
+    owner_xref: int,
+    subpath: str,
+    *,
+    max_depth: int = 64,
+) -> List[str]:
+    """Return unprefixed entry keys under `subpath`, failing closed on malformed subdicts."""
     vt, vv = doc.xref_get_key(owner_xref, subpath)
+    if vt == "null":
+        return []
     if vt == "xref":
         m = _XREF_REF_RE.match(vv)
         if not m:
-            return []
+            raise UnsupportedPdfStructureError(
+                "UNSUPPORTED_PDF_STRUCTURE",
+                f"Malformed indirect reference at {subpath!r}.",
+            )
         return list(doc.xref_get_keys(int(m.group(1))))
     if vt == "dict":
-        try:
-            parsed = PdfObjectParser(vv).parse_value()
-        except ValueError:
-            return []
-        if isinstance(parsed, PdfDictObj):
-            return [k.lstrip("/") for k, _ in parsed.entries]
-    return []
-
-_WHITESPACE = frozenset(b"\x00\x09\x0a\x0c\x0d\x20")
-_DELIMITERS = frozenset(b"()<>[]{}/%")
-_STOP_BYTES = _WHITESPACE | _DELIMITERS
+        parsed = PdfObjectParser(vv, max_depth=max_depth).parse_value()
+        if not isinstance(parsed, PdfDictObj):
+            raise UnsupportedPdfStructureError(
+                "UNSUPPORTED_PDF_STRUCTURE",
+                f"Expected PDF dict at {subpath!r}.",
+            )
+        return [decode_pdf_name(k).lstrip("/") for k, _ in parsed.entries]
+    raise UnsupportedPdfStructureError(
+        "UNSUPPORTED_PDF_STRUCTURE",
+        f"Unexpected PDF type {vt!r} at {subpath!r}.",
+    )
 
 
 @dataclass(frozen=True)
@@ -196,6 +261,10 @@ class StreamToken:
     @property
     def text(self) -> str:
         return self.raw.decode("latin-1")
+
+    @property
+    def decoded_name(self) -> str:
+        return decode_pdf_name(self.text)
 
 
 def _scan_literal_string(data: bytes, idx: int) -> int:
@@ -245,7 +314,6 @@ def _scan_inline_image(data: bytes, bi_start: int) -> int:
             while i < n and data[i] not in _STOP_BYTES:
                 i += 1
             if data[word_start:i] == b"ID":
-                # Skip single delimiter whitespace after ID per ISO 32000-1
                 if i < n and data[i] in _WHITESPACE:
                     i += 1
                 while i + 2 <= n:
@@ -325,7 +393,7 @@ def tokenize_content_stream(data: bytes) -> List[StreamToken]:
 
 
 def find_do_invocations(tokens: Sequence[StreamToken]) -> List[Tuple[int, str]]:
-    """Return `(token_index_of_name, resource_name)` pairs for every `/Name Do` invocation."""
+    """Return `(token_index_of_name, decoded_resource_name)` pairs for every `/Name Do` invocation."""
     hits: List[Tuple[int, str]] = []
     prev_sig_idx: Optional[int] = None
     for idx, tok in enumerate(tokens):
@@ -334,7 +402,7 @@ def find_do_invocations(tokens: Sequence[StreamToken]) -> List[Tuple[int, str]]:
         if tok.kind == "word" and tok.raw == b"Do" and prev_sig_idx is not None:
             prev_tok = tokens[prev_sig_idx]
             if prev_tok.kind == "name":
-                hits.append((prev_sig_idx, prev_tok.text.lstrip("/")))
+                hits.append((prev_sig_idx, prev_tok.decoded_name.lstrip("/")))
         prev_sig_idx = idx
     return hits
 
@@ -345,6 +413,7 @@ __all__ = [
     "PdfObjectParser",
     "PdfRawAtom",
     "StreamToken",
+    "decode_pdf_name",
     "find_do_invocations",
     "read_subdict_keys",
     "serialize_pdf_obj",
