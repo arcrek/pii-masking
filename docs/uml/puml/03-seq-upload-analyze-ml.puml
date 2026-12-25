@@ -1,213 +1,62 @@
 @startuml
 !include _theme.puml
-skinparam maxMessageSize 180
+skinparam maxMessageSize 260
+skinparam sequence {
+  ParticipantPadding 24
+}
 autonumber
 
-title UC-02 & UC-03: Document Upload, Hard Intake Gate, 3-Way Classification/OCR & Bilingual Hybrid ML Detection
+title UC-02 & UC-03: Document Upload, Hard Intake Gate, OCR & Bilingual ML Detection
 
 actor Reviewer
 participant "Web SPA" as SPA
+participant "Document API" as API
+participant Storage as Store
+database PostgreSQL as DB
+participant "Worker\n(Intake & OCR)" as Worker
+participant "ML Service" as ML
 
-box "API & Storage" #F8FAFC
-  participant DocumentRouter
-  participant CsrfVerifier
-  participant LocalDocumentStore
-  participant AuditLogger
-end box
+== 1. Upload & Quarantine (Zero PDF Parsing in API) ==
 
-database PostgreSQL
+Reviewer -> SPA : Upload PDF file
+SPA -> API : POST /api/v1/documents (session + X-CSRF-Token)
+API -> Store : Stream to quarantine (size cap, %PDF- magic, SHA-256)
+API -> DB : Insert Document (PENDING_INTAKE), Job (QUEUED) & audit
+API --> SPA : 202 Accepted (document_id, job_id)
 
-box "Zero-Egress Worker & Sandboxed Engines" #F0F9FF
-  participant WorkerRunner
-  participant SubprocessSandbox
-  participant IntakeValidator
-  participant PageClassifier
-  participant NativeExtractor
-  participant ScannedExtractor
-  participant TesseractOcrEngine
-  participant RegionMapper
-end box
+== 2. Async Claim & Sandboxed Hard Intake Gate ==
 
-box "Singleton ML Service" #FAF5FF
-  participant MlServiceClient
-  participant PiiInferenceEngine
-  participant HybridArbiter
-end box
+Worker -> DB : Claim ANALYZE job (SKIP LOCKED, 120s lease)
+DB --> Worker : Claimed job + quarantine metadata
+Worker -> Store : Stage quarantine snapshot (O_NOFOLLOW) & verify SHA-256
+Worker -> Worker : Sandboxed intake check (encryption, xref, bomb limits)
 
-== Phase 1: Upload & Quarantine (UC-02 — Zero Native PDF Parsing in API) ==
-
-Reviewer -> SPA : Select PDF file & submit upload
-activate SPA
-SPA -> DocumentRouter : POST /api/v1/documents\n(multipart PDF, session cookie, X-CSRF-Token)
-activate DocumentRouter
-
-DocumentRouter -> CsrfVerifier : verify_csrf(request)
-activate CsrfVerifier
-CsrfVerifier --> DocumentRouter : CSRF & Origin verified
-deactivate CsrfVerifier
-
-DocumentRouter -> LocalDocumentStore : write_quarantine_pdf(doc_id, stream, max_size_bytes)
-activate LocalDocumentStore
-note right of LocalDocumentStore
-  Streams chunks with byte size cap & %PDF- magic
-  check + SHA-256. Zero native PDF parsing in API.
-end note
-
-alt Exceeds max size or missing %PDF- magic header
-  LocalDocumentStore --> DocumentRouter : delete partial temp file; raise 413 / 422
-  deactivate LocalDocumentStore
-  DocumentRouter --> SPA : 413 Payload Too Large / 422 INVALID_PDF_FILE
-  SPA --> Reviewer : Show intake upload rejection
-else Valid quarantine stream
-  LocalDocumentStore --> DocumentRouter : (quarantine_path, file_size_bytes, sha256_hex)
-  deactivate LocalDocumentStore
-
-  DocumentRouter -> PostgreSQL : INSERT documents (status='PENDING_INTAKE')\n+ INSERT jobs (job_type='ANALYZE', status='QUEUED')
-  activate PostgreSQL
-  DocumentRouter -> AuditLogger : record_audit_event("DOCUMENT_UPLOADED", doc_id, job_id)
-  activate AuditLogger
-  AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free) + COMMIT
-  PostgreSQL --> AuditLogger : committed
-  deactivate AuditLogger
-  PostgreSQL --> DocumentRouter : committed
-  deactivate PostgreSQL
-
-  DocumentRouter --> SPA : 202 Accepted (document_id, status='PENDING_INTAKE', job_id)
-  SPA --> Reviewer : Show queued analysis status
-end
-deactivate DocumentRouter
-deactivate SPA
-
-== Phase 2: Async Job Claim & Hard Intake Gate (Zero-Egress Worker) ==
-
-WorkerRunner -> PostgreSQL : claim_next_job()\nSELECT ... FOR UPDATE SKIP LOCKED\n+ CAS UPDATE jobs SET status='RUNNING', attempt+=1, lease_expires_at=+120s
-activate WorkerRunner
-activate PostgreSQL
-PostgreSQL --> WorkerRunner : ClaimedJob(job_type='ANALYZE')
-deactivate PostgreSQL
-
-WorkerRunner -> LocalDocumentStore : Stage quarantine PDF snapshot (O_NOFOLLOW) & verify SHA-256
-activate LocalDocumentStore
-LocalDocumentStore --> WorkerRunner : staged_pdf
-deactivate LocalDocumentStore
-
-WorkerRunner -> SubprocessSandbox : Launch scrubbed subprocess (zero secrets, RSS & timeout caps,\n30s lease heartbeat, 5s tombstone poll)
-activate SubprocessSandbox
-SubprocessSandbox -> IntakeValidator : validate_pdf_file(staged_pdf, limits)\n(encryption, xref integrity, stream inflation & pixel bombs)
-activate IntakeValidator
-IntakeValidator --> SubprocessSandbox : intake_result.json (ok, error_code, page_count)
-deactivate IntakeValidator
-SubprocessSandbox --> WorkerRunner : intake payload
-deactivate SubprocessSandbox
-
-alt Intake rejected (encrypted / corrupted / PDF bomb / OOM / timeout)
-  WorkerRunner -> PostgreSQL : CAS UPDATE jobs SET status='FAILED'\n+ UPDATE documents SET status='REJECTED' (WHERE deleted_at IS NULL)\n+ DOCUMENT_INTAKE_REJECTED audit + COMMIT
-  activate PostgreSQL
-  PostgreSQL --> WorkerRunner : committed
-  deactivate PostgreSQL
-  WorkerRunner -> LocalDocumentStore : Purge quarantine PDF under per-doc flock (inode-verified)
-  activate LocalDocumentStore
-  LocalDocumentStore --> WorkerRunner : purged
-  deactivate LocalDocumentStore
+alt Intake rejected (encrypted / malformed / limits)
+  Worker -> DB : Mark Document=REJECTED, Job=FAILED & PII-free audit
+  Worker -> Store : Purge quarantine file (inode-verified)
 else Intake valid
-  WorkerRunner -> PostgreSQL : Lock documents -> jobs (CAS verify lease & deleted_at IS NULL)\nUPDATE documents (storage_path, page_count)
-  activate PostgreSQL
-  WorkerRunner -> LocalDocumentStore : Atomically promote immutable original\n(fsync + os.replace to originals/{doc_id}.pdf) & unlink quarantine
-  activate LocalDocumentStore
-  LocalDocumentStore --> WorkerRunner : promoted original path
-  deactivate LocalDocumentStore
-  WorkerRunner -> PostgreSQL : Record DOCUMENT_INTAKE_PROMOTED audit + COMMIT
-  PostgreSQL --> WorkerRunner : committed
-  deactivate PostgreSQL
+  Worker -> Store : Atomically promote immutable original (fsync + replace)
+  Worker -> DB : Record page_count, original path & PII-free audit
 
-  == Phase 3: Per-Page 3-Way Classification, Extraction & Safe Preview Rendering ==
+  == 3. Per-Page 3-Way Extraction & Safe Previews ==
 
-  WorkerRunner -> SubprocessSandbox : Run scrubbed extraction subprocess\n(30s lease heartbeat, 5s tombstone check)
-  activate SubprocessSandbox
-
-  loop for each page n in 1..page_count
-    SubprocessSandbox -> PageClassifier : classify_page(page)\n(visible texttrace vs. invisible 3 Tr & raster coverage)
-    activate PageClassifier
-    PageClassifier --> SubprocessSandbox : PageClassificationResult (NATIVE | SCANNED_FLATTENED | MIXED)
-    deactivate PageClassifier
-
-    alt classification == NATIVE
-      SubprocessSandbox -> NativeExtractor : Extract visible PyMuPDF texttrace\n(ignore invisible 3 Tr & opacity <= 0)
-      activate NativeExtractor
-      NativeExtractor --> SubprocessSandbox : native PageIR tokens (visual CropBox coords)
-      deactivate NativeExtractor
-    else classification == SCANNED_FLATTENED
-      SubprocessSandbox -> ScannedExtractor : Render CropBox at 300 DPI + deskew\n(ignore untrusted 3 Tr OCR layer)
-      activate ScannedExtractor
-      ScannedExtractor -> TesseractOcrEngine : Run offline OCR (vie+eng, tessdata_best)
-      activate TesseractOcrEngine
-      TesseractOcrEngine --> ScannedExtractor : word polygons + confidences
-      deactivate TesseractOcrEngine
-      ScannedExtractor --> SubprocessSandbox : inverse-transformed visual CropBox PageIR (provenance='ocr')
-      deactivate ScannedExtractor
-    else classification == MIXED
-      SubprocessSandbox -> NativeExtractor : Extract visible native text streams
-      activate NativeExtractor
-      NativeExtractor --> SubprocessSandbox : native tokens
-      deactivate NativeExtractor
-      SubprocessSandbox -> TesseractOcrEngine : OCR embedded raster image crops (vie+eng)
-      activate TesseractOcrEngine
-      TesseractOcrEngine --> SubprocessSandbox : embedded image OCR tokens
-      deactivate TesseractOcrEngine
-      note right of SubprocessSandbox
-        Merge native + OCR tokens & deduplicate overlaps
-        by IoU while preserving provenance.
-      end note
+  loop for each page 1..N (sandboxed classify: NATIVE | SCANNED | MIXED)
+    alt NATIVE page
+      Worker -> Worker : Extract visible native text & bboxes to PageIR
+    else SCANNED_FLATTENED or MIXED page
+      Worker -> Worker : 300 DPI deskew + offline Tesseract OCR (vie+eng) to PageIR
     end
-
-    SubprocessSandbox -> LocalDocumentStore : Stage safe preview PNG (page_{n}.png) in job staging dir
-    activate LocalDocumentStore
-    LocalDocumentStore --> SubprocessSandbox : staged PNG path
-    deactivate LocalDocumentStore
+    Worker -> Store : Stage safe preview PNG (page_n.png)
   end
 
-  SubprocessSandbox --> WorkerRunner : Canonical PageIR[] (visual CropBox coords) + staged previews
-  deactivate SubprocessSandbox
+  == 4. Bilingual Hybrid ML Detection & Atomic Publish ==
 
-  == Phase 4: Bilingual Hybrid ML Detection & Atomic Publish (UC-03) ==
-
-  WorkerRunner -> MlServiceClient : detect_blocks(text_blocks)\nPOST /v1/detect (Authorization: Bearer <ML_SERVICE_TOKEN>)
-  activate MlServiceClient
-  MlServiceClient -> PiiInferenceEngine : predict_batch(texts, lang_hint='auto')\n(VI/EN/mixed language routing + sliding windows)
-  activate PiiInferenceEngine
-  PiiInferenceEngine -> HybridArbiter : resolve(rule_spans + model_spans)\n(filter EXCLUDED_LABELS, resolve overlaps -> 6 CanonicalGroups)
-  activate HybridArbiter
-  HybridArbiter --> PiiInferenceEngine : resolved canonical spans
-  deactivate HybridArbiter
-  PiiInferenceEngine --> MlServiceClient : offset-only DetectResponse (zero raw PII text)
-  deactivate PiiInferenceEngine
-  MlServiceClient --> WorkerRunner : DetectResponse (start, end, canonical_group, score)
-  deactivate MlServiceClient
-
-  WorkerRunner -> RegionMapper : map_entities_to_regions(page_ir, spans)\n(char_offset -> token_ids -> visual_rects[])
-  activate RegionMapper
-  RegionMapper --> WorkerRunner : mapped DetectedEntity[] + PROPOSED ReviewRegion[]
-  deactivate RegionMapper
-
-  WorkerRunner -> PostgreSQL : SELECT ... FOR UPDATE on documents\nVerify deleted_at IS NULL & CAS job lease
-  activate PostgreSQL
-  alt Document tombstoned or lease lost
-    PostgreSQL --> WorkerRunner : tombstoned / CAS mismatch
-    deactivate PostgreSQL
-    WorkerRunner -> LocalDocumentStore : Discard staged preview PNGs without publishing
-    activate LocalDocumentStore
-    LocalDocumentStore --> WorkerRunner : cleaned
-    deactivate LocalDocumentStore
-  else Document active & lease valid
-    WorkerRunner -> LocalDocumentStore : Atomically publish preview PNGs to previews/{doc_id}/
-    activate LocalDocumentStore
-    LocalDocumentStore --> WorkerRunner : published
-    deactivate LocalDocumentStore
-    WorkerRunner -> PostgreSQL : Persist DocumentPage, DetectedEntity (with text_hash),\ninitial DRAFT ReviewRevision (rev=1) + PROPOSED ReviewRegions;\nUPDATE Document=ANALYZED, Job=SUCCEEDED + COMMIT
-    PostgreSQL --> WorkerRunner : committed
-    deactivate PostgreSQL
-  end
+  Worker -> ML : POST /v1/detect (text blocks, Bearer token)
+  ML -> ML : VI/EN inference + HybridArbiter (6 canonical groups)
+  ML --> Worker : Offset-only spans (start, end, group, score; zero raw PII)
+  Worker -> Worker : Map spans to visual CropBox ReviewRegions
+  Worker -> Store : Atomically publish preview PNGs (if not tombstoned)
+  Worker -> DB : Persist pages, entities (text_hash), DRAFT rev 1;\nmark Document=ANALYZED, Job=SUCCEEDED
 end
-deactivate WorkerRunner
 
 @enduml

@@ -1,217 +1,68 @@
 @startuml
 !include _theme.puml
-skinparam maxMessageSize 180
+skinparam maxMessageSize 320
 autonumber
 
-title UC-04, UC-05 & UC-06: Human Review Studio, Manual Boxing, Optimistic Locking, Failed-Page Retry & Revision Lock
+title UC-04, UC-05 & UC-06: Human Review Studio, Failed-Page Retry & Immutable Revision Lock
 
 actor Reviewer
 participant "Web SPA" as SPA
+participant "Review API" as API
+participant Storage as Store
+database PostgreSQL as DB
 
-box "API & Security" #F8FAFC
-  participant ReviewRouter
-  participant DocumentRouter
-  participant CsrfVerifier
-  participant OwnerRbacGuard
-  participant AuditLogger
-end box
-
-box "Services & Storage" #F0FDFA
-  participant ReviewService
-  participant LocalDocumentStore
-end box
-
-database PostgreSQL
-
-== Load Review Studio & Safe Page Previews (UC-04) ==
+== UC-04: Load Workspace, Safe Page Previews & Save Decisions ==
 
 Reviewer -> SPA : Open analyzed document in Review Studio
 activate SPA
-SPA -> ReviewRouter : GET /api/v1/documents/{id}/review
-activate ReviewRouter
-
-ReviewRouter -> OwnerRbacGuard : require_document_owner(doc_id, current)
-activate OwnerRbacGuard
-OwnerRbacGuard -> PostgreSQL : SELECT * FROM documents\nWHERE id = :id AND deleted_at IS NULL
-activate PostgreSQL
-PostgreSQL --> OwnerRbacGuard : DocumentORM
-deactivate PostgreSQL
-note right of OwnerRbacGuard
-  Returns 404 if missing/tombstoned, or 403 +
-  ACCESS_DENIED audit event on cross-user access.
-end note
-OwnerRbacGuard --> ReviewRouter : owned doc
-deactivate OwnerRbacGuard
-
-ReviewRouter -> ReviewService : build_review_document_response(db, doc)
-activate ReviewService
-ReviewService -> PostgreSQL : Load document_pages, latest review_revisions,\nreview_regions, detected_entities
-activate PostgreSQL
-PostgreSQL --> ReviewService : pages, regions, reviewed_pages, revision_no, status
-deactivate PostgreSQL
-ReviewService --> ReviewRouter : ReviewDocumentResponse
-deactivate ReviewService
-ReviewRouter --> SPA : 200 OK (ReviewDocumentResponse, Cache-Control: no-store)
-deactivate ReviewRouter
-
-loop for each viewed page n
-  SPA -> DocumentRouter : GET /api/v1/documents/{id}/pages/{n}/preview
-  activate DocumentRouter
-  DocumentRouter -> OwnerRbacGuard : require_document_owner(doc_id, current)
-  activate OwnerRbacGuard
-  OwnerRbacGuard --> DocumentRouter : owned doc
-  deactivate OwnerRbacGuard
-  DocumentRouter -> LocalDocumentStore : resolve_preview_png(doc_id, n)\n(symlink guard + PNG magic check)
-  activate LocalDocumentStore
-  LocalDocumentStore --> DocumentRouter : preview_file
-  deactivate LocalDocumentStore
-  DocumentRouter --> SPA : 200 OK (image/png)\nCSP: default-src 'none'; img-src 'self'\nX-Content-Type-Options: nosniff; Cache-Control: no-store
-  deactivate DocumentRouter
-end
-SPA --> Reviewer : Render PNG preview + SVG overlay in visual CropBox coords
+SPA -> API : GET /documents/{id}/review & /pages/{n}/preview
+activate API
+API -> DB : Verify owner (RBAC) & load pages, latest revision, regions
+API -> Store : Resolve safe PNG previews (symlink & PNG magic check)
+API --> SPA : 200 OK (workspace + PNG previews in CropBox coords, no-store)
+deactivate API
 deactivate SPA
 
-== Save Decisions & Manual Handwriting/Signature Boxes (UC-04) ==
-
-Reviewer -> SPA : Accept/reject auto regions, draw manual boxes,\nmark pages visually reviewed & Save
+Reviewer -> SPA : Decide auto regions, draw manual handwriting/signature boxes & Save
 activate SPA
-SPA -> ReviewRouter : PATCH /api/v1/documents/{id}/review\n(X-CSRF-Token, expected_revision_no, regions, reviewed_pages)
-activate ReviewRouter
+SPA -> API : PATCH /documents/{id}/review (X-CSRF-Token, expected_revision_no, regions)
+activate API
+API -> DB : Verify CSRF/RBAC, lock doc (FOR UPDATE) & check expected_revision_no
 
-ReviewRouter -> CsrfVerifier : verify_csrf(request)
-activate CsrfVerifier
-CsrfVerifier --> ReviewRouter : verified
-deactivate CsrfVerifier
-
-ReviewRouter -> OwnerRbacGuard : require_document_owner(doc_id, current)
-activate OwnerRbacGuard
-OwnerRbacGuard --> ReviewRouter : owned doc
-deactivate OwnerRbacGuard
-
-ReviewRouter -> ReviewService : save_review_decisions(db, doc, payload, current)
-activate ReviewService
-ReviewService -> PostgreSQL : lock_active_document() (SELECT ... FOR UPDATE)\nCheck no active ANALYZE job & load latest revision + pages
-activate PostgreSQL
-PostgreSQL --> ReviewService : latest_rev (current_rev_no, status), pages
-deactivate PostgreSQL
-
-alt expected_revision_no != current_rev_no (stale optimistic lock)
-  ReviewService --> ReviewRouter : raise 409 REVISION_CONFLICT
-  ReviewRouter --> SPA : 409 Conflict (reload latest revision)
-  SPA --> Reviewer : Show stale-revision conflict banner
-else rect out of visual CropBox bounds / missing auto region / invalid provenance
-  ReviewService --> ReviewRouter : raise 422 REGION_OUT_OF_BOUNDS / VALIDATION_ERROR
-  ReviewRouter --> SPA : 422 Unprocessable Entity
-  SPA --> Reviewer : Highlight invalid bounding box
-else valid payload & revision matches
-  alt latest_rev.status == LOCKED or DRAFT
-    ReviewService -> PostgreSQL : UPDATE review_revisions SET status='SUPERSEDED'\n(enforces partial unique index uq_one_draft_per_doc)
-    activate PostgreSQL
-    PostgreSQL --> ReviewService : superseded
-    deactivate PostgreSQL
-  end
-  ReviewService -> PostgreSQL : INSERT review_revisions (revision_no + 1, status='DRAFT', reviewed_pages)\n+ INSERT review_regions (ACCEPTED / REJECTED / MANUAL)
-  activate PostgreSQL
-  ReviewService -> AuditLogger : record_audit_event("REVIEW_SAVED", new_rev_id)
-  activate AuditLogger
-  AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free) + COMMIT
-  PostgreSQL --> AuditLogger : committed
-  deactivate AuditLogger
-  PostgreSQL --> ReviewService : committed
-  deactivate PostgreSQL
-  ReviewService --> ReviewRouter : updated ReviewDocumentResponse (revision_no + 1, DRAFT)
-  ReviewRouter --> SPA : 200 OK (ReviewDocumentResponse)
-  SPA --> Reviewer : Confirm saved draft revision
+alt expected_revision_no mismatch
+  API --> SPA : 409 Conflict (stale revision — reload latest)
+else valid revision & CropBox bounds
+  API -> DB : Supersede prior, insert DRAFT (revision_no + 1) + regions & audit log
+  API --> SPA : 200 OK (saved DRAFT revision)
 end
-deactivate ReviewService
-deactivate ReviewRouter
+deactivate API
 deactivate SPA
 
-== Failed-Page Retry (UC-05) ==
+== UC-05: Failed-Page Retry ==
 
-opt Page quality == FAILED
-  Reviewer -> SPA : Click Retry Failed Page n
-  activate SPA
-  SPA -> ReviewRouter : POST /api/v1/documents/{id}/pages/{n}/retry\n(X-CSRF-Token)
-  activate ReviewRouter
-
-  ReviewRouter -> CsrfVerifier : verify_csrf(request)
-  activate CsrfVerifier
-  CsrfVerifier --> ReviewRouter : verified
-  deactivate CsrfVerifier
-
-  ReviewRouter -> OwnerRbacGuard : require_document_owner(doc_id, current)
-  activate OwnerRbacGuard
-  OwnerRbacGuard --> ReviewRouter : owned doc
-  deactivate OwnerRbacGuard
-
-  ReviewRouter -> ReviewService : retry_document_page(db, doc, n, current)
-  activate ReviewService
-  ReviewService -> PostgreSQL : Lock doc, verify no active ANALYZE job (else 409),\nmark prior DRAFT/LOCKED revision SUPERSEDED,\ninsert new DRAFT (reviewed_pages[n]=false) & enqueue Job(ANALYZE, QUEUED)
-  activate PostgreSQL
-  ReviewService -> AuditLogger : record_audit_event("PAGE_RETRY_REQUESTED", doc_id, page_number=n)
-  activate AuditLogger
-  AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free) + COMMIT
-  PostgreSQL --> AuditLogger : committed
-  deactivate AuditLogger
-  PostgreSQL --> ReviewService : committed
-  deactivate PostgreSQL
-  ReviewService --> ReviewRouter : ReviewDocumentResponse
-  deactivate ReviewService
-  ReviewRouter --> SPA : 200 OK (re-analysis job queued)
-  deactivate ReviewRouter
-  SPA --> Reviewer : Show retrying page indicator
-  deactivate SPA
+opt page quality == FAILED
+  SPA -> API : POST /documents/{id}/pages/{n}/retry (Reviewer retries page, CSRF)
+  activate API
+  API -> DB : Verify CSRF/RBAC, supersede revision, enqueue ANALYZE job & audit log
+  API --> SPA : 200 OK (re-analysis job queued)
+  deactivate API
 end
 
-== Lock Immutable Review Snapshot (UC-06) ==
+== UC-06: Lock Immutable Review Snapshot ==
 
-Reviewer -> SPA : Click Lock Review for Export
+Reviewer -> SPA : Lock review for export
 activate SPA
-SPA -> ReviewRouter : POST /api/v1/documents/{id}/review/lock\n(X-CSRF-Token, expected_revision_no)
-activate ReviewRouter
+SPA -> API : POST /documents/{id}/review/lock (X-CSRF-Token, expected_revision_no)
+activate API
+API -> DB : Lock doc; check revision, 0 FAILED pages, all reviewed, 0 PROPOSED regions
 
-ReviewRouter -> CsrfVerifier : verify_csrf(request)
-activate CsrfVerifier
-CsrfVerifier --> ReviewRouter : verified
-deactivate CsrfVerifier
-
-ReviewRouter -> OwnerRbacGuard : require_document_owner(doc_id, current)
-activate OwnerRbacGuard
-OwnerRbacGuard --> ReviewRouter : owned doc
-deactivate OwnerRbacGuard
-
-ReviewRouter -> ReviewService : lock_review_revision(db, doc, payload, current)
-activate ReviewService
-ReviewService -> PostgreSQL : Lock doc; verify revision_no, no active ANALYZE,\nzero FAILED pages, all pages visually reviewed, zero PROPOSED regions
-activate PostgreSQL
-PostgreSQL --> ReviewService : precondition state
-deactivate PostgreSQL
-
-alt stale expected_revision_no or active ANALYZE job
-  ReviewService --> ReviewRouter : raise 409 REVISION_CONFLICT / ANALYSIS_ALREADY_IN_PROGRESS
-  ReviewRouter --> SPA : 409 Conflict
-  SPA --> Reviewer : Prompt reload before locking
-else unreviewed page, FAILED page, or unresolved PROPOSED region
-  ReviewService --> ReviewRouter : raise 422 LOCK_PRECONDITION_FAILED
-  ReviewRouter --> SPA : 422 Unprocessable Entity
-  SPA --> Reviewer : Display remaining review checklist items
+alt lock precondition failed
+  API --> SPA : 422 Unprocessable Entity (unresolved review items)
 else all lock gates satisfied
-  ReviewService -> PostgreSQL : UPDATE review_revisions\nSET status='LOCKED', locked_by_user_id=:uid, locked_at=now()
-  activate PostgreSQL
-  ReviewService -> AuditLogger : record_audit_event("REVIEW_LOCKED", revision_id)
-  activate AuditLogger
-  AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free) + COMMIT
-  PostgreSQL --> AuditLogger : committed
-  deactivate AuditLogger
-  PostgreSQL --> ReviewService : committed
-  deactivate PostgreSQL
-  ReviewService --> ReviewRouter : ReviewDocumentResponse (locked_revision frozen)
-  ReviewRouter --> SPA : 200 OK (immutable LOCKED snapshot)
-  SPA --> Reviewer : Enable Export action
+  API -> DB : Set revision status = LOCKED & write PII-free audit log
+  API --> SPA : 200 OK (immutable LOCKED snapshot — export enabled)
 end
-deactivate ReviewService
-deactivate ReviewRouter
+deactivate API
 deactivate SPA
 
 @enduml

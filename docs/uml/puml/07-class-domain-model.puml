@@ -1,36 +1,15 @@
 @startuml
 !include _theme.puml
 
-title Class Diagram (1/2) — Domain & Data Model (CORE-02 / CORE-03)
+title Class Diagram (1/2) — Domain & Data Model
 
 top to bottom direction
 skinparam dpi 130
 skinparam linetype polyline
-skinparam nodesep 28
-skinparam ranksep 38
+skinparam nodesep 36
+skinparam ranksep 48
 
 package "Auth & Audit" as pkg_auth {
-  class User <<entity>> {
-    + id : UUID
-    + username : str
-    - password_hash : str
-    + role : str
-    + is_active : bool
-    + created_at : datetime
-    + updated_at : datetime
-  }
-
-  class Session <<entity>> {
-    + id : UUID
-    + user_id : UUID
-    + token_jti : str
-    + ip_address : str
-    + user_agent : Optional[str]
-    + is_revoked : bool
-    + expires_at : datetime
-    + created_at : datetime
-  }
-
   class LoginRateLimit <<entity>> {
     + key : str
     + attempts : int
@@ -43,30 +22,35 @@ package "Auth & Audit" as pkg_auth {
     + user_id : Optional[UUID]
     + action : str
     + resource_type : str
-    + resource_id : Optional[UUID]
     + status : str
-    + metadata : Optional[JSONB]
     + timestamp : datetime
   }
 
-  User -[hidden]right- Session
-  User -[hidden]down- LoginRateLimit
-  Session -[hidden]down- AuditLog
+  class User <<entity>> {
+    + id : UUID
+    + username : str
+    - password_hash : str
+    + role : str
+    + is_active : bool
+  }
+
+  class Session <<entity>> {
+    + id : UUID
+    + user_id : UUID
+    + token_jti : str
+    + is_revoked : bool
+    + expires_at : datetime
+  }
 }
 
 package "Document & Analysis" as pkg_doc {
-  class Document <<entity>> {
+  class Job <<entity>> {
     + id : UUID
-    + owner_id : UUID
-    + original_filename : str
-    + file_size_bytes : int
-    + sha256_checksum : str
-    + status : DocumentStatus
-    + page_count : int
-    + storage_path : str
-    + deleted_at : Optional[datetime]
-    + created_at : datetime
-    + updated_at : datetime
+    + document_id : UUID
+    + job_type : JobType
+    + status : JobStatus
+    + attempt : int
+    + lease_expires_at : Optional[datetime]
   }
 
   class DocumentPage <<entity>> {
@@ -75,74 +59,36 @@ package "Document & Analysis" as pkg_doc {
     + page_number : int
     + classification : PageClassification
     + quality : PageQuality
-    + unrot_width : float
-    + unrot_height : float
-    + visual_width : float
-    + visual_height : float
     + rotation_deg : int
-    + mediabox : Optional[JSONB]
-    + cropbox : Optional[JSONB]
-    + has_untrusted_ocr_layer : bool
-    + warnings : Optional[JSONB]
-    + preview_path : Optional[str]
-    + created_at : datetime
+  }
+
+  class Document <<entity>> {
+    + id : UUID
+    + owner_id : UUID
+    + original_filename : str
+    + sha256_checksum : str
+    + status : DocumentStatus
+    + page_count : int
   }
 
   class DetectedEntity <<entity>> {
     + id : UUID
     + document_id : UUID
     + page_number : int
-    + raw_label : str
     + canonical_group : CanonicalGroup
-    + char_start : int
-    + char_end : int
     + text_hash : Optional[str]
     + confidence_score : float
-    + source : str
-    + model_version : str
-    + created_at : datetime
-  }
-
-  class Job <<entity>> {
-    + id : UUID
-    + document_id : UUID
-    + job_type : JobType
-    + status : JobStatus
-    + attempt : int
-    + max_attempts : int
-    + available_at : datetime
-    + lease_expires_at : Optional[datetime]
-    + idempotency_key : Optional[str]
-    + error_message : Optional[str]
-    + created_at : datetime
-    + updated_at : datetime
   }
 }
 
 package "Human Review & Export" as pkg_review {
-  class ReviewRevision <<entity>> {
+  class VerificationReport <<entity>> {
     + id : UUID
-    + document_id : UUID
-    + revision_no : int
-    + status : RevisionStatus
-    + pipeline_version : str
-    + model_version : str
-    + reviewed_pages : Optional[JSONB]
-    + locked_by_user_id : Optional[UUID]
-    + locked_at : Optional[datetime]
-    + created_at : datetime
-  }
-
-  class ReviewRegion <<entity>> {
-    + id : UUID
-    + revision_id : UUID
-    + entity_id : Optional[UUID]
-    + page_number : int
-    + canonical_group : CanonicalGroup
-    + visual_rects : JSONB
-    + status : RegionStatus
-    + provenance : str
-    + created_at : datetime
+    + export_id : Optional[UUID]
+    + document_id : Optional[UUID]
+    + revision_id : Optional[UUID]
+    + overall_status : VerificationStatus
+    + details : JSONB
   }
 
   class ExportArtifact <<entity>> {
@@ -151,267 +97,58 @@ package "Human Review & Export" as pkg_review {
     + revision_id : UUID
     + storage_path : str
     + sha256_checksum : str
-    + file_size_bytes : int
-    + created_at : datetime
   }
 
-  class VerificationReport <<entity>> {
+  class ReviewRevision <<entity>> {
     + id : UUID
-    + export_id : Optional[UUID]
-    + document_id : Optional[UUID]
-    + revision_id : Optional[UUID]
-    + overall_status : VerificationStatus
-    + details : JSONB
-    + created_at : datetime
-  }
-}
-
-package "Canonical Document IR & Geometry Contracts" as pkg_ir {
-  class PageIR <<contract>> {
-    + page_number : int
-    + classification : PageClassification
-    + quality : PageQuality
-    + unrot_width : float
-    + unrot_height : float
-    + visual_width : float
-    + visual_height : float
-    + rotation_deg : int
-    + cropbox : List[float]
-    + mediabox : Optional[List[float]]
-    + has_untrusted_ocr_layer : bool
-    + normalized_text : str
-    + warnings : List[str]
-    --
-    + visual_rect() : List[float]
-    + to_dict() : Dict
+    + document_id : UUID
+    + revision_no : int
+    + status : RevisionStatus
+    + locked_by_user_id : Optional[UUID]
+    + locked_at : Optional[datetime]
   }
 
-  class TokenIR <<contract>> {
-    + token_id : int
-    + text : str
-    + char_start : int
-    + char_end : int
-    + visual_bbox : List[float]
-    + source : str
-    + ocr_confidence : Optional[float]
-    --
-    + to_dict() : Dict
-  }
-
-  class CanonicalEntity <<contract>> {
-    + entity_id : str
-    + raw_label : str
+  class ReviewRegion <<entity>> {
+    + id : UUID
+    + revision_id : UUID
+    + entity_id : Optional[UUID]
     + canonical_group : CanonicalGroup
-    + text : str
-    + char_start : int
-    + char_end : int
-    + score : float
-    + source : str
-    + model_version : str
-    + page_number : int
-    --
-    + to_dict() : Dict
-  }
-
-  class RegionPayload <<contract>> {
-    + region_id : str
-    + entity_id : Optional[str]
-    + canonical_group : CanonicalGroup
-    + visual_rects : List[List[float]]
+    + visual_rects : JSONB
     + status : RegionStatus
-    + provenance : str
-    --
-    + to_dict() : Dict
   }
-
-  class VisualRect <<contract>> {
-    + x0 : float
-    + y0 : float
-    + x1 : float
-    + y1 : float
-    --
-    + width() : float
-    + height() : float
-    + as_tuple() : Tuple[float, ...]
-    + intersects(other : VisualRect) : bool
-    + iou(other : VisualRect) : float
-  }
-
-  class PageTransforms <<contract>> {
-    + unrot_width : float
-    + unrot_height : float
-    + visual_width : float
-    + visual_height : float
-    + rotation_deg : int
-    + cropbox : Tuple[float, ...]
-    + mediabox : Tuple[float, ...]
-    + dpi : float
-    + unrot_to_visual : AffineMatrix2D
-    + visual_to_unrot : AffineMatrix2D
-    + visual_to_pixel : AffineMatrix2D
-    + pixel_to_visual : AffineMatrix2D
-    + pixel_to_unrot : AffineMatrix2D
-    + unrot_to_pdf_user : AffineMatrix2D
-    + pdf_user_to_unrot : AffineMatrix2D
-  }
-
-  TokenIR -[hidden]right- CanonicalEntity
-  CanonicalEntity -[hidden]right- RegionPayload
-  RegionPayload -[hidden]down- VisualRect
-  PageIR -[hidden]right- PageTransforms
-}
-
-package "Domain Enums" as pkg_enums {
-  enum DocumentStatus {
-    PENDING_INTAKE
-    ANALYZED
-    REJECTED
-    REDACTED
-  }
-
-  enum PageClassification {
-    NATIVE
-    SCANNED_FLATTENED
-    MIXED
-  }
-
-  enum PageQuality {
-    OK
-    NEEDS_ATTENTION
-    FAILED
-  }
-
-  enum RevisionStatus {
-    DRAFT
-    LOCKED
-    SUPERSEDED
-  }
-
-  enum RegionStatus {
-    PROPOSED
-    ACCEPTED
-    REJECTED
-    MANUAL
-  }
-
-  enum JobType {
-    ANALYZE
-    EXPORT
-  }
-
-  enum JobStatus {
-    QUEUED
-    RUNNING
-    SUCCEEDED
-    FAILED
-    CANCELLED
-  }
-
-  enum VerificationStatus {
-    PASS
-    FAIL
-    INCONCLUSIVE
-  }
-
-  enum CanonicalGroup {
-    PERSON
-    EMAIL
-    PHONE
-    ADDRESS
-    DATE
-    ID_NUMBER
-  }
-
-  DocumentStatus -[hidden]right- PageClassification
-  PageClassification -[hidden]right- PageQuality
-  DocumentStatus -[hidden]down- RevisionStatus
-  RevisionStatus -[hidden]right- RegionStatus
-  RegionStatus -[hidden]right- JobType
-  RevisionStatus -[hidden]down- JobStatus
-  JobStatus -[hidden]right- VerificationStatus
-  VerificationStatus -[hidden]right- CanonicalGroup
 }
 
 ' Auth & Audit relationships
-User "1" *-- "0..*" Session : owns >
-User "1" --> "0..*" Document : owns >
-AuditLog "0..*" --> "0..1" User : actor >
-ReviewRevision "0..*" --> "0..1" User : locked_by >
+AuditLog "0..*" -right-> "0..1" User : actor >
+User "1" *-right- "0..*" Session : owns >
+User "1" -down-> "0..*" Document : owns >
 
 ' Document & Analysis compositions
-Document "1" *-- "0..*" DocumentPage : contains >
-Document "1" *-- "0..*" DetectedEntity : yields >
-Document "1" *-- "0..*" Job : schedules >
-Document "1" *-- "0..*" ReviewRevision : versioned by >
-Document "1" *-- "0..*" ExportArtifact : produces >
-Document "1" *-- "0..*" VerificationReport : verified by >
+Document "1" *-left- "0..*" DocumentPage : contains >
+Document "1" *-left- "0..*" Job : schedules >
+Document "1" *-right- "0..*" DetectedEntity : yields >
+Document "1" *-down- "0..*" ReviewRevision : versioned by >
+Document "1" *-down- "0..*" ExportArtifact : produces >
+Document "1" *-down- "0..*" VerificationReport : verified by >
 
 ' Human Review & Export relationships
-ReviewRevision "1" *-- "0..*" ReviewRegion : contains >
-ReviewRegion "0..*" o-- "0..1" DetectedEntity : traces to >
-ExportArtifact "0..*" --> "1" ReviewRevision : snapshot >
-VerificationReport "0..*" --> "0..1" ExportArtifact : validates >
-VerificationReport "0..*" --> "0..1" ReviewRevision : binds to >
+ReviewRevision "0..*" -up-> "0..1" User : locked_by >
+ReviewRevision "1" *-right- "0..*" ReviewRegion : contains >
+ReviewRegion "0..*" o-up- "0..1" DetectedEntity : traces to >
+ExportArtifact "0..*" -right-> "1" ReviewRevision : snapshot >
+VerificationReport "0..*" -right-> "0..1" ExportArtifact : validates >
+VerificationReport "0..*" -right-> "0..1" ReviewRevision : binds to >
 
-' Document IR & Geometry compositions
-PageIR "1" *-- "0..*" TokenIR : tokens >
-PageIR "1" *-- "0..*" CanonicalEntity : entities >
-PageIR "1" *-- "0..*" RegionPayload : regions >
-RegionPayload "1" o-- "1..*" VisualRect : bounds >
-PageIR ..> PageTransforms : coordinate frame
-
-' Layout alignment hints (node-to-node vertical tiers for A4 proportions)
-LoginRateLimit -[hidden]down- DocumentPage
-AuditLog -[hidden]down- Job
-DocumentPage -[hidden]down- ReviewRevision
-DetectedEntity -[hidden]down- ReviewRegion
-Job -[hidden]down- ExportArtifact
-ReviewRegion -[hidden]down- PageIR
-ExportArtifact -[hidden]down- PageTransforms
-VerificationReport -[hidden]down- DocumentStatus
-PageTransforms -[hidden]down- RevisionStatus
-
-' Key Domain Invariants
-note right of ReviewRevision
-  <b>Revision Invariants (PostgreSQL):</b>
-  • Partial unique index <i>uq_one_draft_per_doc</i>:
-    max 1 DRAFT revision per document.
-  • LOCKED revisions never revert to DRAFT;
-    edits or VER-06 residuals mark SUPERSEDED
-    and insert revision_no + 1.
-end note
-
-note bottom of Job
-  <b>Queue & Idempotency Invariants:</b>
-  • PostgreSQL SKIP LOCKED queue with CAS leases.
-  • Partial unique index <i>uq_jobs_active_idempotency</i>
-    on (QUEUED, RUNNING, SUCCEEDED) allows clean
-    retry of FAILED/CANCELLED jobs up to max_attempts.
-end note
-
-note bottom of AuditLog
-  <b>Zero-PII Persistence Invariant:</b>
-  AuditLog and VerificationReport strictly
-  store zero raw PII — only IDs, check codes,
-  leak counts, and SHA-256 text hashes.
-end note
-
-note bottom of PageTransforms
-  <b>Canonical Coordinate Invariant:</b>
-  Persisted regions & UI preview overlays use visual
-  (rotated) top-left CropBox points; PageTransforms
-  converts between unrotated, visual, OCR pixel,
-  and bottom-left ISO PDF user spaces.
-end note
-
-legend right
-  |= Stereotype |= Role |
-  | <<entity>> | PostgreSQL 16 relational entity (SQLAlchemy 2.x ORM) |
-  | <<contract>> | Canonical Document IR / Geometry dataclass (CORE-02) |
-  | enum | Strictly enforced domain status / taxonomy enumeration |
-  | *-- | Composition (lifecycle-bound cascade delete) |
-  | o-- | Aggregation (nullable / decoupled reference) |
-  | --> | Association (foreign-key navigation) |
-endlegend
+' Clean 3-tier horizontal grid alignment (4 classes per row)
+LoginRateLimit -[hidden]right- AuditLog
+User -[hidden]right- Session
+Job -[hidden]right- DocumentPage
+Document -[hidden]right- DetectedEntity
+ReviewRevision -[hidden]right- ReviewRegion
+LoginRateLimit -[hidden]down- Job
+AuditLog -[hidden]down- DocumentPage
+Session -[hidden]down- DetectedEntity
+Job -[hidden]down- VerificationReport
+DocumentPage -[hidden]down- ExportArtifact
 
 @enduml

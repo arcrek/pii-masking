@@ -1,218 +1,51 @@
 @startuml
 !include _theme.puml
-skinparam maxMessageSize 180
+skinparam maxMessageSize 260
+skinparam sequence {
+  ParticipantPadding 32
+}
 autonumber
 
-title UC-01: Authentication, Session Lifecycle, CSRF & Login Rate-Limit
+title UC-01: Authentication, Session Lifecycle & Login Rate-Limit
 
-actor Reviewer
+actor "Reviewer / Admin" as User
 participant "Web SPA" as SPA
+participant "Auth API" as API
+participant "Session &\nRate-Limit" as AuthSvc
+database PostgreSQL as DB
 
-box "API & Security Layer" #F8FAFC
-  participant AuthRouter
-  participant CsrfVerifier
-  participant DbLoginRateLimiter
-  participant DbSessionService
-  participant AuditLogger
-end box
+== Login (POST /api/v1/auth/login) ==
 
-database PostgreSQL
+User -> SPA : Submit credentials
+SPA -> API : POST /api/v1/auth/login (verify Origin)
+API -> AuthSvc : Reserve rate-limit slot (pre-Argon2id)
+AuthSvc -> DB : Atomic upsert login_rate_limits
 
-note over Reviewer
-  Applies identically to Reviewer and Admin accounts.
-  All auth responses set Cache-Control: no-store.
-end note
-
-== Login Flow (POST /api/v1/auth/login) ==
-
-Reviewer -> SPA : Enter username & password
-activate SPA
-SPA -> AuthRouter : POST /api/v1/auth/login\n(Origin header, credentials)
-activate AuthRouter
-
-AuthRouter -> CsrfVerifier : verify_request_origin(request, config)
-activate CsrfVerifier
-alt Invalid or cross-site Origin / Sec-Fetch-Site
-  CsrfVerifier --> AuthRouter : raise 403 CSRF_ORIGIN_REJECTED
-  deactivate CsrfVerifier
-  AuthRouter --> SPA : 403 Forbidden (CSRF_ORIGIN_REJECTED)
-  SPA --> Reviewer : Display origin security error
-else Origin allowed
-  CsrfVerifier --> AuthRouter : origin valid
-  deactivate CsrfVerifier
-
-  AuthRouter -> DbLoginRateLimiter : reserve_attempt(username, client_ip)
-  activate DbLoginRateLimiter
-  note right of DbLoginRateLimiter
-    Atomic pre-reservation runs BEFORE Argon2id
-    to prevent TOCTOU burst bypass.
-  end note
-  DbLoginRateLimiter -> PostgreSQL : Atomic INSERT ... ON CONFLICT DO UPDATE\n(per-IP & per-(username, IP) login_rate_limits)
-  activate PostgreSQL
-  PostgreSQL --> DbLoginRateLimiter : RateLimitReservation(blocked, attempts, retry_after)
-  deactivate PostgreSQL
-  DbLoginRateLimiter --> AuthRouter : reservation
-  deactivate DbLoginRateLimiter
-
-  alt reservation.blocked == true (rate limited)
-    AuthRouter -> AuditLogger : record_audit_event("AUTH_LOGIN_BLOCKED", status="BLOCKED")
-    activate AuditLogger
-    AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free)
-    activate PostgreSQL
-    PostgreSQL --> AuditLogger : committed
-    deactivate PostgreSQL
-    AuditLogger --> AuthRouter : logged
-    deactivate AuditLogger
-    AuthRouter --> SPA : 429 Too Many Requests\n(TOO_MANY_ATTEMPTS, Retry-After, Cache-Control: no-store)
-    SPA --> Reviewer : Display lockout cooldown notice
-  else attempt slot reserved
-    AuthRouter -> DbSessionService : verify_user_credentials(username, password)
-    activate DbSessionService
-    DbSessionService -> PostgreSQL : SELECT * FROM users WHERE username = :u
-    activate PostgreSQL
-    PostgreSQL --> DbSessionService : UserORM or None
-    deactivate PostgreSQL
-    note right of DbSessionService
-      Verifies Argon2id hash (runs constant-work
-      dummy hash if account is absent or inactive).
-    end note
-    DbSessionService --> AuthRouter : user or None
-    deactivate DbSessionService
-
-    alt invalid credentials or inactive user
-      AuthRouter -> AuditLogger : record_audit_event("AUTH_LOGIN_FAILED", status="FAILED")
-      activate AuditLogger
-      AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free)
-      activate PostgreSQL
-      PostgreSQL --> AuditLogger : committed
-      deactivate PostgreSQL
-      AuditLogger --> AuthRouter : logged
-      deactivate AuditLogger
-      AuthRouter --> SPA : 401 Unauthorized\n(INVALID_CREDENTIALS, Cache-Control: no-store)
-      SPA --> Reviewer : Display invalid credentials error
-    else credentials valid
-      AuthRouter -> DbLoginRateLimiter : record_success(username, client_ip)
-      activate DbLoginRateLimiter
-      DbLoginRateLimiter -> PostgreSQL : Delete user key & refund 1 IP slot in login_rate_limits
-      activate PostgreSQL
-      PostgreSQL --> DbLoginRateLimiter : committed
-      deactivate PostgreSQL
-      DbLoginRateLimiter --> AuthRouter : cleared
-      deactivate DbLoginRateLimiter
-
-      AuthRouter -> DbSessionService : create_session(user, client_ip, user_agent)
-      activate DbSessionService
-      DbSessionService -> PostgreSQL : INSERT INTO sessions\n(token_jti, is_revoked=false, expires_at)
-      activate PostgreSQL
-      PostgreSQL --> DbSessionService : SessionORM
-      deactivate PostgreSQL
-      DbSessionService --> AuthRouter : (access_token JWT, session_row, expires_in)
-      deactivate DbSessionService
-
-      AuthRouter -> CsrfVerifier : generate_csrf_token()
-      activate CsrfVerifier
-      CsrfVerifier --> AuthRouter : csrf_token
-      deactivate CsrfVerifier
-
-      AuthRouter -> AuditLogger : record_audit_event("AUTH_LOGIN_SUCCESS",\nresource_id=session_row.id, user_id=user.id)
-      activate AuditLogger
-      AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free)
-      activate PostgreSQL
-      PostgreSQL --> AuditLogger : committed
-      deactivate PostgreSQL
-      AuditLogger --> AuthRouter : logged
-      deactivate AuditLogger
-
-      AuthRouter --> SPA : 200 OK (AuthSessionResponse)\nSet-Cookie: access_token (HttpOnly, SameSite=Lax)\nSet-Cookie: csrf_token (double-submit, SameSite=Lax)
-      SPA --> Reviewer : Redirect to Document Dashboard
-    end
+alt Rate-limit blocked
+  API --> SPA : 429 Too Many Requests (Retry-After, PII-free audit, no-store)
+else Attempt slot reserved
+  AuthSvc -> DB : Load user & verify Argon2id hash
+  alt Invalid credentials or inactive user
+    API --> SPA : 401 Unauthorized (PII-free audit, no-store)
+  else Valid credentials
+    AuthSvc -> DB : Clear limit, create session (jti) & PII-free audit
+    AuthSvc --> API : JWT access_token + csrf_token
+    API --> SPA : 200 OK (Set-Cookie: access_token, csrf_token; no-store)
   end
 end
-deactivate AuthRouter
-deactivate SPA
 
-== Session Inspection (GET /api/v1/auth/me) ==
+== Session Check (GET /api/v1/auth/me) ==
 
-Reviewer -> SPA : Load app / refresh session state
-activate SPA
-SPA -> AuthRouter : GET /api/v1/auth/me (Cookie: access_token)
-activate AuthRouter
+SPA -> API : GET /api/v1/auth/me (Cookie: access_token)
+API -> AuthSvc : Validate JWT & active session
+AuthSvc -> DB : Check non-revoked session & active user
+API --> SPA : 200 OK (user info, refresh CSRF) / 401 Unauthorized
 
-AuthRouter -> DbSessionService : authenticate_token(access_token)
-activate DbSessionService
-DbSessionService -> PostgreSQL : Decode JWT & verify active session\n(token_jti, is_revoked=false, expires_at > now) & active user
-activate PostgreSQL
-PostgreSQL --> DbSessionService : (UserORM, SessionORM) or None
-deactivate PostgreSQL
+== Logout (POST /api/v1/auth/logout) ==
 
-alt missing, expired, or revoked session
-  DbSessionService --> AuthRouter : raise 401 (TOKEN_EXPIRED / SESSION_REVOKED)
-  deactivate DbSessionService
-  AuthRouter --> SPA : 401 Unauthorized
-  SPA --> Reviewer : Prompt login
-else session active
-  DbSessionService --> AuthRouter : AuthenticatedContext(user, session)
-  deactivate DbSessionService
-  opt csrf_token cookie absent
-    AuthRouter -> CsrfVerifier : generate_csrf_token()
-    activate CsrfVerifier
-    CsrfVerifier --> AuthRouter : refreshed csrf_token cookie
-    deactivate CsrfVerifier
-  end
-  AuthRouter --> SPA : 200 OK (UserInfoResponse, Cache-Control: no-store)
-  SPA --> Reviewer : Restore authenticated workspace
-end
-deactivate AuthRouter
-deactivate SPA
-
-== Logout & Server-Side Revocation (POST /api/v1/auth/logout) ==
-
-Reviewer -> SPA : Click Sign Out
-activate SPA
-SPA -> AuthRouter : POST /api/v1/auth/logout\n(Cookies: access_token, csrf_token; Header: X-CSRF-Token)
-activate AuthRouter
-
-AuthRouter -> CsrfVerifier : verify_csrf(request)\n(Origin check + constant-time double-submit compare)
-activate CsrfVerifier
-alt CSRF token missing or mismatch
-  CsrfVerifier --> AuthRouter : raise 403 CSRF_VALIDATION_FAILED
-  deactivate CsrfVerifier
-  AuthRouter --> SPA : 403 Forbidden (CSRF_VALIDATION_FAILED)
-else CSRF valid
-  CsrfVerifier --> AuthRouter : verified
-  deactivate CsrfVerifier
-
-  AuthRouter -> DbSessionService : authenticate_token(access_token)
-  activate DbSessionService
-  DbSessionService -> PostgreSQL : Verify active session row
-  activate PostgreSQL
-  PostgreSQL --> DbSessionService : (UserORM, SessionORM)
-  deactivate PostgreSQL
-  DbSessionService --> AuthRouter : AuthenticatedContext(user, session)
-  deactivate DbSessionService
-
-  AuthRouter -> DbSessionService : revoke_session(session.token_jti)
-  activate DbSessionService
-  DbSessionService -> PostgreSQL : UPDATE sessions SET is_revoked = TRUE\nWHERE token_jti = :jti
-  activate PostgreSQL
-  PostgreSQL --> DbSessionService : revoked
-  deactivate PostgreSQL
-  DbSessionService --> AuthRouter : true
-  deactivate DbSessionService
-
-  AuthRouter -> AuditLogger : record_audit_event("AUTH_LOGOUT",\nresource_id=session.id, user_id=user.id)
-  activate AuditLogger
-  AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free)
-  activate PostgreSQL
-  PostgreSQL --> AuditLogger : committed
-  deactivate PostgreSQL
-  AuditLogger --> AuthRouter : logged
-  deactivate AuditLogger
-
-  AuthRouter --> SPA : 204 No Content\n(Clear access_token & csrf_token cookies, Cache-Control: no-store)
-  SPA --> Reviewer : Redirect to Login screen
-end
-deactivate AuthRouter
-deactivate SPA
+SPA -> API : POST /api/v1/auth/logout (Origin + X-CSRF-Token)
+API -> AuthSvc : Authenticate & revoke session (token_jti)
+AuthSvc -> DB : UPDATE sessions is_revoked=true + PII-free audit
+API --> SPA : 204 No Content (clear cookies, no-store)
 
 @enduml

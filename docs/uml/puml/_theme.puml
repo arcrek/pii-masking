@@ -1,16 +1,17 @@
 ' Shared UML 2.5 visual theme for PII Detection & Secure PDF Redaction MVP
 ' Automatically resolved by local PlantUML CLI / VS Code PlantUML and inlined by Kroki render scripts.
 
-skinparam dpi 96
+skinparam dpi 160
 skinparam backgroundColor #FFFFFF
 skinparam shadowing false
-skinparam roundcorner 6
+skinparam roundcorner 8
+skinparam padding 4
 skinparam defaultFontName "DejaVu Sans"
-skinparam defaultFontSize 12
+skinparam defaultFontSize 13
 skinparam defaultTextAlignment left
 
 skinparam titleFontName "DejaVu Sans"
-skinparam titleFontSize 16
+skinparam titleFontSize 18
 skinparam titleFontStyle bold
 skinparam titleFontColor #0F172A
 
@@ -35,29 +36,19 @@ skinparam usecaseBorderColor #2563EB
 skinparam usecaseFontColor #0F172A
 skinparam usecaseArrowColor #334155
 
-skinparam usecase<<target>> {
-  BackgroundColor #FFFBEB
-  BorderColor #D97706
-  BorderStyle dashed
-}
-
 skinparam classBackgroundColor #FFFFFF
 skinparam classHeaderBackgroundColor #F1F5F9
 skinparam classBorderColor #334155
 skinparam classFontColor #0F172A
+skinparam classFontStyle bold
 skinparam classAttributeFontColor #1E293B
-skinparam classAttributeFontSize 11
-skinparam classStereotypeFontSize 10
+skinparam classAttributeFontSize 12
+skinparam classStereotypeFontSize 11
 skinparam classArrowColor #334155
 
 skinparam class<<entity>> {
   HeaderBackgroundColor #EFF6FF
   BorderColor #2563EB
-}
-
-skinparam class<<contract>> {
-  HeaderBackgroundColor #F0FDF4
-  BorderColor #16A34A
 }
 
 skinparam class<<service>> {
@@ -70,32 +61,24 @@ skinparam class<<engine>> {
   BorderColor #0891B2
 }
 
-skinparam class<<target>> {
-  BackgroundColor #FFFBEB
-  HeaderBackgroundColor #FEF3C7
-  BorderColor #D97706
-}
-
 skinparam class<<zero-PyMuPDF>> {
   BackgroundColor #F0FDF4
   HeaderBackgroundColor #DCFCE7
   BorderColor #15803D
 }
 
-skinparam enumBackgroundColor #FAF5FF
-skinparam enumHeaderBackgroundColor #F3E8FF
-skinparam enumBorderColor #7C3AED
-
 skinparam sequence {
   ArrowColor #1E293B
   ArrowFontColor #0F172A
-  ArrowFontSize 11
+  ArrowFontSize 12
   LifeLineBorderColor #64748B
   LifeLineBackgroundColor #F8FAFC
   ParticipantBorderColor #2563EB
   ParticipantBackgroundColor #EFF6FF
   ParticipantFontColor #0F172A
   ParticipantFontStyle bold
+  ParticipantPadding 18
+  BoxPadding 10
   DatabaseBorderColor #0F766E
   DatabaseBackgroundColor #F0FDFA
   BoxBorderColor #94A3B8
@@ -108,11 +91,8 @@ skinparam sequence {
   DividerBackgroundColor #F1F5F9
 }
 
-skinparam noteBackgroundColor #FEFCE8
-skinparam noteBorderColor #CA8A04
-skinparam noteFontColor #422006
-skinparam noteFontSize 11
-
-skinparam legendBackgroundColor #F8FAFC
-skinparam legendBorderColor #94A3B8
-skinparam legendFontSize 11
+skinparam participant<<zero-PyMuPDF>> {
+  BackgroundColor #DCFCE7
+  BorderColor #15803D
+  FontColor #14532D
+}
