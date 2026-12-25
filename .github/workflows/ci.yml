@@ -18,6 +18,20 @@ jobs:
     name: Backend (Lint, Secrets, Tests, Compose)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pii_masking
+          POSTGRES_PASSWORD: ci_test_password_only
+          POSTGRES_DB: pii_masking_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -51,6 +65,9 @@ jobs:
         run: python3 scripts/check_secrets.py --path .
 
       - name: Run unit and evaluation tests
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://pii_masking:ci_test_password_only@127.0.0.1:5432/pii_masking_test
+          REQUIRE_PG16_TESTS: "1"
         run: python3 -m pytest tests/ evaluation/test_evaluation.py evaluation/test_vn_evaluation.py -v
 
       - name: Validate Docker Compose configuration

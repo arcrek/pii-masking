@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS document_pages (
     mediabox JSONB,
     cropbox JSONB,
     has_untrusted_ocr_layer BOOLEAN NOT NULL DEFAULT FALSE,
+    warnings JSONB,
     preview_path VARCHAR(512),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_doc_page UNIQUE (document_id, page_number)
@@ -199,11 +200,16 @@ CREATE TABLE IF NOT EXISTS export_artifacts (
 
 CREATE TABLE IF NOT EXISTS verification_reports (
     id VARCHAR(36) PRIMARY KEY,
-    export_id VARCHAR(36) NOT NULL REFERENCES export_artifacts(id) ON DELETE CASCADE,
+    export_id VARCHAR(36) REFERENCES export_artifacts(id) ON DELETE CASCADE,
+    document_id VARCHAR(36) REFERENCES documents(id) ON DELETE CASCADE,
+    revision_id VARCHAR(36) REFERENCES review_revisions(id) ON DELETE CASCADE,
     overall_status VARCHAR(32) NOT NULL, -- PASS, FAIL, INCONCLUSIVE
     details JSONB NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_verification_reports_doc_rev ON verification_reports (document_id, revision_id);
+CREATE INDEX IF NOT EXISTS idx_verification_reports_export_id ON verification_reports (export_id);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
     id VARCHAR(36) PRIMARY KEY,
@@ -446,6 +452,7 @@ if _SQLALCHEMY_AVAILABLE:
             default=False,
             server_default=false(),
         )
+        warnings: Mapped[Optional[Any]] = mapped_column(JSONB_TYPE, nullable=True)
         preview_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
         created_at: Mapped[Optional[datetime.datetime]] = mapped_column(
             DateTime(timezone=True),
@@ -678,12 +685,26 @@ if _SQLALCHEMY_AVAILABLE:
         """ORM model for `verification_reports` table."""
 
         __tablename__ = "verification_reports"
+        __table_args__ = (
+            Index("idx_verification_reports_doc_rev", "document_id", "revision_id"),
+            Index("idx_verification_reports_export_id", "export_id"),
+        )
 
         id: Mapped[str] = mapped_column(String(36), primary_key=True)
-        export_id: Mapped[str] = mapped_column(
+        export_id: Mapped[Optional[str]] = mapped_column(
             String(36),
             ForeignKey("export_artifacts.id", ondelete="CASCADE"),
-            nullable=False,
+            nullable=True,
+        )
+        document_id: Mapped[Optional[str]] = mapped_column(
+            String(36),
+            ForeignKey("documents.id", ondelete="CASCADE"),
+            nullable=True,
+        )
+        revision_id: Mapped[Optional[str]] = mapped_column(
+            String(36),
+            ForeignKey("review_revisions.id", ondelete="CASCADE"),
+            nullable=True,
         )
         overall_status: Mapped[str] = mapped_column(String(32), nullable=False)
         details: Mapped[Any] = mapped_column(JSONB_TYPE, nullable=False)

@@ -1,0 +1,44 @@
+@startuml
+!include _theme.puml
+
+title Use-Case Diagram — PII Detection & Secure PDF Redaction System (MVP)
+
+left to right direction
+skinparam dpi 160
+skinparam nodesep 18
+skinparam ranksep 64
+
+actor "Reviewer" as Reviewer
+actor "Admin" as Admin
+actor "Retention Scheduler" as Scheduler <<system timer>>
+
+rectangle "PII Detection & Secure PDF Redaction System (MVP)" {
+  usecase "UC-01: Authenticate & Manage Session" as UC01
+  usecase "UC-02: Upload & Intake Validate PDF" as UC02
+  usecase "UC-03: Classify Pages, OCR & Detect Bilingual PII" as UC03
+  usecase "UC-04: Review Detected PII & Draw Manual Boxes" as UC04
+  usecase "UC-05: Retry Failed Page Analysis" as UC05
+  usecase "UC-06: Lock Immutable Review Revision" as UC06
+  usecase "UC-07: Trigger Export & Download Verified PDF" as UC07
+  usecase "UC-08: Destructive Redaction & Independent Verification" as UC08
+  usecase "UC-09: Delete Document & Purge Expired Data" as UC09
+  usecase "UC-10: Monitor System Health & Metrics" as UC10
+}
+
+Reviewer -- UC01
+Reviewer -- UC02
+Reviewer -- UC04
+Reviewer -- UC06
+Reviewer -- UC07
+Reviewer -- UC09
+
+Admin -- UC01
+Admin -- UC10
+
+UC09 -- Scheduler
+
+UC02 ..> UC03 : <<include>>
+UC04 <.. UC05 : <<extend>>\n[page FAILED]
+UC07 ..> UC08 : <<include>>
+
+@enduml

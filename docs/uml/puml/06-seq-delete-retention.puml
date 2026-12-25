@@ -1,0 +1,47 @@
+@startuml
+!include _theme.puml
+skinparam maxMessageSize 240
+autonumber
+
+title UC-09: Tombstone Document Deletion, Active Job Cancellation & Scheduled TTL Retention Purge
+
+actor Reviewer
+actor "Retention Scheduler" as Scheduler <<system timer>>
+participant API
+database PostgreSQL as DB
+participant Worker
+participant Storage as Store
+
+== Part 1: User-Initiated Tombstone Deletion ==
+
+Reviewer -> API : DELETE /api/v1/documents/{id} (session cookie, X-CSRF-Token)
+activate API
+API -> DB : Verify CSRF/RBAC, lock doc (FOR UPDATE) & cancel QUEUED/RUNNING jobs
+API -> DB : Purge PII child rows, set deleted_at, scrub filename/path & audit log
+API -> Store : Wipe quarantine, original, previews, exports & temp dirs
+Store --> API : Purged file count
+API --> Reviewer : 200 OK (status=DELETED, cancelled_jobs, purged_files, no-store)
+deactivate API
+
+opt active ANALYZE or EXPORT job running
+  activate Worker
+  Worker -> DB : 5s tombstone poll (SELECT deleted_at FROM documents)
+  DB --> Worker : deleted_at IS NOT NULL (tombstoned)
+  Worker -> Worker : Kill sandboxed subprocess tree (SIGTERM / SIGKILL)
+  Worker -> Store : Discard per-job staging dir without publishing
+  deactivate Worker
+end
+
+== Part 2: Automated Scheduled TTL Retention Purge ==
+
+Scheduler -> API : Run scheduled retention purge (TTL=7d, batch_size=500)
+activate Scheduler
+activate API
+API -> DB : Keyset-paginate expired docs; cancel jobs, purge PII rows, tombstone & audit
+API -> Store : Wipe expired & unreferenced orphan artifacts (min_age=60s)
+API -> DB : Prune expired sessions (DELETE FROM sessions WHERE expires_at <= now())
+API --> Scheduler : Purge summary counters (expired_docs, purged_files, orphans, sessions)
+deactivate API
+deactivate Scheduler
+
+@enduml

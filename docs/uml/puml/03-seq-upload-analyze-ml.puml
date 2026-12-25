@@ -1,0 +1,62 @@
+@startuml
+!include _theme.puml
+skinparam maxMessageSize 260
+skinparam sequence {
+  ParticipantPadding 24
+}
+autonumber
+
+title UC-02 & UC-03: Document Upload, Hard Intake Gate, OCR & Bilingual ML Detection
+
+actor Reviewer
+participant "Web SPA" as SPA
+participant "Document API" as API
+participant Storage as Store
+database PostgreSQL as DB
+participant "Worker\n(Intake & OCR)" as Worker
+participant "ML Service" as ML
+
+== 1. Upload & Quarantine (Zero PDF Parsing in API) ==
+
+Reviewer -> SPA : Upload PDF file
+SPA -> API : POST /api/v1/documents (session + X-CSRF-Token)
+API -> Store : Stream to quarantine (size cap, %PDF- magic, SHA-256)
+API -> DB : Insert Document (PENDING_INTAKE), Job (QUEUED) & audit
+API --> SPA : 202 Accepted (document_id, job_id)
+
+== 2. Async Claim & Sandboxed Hard Intake Gate ==
+
+Worker -> DB : Claim ANALYZE job (SKIP LOCKED, 120s lease)
+DB --> Worker : Claimed job + quarantine metadata
+Worker -> Store : Stage quarantine snapshot (O_NOFOLLOW) & verify SHA-256
+Worker -> Worker : Sandboxed intake check (encryption, xref, bomb limits)
+
+alt Intake rejected (encrypted / malformed / limits)
+  Worker -> DB : Mark Document=REJECTED, Job=FAILED & PII-free audit
+  Worker -> Store : Purge quarantine file (inode-verified)
+else Intake valid
+  Worker -> Store : Atomically promote immutable original (fsync + replace)
+  Worker -> DB : Record page_count, original path & PII-free audit
+
+  == 3. Per-Page 3-Way Extraction & Safe Previews ==
+
+  loop for each page 1..N (sandboxed classify: NATIVE | SCANNED | MIXED)
+    alt NATIVE page
+      Worker -> Worker : Extract visible native text & bboxes to PageIR
+    else SCANNED_FLATTENED or MIXED page
+      Worker -> Worker : 300 DPI deskew + offline Tesseract OCR (vie+eng) to PageIR
+    end
+    Worker -> Store : Stage safe preview PNG (page_n.png)
+  end
+
+  == 4. Bilingual Hybrid ML Detection & Atomic Publish ==
+
+  Worker -> ML : POST /v1/detect (text blocks, Bearer token)
+  ML -> ML : VI/EN inference + HybridArbiter (6 canonical groups)
+  ML --> Worker : Offset-only spans (start, end, group, score; zero raw PII)
+  Worker -> Worker : Map spans to visual CropBox ReviewRegions
+  Worker -> Store : Atomically publish preview PNGs (if not tombstoned)
+  Worker -> DB : Persist pages, entities (text_hash), DRAFT rev 1;\nmark Document=ANALYZED, Job=SUCCEEDED
+end
+
+@enduml

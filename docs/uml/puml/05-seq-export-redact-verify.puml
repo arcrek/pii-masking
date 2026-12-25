@@ -1,0 +1,67 @@
+@startuml
+!include _theme.puml
+skinparam maxMessageSize 240
+autonumber
+
+title UC-07 & UC-08: Idempotent Export, Destructive Redaction, Independent Verification & Fail-Closed Download
+
+actor Reviewer
+participant "Web SPA" as SPA
+participant "Export API" as API
+database "PostgreSQL &\nStorage" as Data
+participant Worker
+participant "Redaction Engine\n(PyMuPDF)" as Redactor
+participant "Verification Runner" as Verifier <<zero-PyMuPDF>>
+
+== Phase 1: Idempotent Export Trigger (UC-07) ==
+
+Reviewer -> SPA : Request redacted PDF export
+activate SPA
+SPA -> API : POST /api/v1/documents/{id}/exports (X-CSRF-Token, revision_no, idempotency_key)
+activate API
+API -> Data : Verify CSRF/RBAC, LOCKED revision & enqueue/reuse EXPORT job + audit
+Data --> API : job_id (QUEUED)
+API --> SPA : 202 Accepted (job_id, Cache-Control: no-store)
+deactivate API
+deactivate SPA
+
+== Phase 2: Sandboxed Destructive Redaction (PyMuPDF) ==
+
+Worker -> Data : Claim EXPORT job (SKIP LOCKED) & load original PDF + LOCKED regions
+activate Worker
+Data --> Worker : Job payload & target CropBox regions
+Worker -> Redactor : Launch scrubbed subprocess (zero secrets, RSS/timeout caps, tombstone poll)
+activate Redactor
+Redactor -> Redactor : Decouple shared XObjects, delete vector glyphs/paths, zero raster pixels & strip metadata/hidden objects (single %%EOF)
+Redactor -> Data : Write staged redacted PDF
+Redactor --> Worker : Staged PDF ready
+deactivate Redactor
+
+== Phase 3: Independent Zero-PyMuPDF Verification (UC-08: VER-01..06) ==
+
+Worker -> Verifier : Launch separate scrubbed subprocess (zero pymupdf/fitz imports)
+activate Verifier
+Verifier -> Verifier : VER-01..06: pdfplumber text, raster/OCR, qpdf structure/%%EOF, integrity & residual PII rescan
+Verifier --> Worker : PII-free VerificationSummary (PASS | FAIL | residual candidates)
+deactivate Verifier
+
+== Phase 4: Verification Gate & Fail-Closed Download (UC-07) ==
+
+alt PASS (zero leaks & zero unreviewed residuals)
+  Worker -> Data : Check tombstone, publish export + SHA-256, save PASS report & mark REDACTED
+  Reviewer -> SPA : View verification report & download redacted PDF
+  activate SPA
+  SPA -> API : GET /verification & GET /exports/{artifact_id}/download
+  activate API
+  API -> Data : Verify LOCKED revision, PASS report, SHA-256 & O_NOFOLLOW handle + audit
+  API --> SPA : 200 OK StreamingResponse (application/pdf, no-store, nosniff)
+  deactivate API
+  deactivate SPA
+else FAIL / INCONCLUSIVE or VER-06 residual PII
+  Worker -> Data : Discard staged PDF, save report & block download (VER-06: open new DRAFT)
+  SPA -> API : GET /verification or /exports/{artifact_id}/download
+  API --> SPA : 409 Conflict / FAIL report (download blocked — return to review)
+end
+deactivate Worker
+
+@enduml
