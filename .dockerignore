@@ -49,9 +49,12 @@ frontend/dist/
 frontend/test-results/
 frontend/playwright-report/
 frontend/tests/
+frontend/tests-live/
+frontend/test-results-live/
 frontend/unit/
 frontend/playwright.config.js
 frontend/playwright.api.config.js
+frontend/playwright.live.config.js
 
 # Storage and logs
 storage/private/*
