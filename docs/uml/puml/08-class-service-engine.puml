@@ -4,352 +4,128 @@
 title Class Diagram (2/2) — Service, Worker & Engine Architecture
 
 top to bottom direction
-skinparam dpi 86
+skinparam dpi 125
 skinparam linetype polyline
-skinparam nodesep 18
-skinparam ranksep 28
-scale max 3800 width
+skinparam nodesep 22
+skinparam ranksep 52
 
-package "API & Security Boundary (api container)" as pkg_api {
-  class AuthRouter {
-    + login(payload) : AuthSessionResponse
-    + logout(current) : Response
-    + me(current) : UserInfoResponse
+package "API & Security Boundary" as pkg_api {
+  class ApiGateway <<service>> {
+    + handle_auth_and_documents() : Response
+    + handle_review_workflow() : Response
+    + handle_export_and_health() : Response
   }
 
-  class DocumentRouter {
-    + list_documents(limit, offset) : DocumentListResponse
-    + upload_document(file) : DocumentUploadResponse
-    + get_page_preview(doc_id, page_no) : FileResponse
-    + list_document_jobs(doc_id) : JobListResponse
-    + get_document_job(doc_id, job_id) : JobStatusResponse
-    + delete_document(doc_id) : DocumentDeleteResponse
-  }
-
-  class ReviewRouter {
-    + get_review_document(doc_id) : ReviewDocumentResponse
-    + patch_review_decisions(doc_id, payload) : ReviewDocumentResponse
-    + post_lock_review(doc_id, payload) : ReviewDocumentResponse
-    + post_retry_page(doc_id, page_no) : ReviewDocumentResponse
-  }
-
-  class ExportRouter {
-    + post_trigger_export(doc_id, payload) : ExportTriggerResponse
-    + get_exports(doc_id) : ExportListResponse
-    + get_export_metadata(doc_id, artifact_id) : ExportResponse
-    + download_export(doc_id, artifact_id) : StreamingResponse
-    + get_verification_report(doc_id) : VerificationReportResponse
-  }
-
-  class HealthRouter {
-    + health() : Dict
-    + ready() : JSONResponse
-    + metrics(current) : Dict
-  }
-
-  class DbSessionService <<service>> {
-    + verify_user_credentials(db, user, pwd) : Optional[UserORM]
-    + create_session(db, user, ip, ua) : Tuple
-    + authenticate_token(db, token) : Tuple
-    + revoke_session(db, token_jti) : bool
-    + revoke_user_sessions(db, user_id) : int
-  }
-
-  class DbLoginRateLimiter <<service>> {
-    + reserve_attempt(db, user, ip) : RateLimitReservation
-    + record_success(db, user, ip) : None
-    + prune_expired(db, now, limit) : int
-  }
-
-  class CsrfVerifier <<service>> {
-    + generate_csrf_token() : str
-    + compare_csrf_tokens(cookie, header) : bool
-    + verify_request_origin(request, cfg) : None
-    + verify_csrf(request) : None
-  }
-
-  class OwnerRbacGuard <<service>> {
-    + get_current_user(request, db) : AuthenticatedContext
-    + require_document_owner(doc_id, db, current) : DocumentORM
+  class SecurityGuard <<service>> {
+    + authenticate_session_and_rate_limit() : AuthContext
+    + verify_csrf_and_origin() : None
+    + require_document_owner() : Document
   }
 
   class AuditLogger <<service>> {
-    + record_audit_event(db, action, resource, status) : AuditLogORM
+    + record_audit_event() : AuditLog
   }
-
-  AuthRouter -[hidden]right- DocumentRouter
-  DocumentRouter -[hidden]right- ReviewRouter
-  AuthRouter -[hidden]down- ExportRouter
-  DocumentRouter -[hidden]down- HealthRouter
-  ExportRouter -[hidden]down- DbSessionService
-  HealthRouter -[hidden]down- DbLoginRateLimiter
-  ReviewRouter -[hidden]down- CsrfVerifier
-  DbSessionService -[hidden]down- OwnerRbacGuard
-  DbLoginRateLimiter -[hidden]down- AuditLogger
 }
 
-package "Application Services & Storage" as pkg_services {
+package "Core Services & Storage" as pkg_services {
   class ReviewService <<service>> {
-    + build_review_document_response(db, doc) : ReviewDocumentResponse
-    + save_review_decisions(db, doc, payload) : ReviewDocumentResponse
-    + lock_review_revision(db, doc, payload) : ReviewDocumentResponse
-    + retry_document_page(db, doc, page_no) : ReviewDocumentResponse
+    + save_review_decisions() : ReviewDocument
+    + lock_review_revision() : ReviewDocument
+    + retry_document_page() : ReviewDocument
   }
 
   class ExportService <<service>> {
-    + request_export(db, doc, payload) : ExportTriggerResponse
-    + list_document_exports(db, doc) : ExportListResponse
-    + get_document_export(db, doc, artifact_id) : ExportResponse
-    + get_latest_verification_report(db, doc) : VerificationReportResponse
-    + prepare_export_download(db, doc, artifact_id) : Tuple
-    + resolve_effective_verification(reports) : Tuple
+    + request_export() : ExportTrigger
+    + prepare_verified_download() : Stream
+    + get_verification_report() : VerificationReport
   }
 
   class RetentionService <<service>> {
-    + delete_document_tombstone(db, doc, store) : DocumentDeleteResponse
-    + purge_expired_documents(db, store, days) : Dict
+    + delete_document_tombstone() : DeleteResult
+    + purge_expired_documents() : PurgeStats
   }
 
-  class LocalDocumentStore <<service>> {
-    + ensure_dirs() : None
-    + write_quarantine_pdf(doc_id, stream, max_bytes) : Tuple
-    + resolve_preview_png(doc_id, page_no) : Path
-    + open_verified_export_pdf(path, sha256) : Tuple
-    + purge_document_artifacts(doc_id, paths, jobs) : int
-    + purge_unreferenced_exports(referenced, min_age) : int
+  class DocumentStore <<service>> {
+    + write_quarantine_pdf() : Checksum
+    + resolve_preview_and_export() : Path
+    + purge_document_artifacts() : int
   }
-
-  ReviewService -[hidden]down- RetentionService
-  ExportService -[hidden]down- LocalDocumentStore
 }
 
-package "Zero-Egress Worker & OCR Pipeline (worker container)" as pkg_worker {
-  class WorkerRunner <<engine>> {
-    + register_handler(job_type, handler) : None
-    + reap_stale_leases(db) : Dict
-    + claim_next_job(db) : Optional[ClaimedJob]
-    + renew_lease(job_id, expected_attempt) : bool
-    + is_tombstoned_or_cancelled(job_id, doc_id) : bool
-    + run_intake_and_promote(job, staging_dir) : IntakeResult
-    + process_job(job) : str
-    + run_once() : Optional[str]
-    + run_forever() : None
+package "Async Pipeline (Worker, OCR & ML)" as pkg_worker {
+  class WorkerOrchestrator <<engine>> {
+    + claim_and_lease_job() : ClaimedJob
+    + run_analyze_stage() : AnalysisResult
+    + run_export_and_verify_stage() : ExportResult
   }
 
   class SubprocessSandbox <<engine>> {
-    + build_scrubbed_env(extra_env, tmp_dir) : Dict
-    + job_staging_dir(temp_dir, job_id, attempt) : Path
-    + run_isolated_subprocess(cmd, staging, timeout, rss) : SandboxResult
+    + run_isolated_subprocess() : SandboxResult
+    + validate_pdf_intake() : IntakeReport
   }
 
-  class IntakeValidator <<engine>> {
-    + validate_pdf_file(path, max_pages, max_xref, max_mb) : Dict
+  class OcrExtractor <<engine>> {
+    + classify_and_extract_pages() : List[PageIR]
+    + run_offline_tesseract_ocr() : List[TokenIR]
+    + map_entities_to_regions() : List[RegionPayload]
   }
 
-  class PageClassifier <<engine>> {
-    + classify_page(page, page_no, cfg) : PageClassificationResult
-    + classify_document(doc_or_path, cfg) : List
-  }
-
-  class NativeExtractor <<target>> {
-    + extract_native_page(page, classification) : PageIR
-  }
-
-  class ScannedExtractor <<target>> {
-    + extract_scanned_page(page, engine, dpi) : ScannedExtractionResult
-    + estimate_skew_angle(gray_image) : float
-    + deskew_image(image, angle_deg) : Tuple
-  }
-
-  class TesseractOcrEngine <<target>> {
-    + recognize_image(image_path, languages) : List[TokenIR]
-  }
-
-  class RegionMapper <<target>> {
-    + map_entities_to_regions(page_ir, entities) : List[RegionPayload]
-  }
-
-  WorkerRunner -[hidden]down- NativeExtractor
-  SubprocessSandbox -[hidden]down- ScannedExtractor
-  IntakeValidator -[hidden]down- TesseractOcrEngine
-  PageClassifier -[hidden]down- RegionMapper
-}
-
-package "Bilingual ML Service (ml-service container)" as pkg_ml {
-  class MlServiceClient <<service>> {
-    + health() : HealthResponse
-    + ready() : ReadyResponse
-    + detect_blocks(blocks, request_id) : DetectResponse
-    + detect_text(text, block_id, lang_hint) : DetectBlockResult
-    + close() : None
-  }
-
-  class PiiInferenceEngine <<engine>> {
-    + detect_language(text) : str
-    + predict_chunk(text, offset, lang_hint) : List
-    + predict(text, lang_hint) : List[DetectedEntitySpan]
-    + predict_batch(texts, lang_hint) : List
-    + disable_neural_models() : None
-  }
-
-  class EnglishNeuralNerDetector <<engine>> {
-    + extract(text) : List[Dict]
-    + model_id() : str
-    + is_loaded() : bool
-    + active_recognizers() : List[str]
-  }
-
-  class HybridArbiter <<engine>> {
-    + resolve(candidates, apply_thresholds, text) : List[Dict]
-  }
-
-  MlServiceClient -[hidden]down- EnglishNeuralNerDetector
-  PiiInferenceEngine -[hidden]down- HybridArbiter
-}
-
-package "Redaction vs. Independent Verification Boundary" as pkg_red_ver {
-  package "PyMuPDF Redaction Engine" as pkg_red {
-    class RedactionEngine <<target>> {
-      + redact(input_pdf, output_pdf, request) : RedactionReport
-    }
-
-    class XObjectDecoupler <<target>> {
-      + decouple_shared_xobjects(doc) : DecouplingStats
-    }
-
-    class HiddenDataSanitizer <<target>> {
-      + sanitize_hidden_data(doc) : SanitizationStats
-    }
-
-    class RedactionValidator <<target>> {
-      + validate_redaction_plan(doc, request) : ValidatedRedactionPlan
-    }
-
-    RedactionEngine -[hidden]down- XObjectDecoupler
-    RedactionValidator -[hidden]down- HiddenDataSanitizer
-  }
-
-  package "Independent Verification (Zero-PyMuPDF)" as pkg_ver {
-    class VerificationRunner <<zero-PyMuPDF>> {
-      + run_verification(pdf_path, targets, qpdf_bin) : VerificationSummary
-    }
-
-    class TextCheck_VER01 <<zero-PyMuPDF>> {
-      + verify_text_redaction(pdf_path, targets, tol_pt) : CheckResult
-    }
-
-    class ImageCheck_VER02 <<zero-PyMuPDF, target>> {
-      + verify_image_redaction(pdf_path, targets, dpi) : CheckResult
-    }
-
-    class StructureCheck_VER03 <<zero-PyMuPDF>> {
-      + verify_pdf_structure(pdf_path, qpdf_bin, depth) : CheckResult
-    }
-
-    class IntegrityCheck_VER04 <<zero-PyMuPDF, target>> {
-      + verify_page_integrity(orig_specs, redacted_path) : CheckResult
-    }
-
-    class PiiRescan_VER06 <<zero-PyMuPDF, target>> {
-      + verify_pdf_pii_rescan(pdf_path, rejected, ml_client) : CheckResult
-    }
-
-    VerificationRunner -[hidden]down- StructureCheck_VER03
-    TextCheck_VER01 -[hidden]down- IntegrityCheck_VER04
-    ImageCheck_VER02 -[hidden]down- PiiRescan_VER06
+  class BilingualMlService <<service>> {
+    + detect_pii_blocks() : DetectResponse
+    + resolve_hybrid_ner_and_regex() : List[Entity]
   }
 }
 
-' API & Security internal wiring
-AuthRouter --> DbSessionService
-AuthRouter --> DbLoginRateLimiter
-AuthRouter --> CsrfVerifier
-AuthRouter --> AuditLogger
+package "Redaction vs. Verification Boundary" as pkg_red_ver {
+  class RedactionEngine <<engine>> {
+    + redact_with_pymupdf() : RedactionReport
+    + decouple_shared_xobjects() : DecouplingStats
+    + sanitize_hidden_pdf_data() : SanitizationStats
+  }
 
-DocumentRouter --> OwnerRbacGuard
-DocumentRouter --> CsrfVerifier
-DocumentRouter --> LocalDocumentStore
-DocumentRouter --> RetentionService
-DocumentRouter --> AuditLogger
+  class VerificationRunner <<zero-PyMuPDF>> {
+    + verify_text_and_image_ver01_02() : CheckResult
+    + verify_structure_and_integrity_ver03_04() : CheckResult
+    + run_pii_rescan_ver06() : VerificationSummary
+  }
+}
 
-ReviewRouter --> OwnerRbacGuard
-ReviewRouter --> CsrfVerifier
-ReviewRouter --> ReviewService
+' API & Security wiring
+ApiGateway -right-> SecurityGuard : auth / CSRF / RBAC >
+SecurityGuard -down-> AuditLogger : security events >
+ApiGateway -down-> ReviewService : review ops >
+ApiGateway -down-> ExportService : export / verify >
+ApiGateway -down-> RetentionService : delete >
+ApiGateway -down-> DocumentStore : upload / preview >
 
-ExportRouter --> OwnerRbacGuard
-ExportRouter --> CsrfVerifier
-ExportRouter --> ExportService
-ExportRouter --> LocalDocumentStore
+' Core Services & Storage dependencies
+ReviewService -up-> AuditLogger : audit >
+ExportService -down-> DocumentStore : verified PDF >
+ExportService -up-> AuditLogger : audit >
+RetentionService -down-> DocumentStore : purge files >
+RetentionService -up-> AuditLogger : audit >
 
-HealthRouter --> OwnerRbacGuard
-HealthRouter --> AuditLogger
-OwnerRbacGuard --> DbSessionService
-OwnerRbacGuard --> AuditLogger
+' Async Worker, OCR & ML orchestration
+WorkerOrchestrator -right-> SubprocessSandbox : isolated intake >
+WorkerOrchestrator -down-> OcrExtractor : ANALYZE stage >
+WorkerOrchestrator -down-> BilingualMlService : HTTP /v1/detect >
+WorkerOrchestrator --> DocumentStore : promote / read >
+WorkerOrchestrator --> AuditLogger : job events >
 
-' Application Services dependencies
-ReviewService --> AuditLogger
-ExportService --> LocalDocumentStore
-ExportService --> AuditLogger
-RetentionService --> LocalDocumentStore
-RetentionService --> AuditLogger
+' Redaction (PyMuPDF) vs. Independent Verification (zero-PyMuPDF)
+WorkerOrchestrator -down-> RedactionEngine : EXPORT (PyMuPDF) >
+WorkerOrchestrator -down-> VerificationRunner : fail-closed gate >
+VerificationRunner .up.> BilingualMlService : residual rescan
 
-' Worker & OCR Pipeline orchestration
-WorkerRunner --> SubprocessSandbox : spawns isolated child >
-WorkerRunner --> LocalDocumentStore : promotes / reads >
-WorkerRunner --> AuditLogger
-SubprocessSandbox ..> IntakeValidator : isolated CLI
-WorkerRunner --> PageClassifier : ANALYZE stage >
-PageClassifier ..> NativeExtractor : NATIVE
-PageClassifier ..> ScannedExtractor : SCANNED / MIXED
-ScannedExtractor --> TesseractOcrEngine : offline VI+EN OCR >
-WorkerRunner --> RegionMapper : offset -> visual_rects >
-WorkerRunner --> MlServiceClient : Bearer HTTP (/v1/detect) >
-
-' ML Service internal composition
-MlServiceClient ..> PiiInferenceEngine : internal HTTP
-PiiInferenceEngine *-- EnglishNeuralNerDetector : EN neural NER
-PiiInferenceEngine *-- HybridArbiter : overlap & taxonomy arbiter
-
-' Export stage: Redaction vs. Independent Verification
-WorkerRunner --> RedactionEngine : EXPORT stage (PyMuPDF) >
-RedactionEngine --> RedactionValidator : preflight >
-RedactionEngine --> XObjectDecoupler : xref_copy shared XObjects >
-RedactionEngine --> HiddenDataSanitizer : strip hidden PDF data >
-
-WorkerRunner --> VerificationRunner : fail-closed gate >
-VerificationRunner --> TextCheck_VER01 : pdfplumber
-VerificationRunner --> ImageCheck_VER02 : poppler + OCR
-VerificationRunner --> StructureCheck_VER03 : pikepdf + qpdf
-VerificationRunner --> IntegrityCheck_VER04 : pikepdf + poppler
-VerificationRunner --> PiiRescan_VER06 : residual scan
-PiiRescan_VER06 ..> MlServiceClient : rescan text
-
-' Clean 2-column architectural stack for crisp A4 Landscape aspect ratio
-AuditLogger -[hidden]down- ReviewService
-OwnerRbacGuard -[hidden]down- ExportService
-
-RetentionService -[hidden]down- RedactionEngine
-LocalDocumentStore -[hidden]down- VerificationRunner
-
-NativeExtractor -[hidden]down- MlServiceClient
-TesseractOcrEngine -[hidden]down- PiiInferenceEngine
-
-note bottom of pkg_red_ver
-  <b>Zero-Shared-Code Architectural Boundary (RED vs. VER):</b>
-  • <b>PyMuPDF Redaction Engine</b> uses PyMuPDF (>= 1.25.0, < 2.0) to delete vector glyphs,
-    decouple shared XObjects, zero raster pixels, and purge hidden PDF objects.
-  • <b>Independent Verification (Zero-PyMuPDF)</b> is strictly forbidden from importing
-    <i>pymupdf</i> / <i>fitz</i> (enforced by automated AST import test); it relies exclusively on
-    <i>pdfplumber</i>, <i>poppler-utils</i> (<i>pdftoppm</i>/<i>pdfimages</i>), and <i>pikepdf</i>/<i>qpdf</i>.
-end note
-
-legend right
-  |= Stereotype |= Meaning |
-  | <<service>> | Stateless application, security, storage, or HTTP client service (implemented on main) |
-  | <<engine>> | Core pipeline, sandbox, or ML inference engine (implemented on main) |
-  | <<target>> | Approved target-architecture module (OCR extraction / PyMuPDF redaction pipeline) |
-  | <<zero-PyMuPDF>> | Independent verification module strictly forbidden from importing PyMuPDF/fitz (main) |
-  | <<zero-PyMuPDF, target>> | Independent zero-PyMuPDF check staged on target verification branch (VER-02/04/06) |
-endlegend
+' 2x2 package grid hints for crisp A4/slide landscape proportions
+SecurityGuard -[hidden]right- WorkerOrchestrator
+ReviewService -[hidden]right- ExportService
+ReviewService -[hidden]down- RetentionService
+ExportService -[hidden]down- DocumentStore
+RetentionService -[hidden]right- DocumentStore
+OcrExtractor -[hidden]right- BilingualMlService
+RedactionEngine -[hidden]right- VerificationRunner
+OcrExtractor -[hidden]down- RedactionEngine
+BilingualMlService -[hidden]down- VerificationRunner
 
 @enduml

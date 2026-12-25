@@ -1,209 +1,67 @@
 @startuml
 !include _theme.puml
-skinparam maxMessageSize 180
+skinparam maxMessageSize 240
 autonumber
 
-title UC-07 & UC-08: Idempotent Export, Destructive Redaction, Independent Verification (VER-01..06) & Fail-Closed Download
+title UC-07 & UC-08: Idempotent Export, Destructive Redaction, Independent Verification & Fail-Closed Download
 
 actor Reviewer
 participant "Web SPA" as SPA
-
-box "API & Export Services" #F8FAFC
-  participant ExportRouter
-  participant CsrfVerifier
-  participant OwnerRbacGuard
-  participant ExportService
-  participant AuditLogger
-end box
-
-database PostgreSQL
-participant LocalDocumentStore
-
-box "Worker & PyMuPDF Redaction" #F0F9FF
-  participant WorkerRunner
-  participant SubprocessSandbox
-  participant RedactionEngine
-end box
-
-box "Independent Zero-PyMuPDF Verifier" #F0FDF4
-  participant "VerificationRunner" as VerificationRunner <<zero-PyMuPDF>>
-end box
+participant "Export API" as API
+database "PostgreSQL &\nStorage" as Data
+participant Worker
+participant "Redaction Engine\n(PyMuPDF)" as Redactor
+participant "Verification Runner" as Verifier <<zero-PyMuPDF>>
 
 == Phase 1: Idempotent Export Trigger (UC-07) ==
 
-Reviewer -> SPA : Click Export Redacted PDF
+Reviewer -> SPA : Request redacted PDF export
 activate SPA
-SPA -> ExportRouter : POST /api/v1/documents/{id}/exports\n(X-CSRF-Token, revision_no, idempotency_key)
-activate ExportRouter
-
-ExportRouter -> CsrfVerifier : verify_csrf(request)
-activate CsrfVerifier
-CsrfVerifier --> ExportRouter : verified
-deactivate CsrfVerifier
-
-ExportRouter -> OwnerRbacGuard : require_document_owner(doc_id, current)
-activate OwnerRbacGuard
-OwnerRbacGuard --> ExportRouter : owned doc
-deactivate OwnerRbacGuard
-
-ExportRouter -> ExportService : request_export(db, doc, payload, current)
-activate ExportService
-ExportService -> PostgreSQL : lock_active_document()\nVerify latest revision is LOCKED (revision_id, revision_no),\nzero FAILED pages, zero PROPOSED regions
-activate PostgreSQL
-PostgreSQL --> ExportService : validated LOCKED revision
-deactivate PostgreSQL
-
-ExportService -> PostgreSQL : Check/INSERT Job(EXPORT, QUEUED, scoped idempotency_key)\nenforcing partial unique index uq_jobs_active_idempotency
-activate PostgreSQL
-ExportService -> AuditLogger : record_audit_event("EXPORT_REQUESTED", doc_id, job_id)
-activate AuditLogger
-AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free) + COMMIT
-PostgreSQL --> AuditLogger : committed
-deactivate AuditLogger
-PostgreSQL --> ExportService : job_id (new or reused)
-deactivate PostgreSQL
-
-ExportService --> ExportRouter : ExportTriggerResponse (job_id, status='QUEUED', reused)
-deactivate ExportService
-ExportRouter --> SPA : 202 Accepted (Cache-Control: no-store)
-deactivate ExportRouter
-SPA --> Reviewer : Display export & verification progress
+SPA -> API : POST /api/v1/documents/{id}/exports (X-CSRF-Token, revision_no, idempotency_key)
+activate API
+API -> Data : Verify CSRF/RBAC, LOCKED revision & enqueue/reuse EXPORT job + audit
+Data --> API : job_id (QUEUED)
+API --> SPA : 202 Accepted (job_id, Cache-Control: no-store)
+deactivate API
 deactivate SPA
 
-== Phase 2: Destructive Redaction (PyMuPDF in Scrubbed SubprocessSandbox) ==
+== Phase 2: Sandboxed Destructive Redaction (PyMuPDF) ==
 
-WorkerRunner -> PostgreSQL : claim_next_job() via SELECT ... FOR UPDATE SKIP LOCKED\nLoad immutable original path + LOCKED revision regions
-activate WorkerRunner
-activate PostgreSQL
-PostgreSQL --> WorkerRunner : ClaimedJob(EXPORT) + target regions
-deactivate PostgreSQL
+Worker -> Data : Claim EXPORT job (SKIP LOCKED) & load original PDF + LOCKED regions
+activate Worker
+Data --> Worker : Job payload & target CropBox regions
+Worker -> Redactor : Launch scrubbed subprocess (zero secrets, RSS/timeout caps, tombstone poll)
+activate Redactor
+Redactor -> Redactor : Decouple shared XObjects, delete vector glyphs/paths, zero raster pixels & strip metadata/hidden objects (single %%EOF)
+Redactor -> Data : Write staged redacted PDF
+Redactor --> Worker : Staged PDF ready
+deactivate Redactor
 
-WorkerRunner -> SubprocessSandbox : Launch scrubbed redaction subprocess\n(zero secrets, RSS/timeout caps, 30s heartbeat, 5s tombstone poll)
-activate SubprocessSandbox
-SubprocessSandbox -> RedactionEngine : redact(input_pdf, output_pdf, request)
-activate RedactionEngine
+== Phase 3: Independent Zero-PyMuPDF Verification (UC-08: VER-01..06) ==
 
-RedactionEngine -> RedactionEngine : RedactionValidator: validate targets & convert visual CropBox\ncoords via page.derotation_matrix
-RedactionEngine -> RedactionEngine : XObjectDecoupler: clone shared image/Form XObjects & /SMask\n(xref_copy so Page A never mutates Page B)
-RedactionEngine -> RedactionEngine : Permanently delete vector glyphs/paths, zero overlapping\nraster pixels & strip invisible 3 Tr OCR text
-RedactionEngine -> RedactionEngine : HiddenDataSanitizer: purge Info/XMP metadata, annotations,\nAcroForm, JS, OCGs; non-incremental save (garbage=4, single %%EOF)
+Worker -> Verifier : Launch separate scrubbed subprocess (zero pymupdf/fitz imports)
+activate Verifier
+Verifier -> Verifier : VER-01..06: pdfplumber text, raster/OCR, qpdf structure/%%EOF, integrity & residual PII rescan
+Verifier --> Worker : PII-free VerificationSummary (PASS | FAIL | residual candidates)
+deactivate Verifier
 
-RedactionEngine -> LocalDocumentStore : Write staged temp redacted PDF in job staging dir
-activate LocalDocumentStore
-LocalDocumentStore --> RedactionEngine : staged_temp_pdf
-deactivate LocalDocumentStore
-RedactionEngine --> SubprocessSandbox : redaction completed
-deactivate RedactionEngine
-SubprocessSandbox --> WorkerRunner : staged_temp_pdf
-deactivate SubprocessSandbox
+== Phase 4: Verification Gate & Fail-Closed Download (UC-07) ==
 
-== Phase 3: Independent Verification (Zero-PyMuPDF Separate Subprocess) ==
-
-WorkerRunner -> SubprocessSandbox : Launch separate scrubbed verification subprocess\n(strictly zero pymupdf/fitz imports)
-activate SubprocessSandbox
-SubprocessSandbox -> VerificationRunner : run_verification(staged_temp_pdf, targets, rejected_regions)
-activate VerificationRunner
-note right of VerificationRunner
-  Independent zero-PyMuPDF toolchain:
-  • VER-01: pdfplumber text check in visual CropBox
-  • VER-02: pdftoppm/pdfimages pixel & crop re-OCR
-  • VER-03: pikepdf/qpdf hidden-data & single %%EOF
-  • VER-04: page count, dimensions & integrity
-  • VER-06: residual PII rescan (native + post-OCR)
-    vs. user-rejected IoU + normalized text_hash
-end note
-VerificationRunner --> SubprocessSandbox : PII-free VerificationSummary\n(PASS | FAIL | INCONCLUSIVE; + VER-06 residual findings)
-deactivate VerificationRunner
-SubprocessSandbox --> WorkerRunner : verification_result.json
-deactivate SubprocessSandbox
-
-alt overall_status == PASS (zero leaks, zero unreviewed residuals)
-  WorkerRunner -> PostgreSQL : SELECT ... FOR UPDATE on documents\nVerify documents.deleted_at IS NULL & CAS job ownership
-  activate PostgreSQL
-  WorkerRunner -> LocalDocumentStore : Atomically publish clean PDF to exports/ & compute SHA-256
-  activate LocalDocumentStore
-  LocalDocumentStore --> WorkerRunner : (export_path, sha256_checksum)
-  deactivate LocalDocumentStore
-  WorkerRunner -> PostgreSQL : INSERT ExportArtifact (SHA-256) + PII-free VerificationReport (PASS)\nUPDATE Document=REDACTED, Job=SUCCEEDED + COMMIT
-  PostgreSQL --> WorkerRunner : committed
-  deactivate PostgreSQL
-else VER-06 detects new unreviewed residual candidate
-  WorkerRunner -> LocalDocumentStore : Immediately discard staged temp PDF
-  activate LocalDocumentStore
-  LocalDocumentStore --> WorkerRunner : wiped
-  deactivate LocalDocumentStore
-  WorkerRunner -> PostgreSQL : UPDATE LOCKED ReviewRevision SET status='SUPERSEDED'\nINSERT new DRAFT (revision_no + 1) with residual regions\nPersist VerificationReport + block download + COMMIT
-  activate PostgreSQL
-  PostgreSQL --> WorkerRunner : committed (Reviewer loops back to UC-04)
-  deactivate PostgreSQL
-else FAIL or INCONCLUSIVE (fail-closed)
-  WorkerRunner -> LocalDocumentStore : Immediately wipe staged temp PDF (fail-closed)
-  activate LocalDocumentStore
-  LocalDocumentStore --> WorkerRunner : wiped
-  deactivate LocalDocumentStore
-  WorkerRunner -> PostgreSQL : Persist PII-free VerificationReport (export_id=NULL)\nUPDATE Job=FAILED + COMMIT
-  activate PostgreSQL
-  PostgreSQL --> WorkerRunner : committed (download blocked)
-  deactivate PostgreSQL
+alt PASS (zero leaks & zero unreviewed residuals)
+  Worker -> Data : Check tombstone, publish export + SHA-256, save PASS report & mark REDACTED
+  Reviewer -> SPA : View verification report & download redacted PDF
+  activate SPA
+  SPA -> API : GET /verification & GET /exports/{artifact_id}/download
+  activate API
+  API -> Data : Verify LOCKED revision, PASS report, SHA-256 & O_NOFOLLOW handle + audit
+  API --> SPA : 200 OK StreamingResponse (application/pdf, no-store, nosniff)
+  deactivate API
+  deactivate SPA
+else FAIL / INCONCLUSIVE or VER-06 residual PII
+  Worker -> Data : Discard staged PDF, save report & block download (VER-06: open new DRAFT)
+  SPA -> API : GET /verification or /exports/{artifact_id}/download
+  API --> SPA : 409 Conflict / FAIL report (download blocked — return to review)
 end
-deactivate WorkerRunner
-
-== Phase 4: Verification Report & Fail-Closed Streaming Download (UC-07) ==
-
-Reviewer -> SPA : View verification report & download redacted PDF
-activate SPA
-SPA -> ExportRouter : GET /api/v1/documents/{id}/verification
-activate ExportRouter
-ExportRouter -> OwnerRbacGuard : require_document_owner(doc_id, current)
-activate OwnerRbacGuard
-OwnerRbacGuard --> ExportRouter : owned doc
-deactivate OwnerRbacGuard
-ExportRouter -> ExportService : get_latest_verification_report(db, doc)
-activate ExportService
-ExportService -> PostgreSQL : Resolve effective verification report fail-closed
-activate PostgreSQL
-PostgreSQL --> ExportService : PII-free VerificationReportORM
-deactivate PostgreSQL
-ExportService --> ExportRouter : VerificationReportResponse
-deactivate ExportService
-ExportRouter --> SPA : 200 OK (PII-free check codes, counts, overall_status)
-deactivate ExportRouter
-
-SPA -> ExportRouter : GET /api/v1/documents/{id}/exports/{artifact_id}/download
-activate ExportRouter
-ExportRouter -> OwnerRbacGuard : require_document_owner(doc_id, current)
-activate OwnerRbacGuard
-OwnerRbacGuard --> ExportRouter : owned doc
-deactivate OwnerRbacGuard
-ExportRouter -> ExportService : prepare_export_download(db, doc, artifact_id, store, current)
-activate ExportService
-ExportService -> PostgreSQL : lock_active_document(share=True)\nVerify latest revision is LOCKED, matches artifact,\nand effective VerificationReport == PASS
-activate PostgreSQL
-PostgreSQL --> ExportService : gate result
-deactivate PostgreSQL
-
-alt Revision superseded or VerificationReport != PASS
-  ExportService --> ExportRouter : raise 409 (EXPORT_SUPERSEDED / VERIFICATION_NOT_PASSED)
-  ExportRouter --> SPA : 409 Conflict (fail-closed download blocked)
-else PASS gate verified
-  ExportService -> LocalDocumentStore : open_verified_export_pdf(storage_path, expected_sha256)\n(O_NOFOLLOW single handle, %PDF- + SHA-256 + fstat inode check)
-  activate LocalDocumentStore
-  LocalDocumentStore --> ExportService : (verified_handle, content_length)
-  deactivate LocalDocumentStore
-  ExportService -> AuditLogger : record_audit_event("EXPORT_DOWNLOADED", artifact_id)
-  activate AuditLogger
-  AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free) + COMMIT
-  activate PostgreSQL
-  PostgreSQL --> AuditLogger : committed
-  deactivate PostgreSQL
-  AuditLogger --> ExportService : logged
-  deactivate AuditLogger
-  ExportService --> ExportRouter : (verified_handle, content_length, download_name)
-  ExportRouter --> SPA : 200 OK StreamingResponse (application/pdf, direct from verified handle)\nCache-Control: no-store; CSP: default-src 'none'; X-Content-Type-Options: nosniff
-  SPA --> Reviewer : Save redacted PDF locally
-end
-deactivate ExportService
-deactivate ExportRouter
-deactivate SPA
+deactivate Worker
 
 @enduml
