@@ -427,6 +427,24 @@ def _collect_image_placements(
                         )
                     )
                     continue
+                if str(group_stream.get("/Subtype") or "") == "/Image":
+                    smask_path = f"{prefix}/ExtGState[{gs_idx}]/SMask/G"
+                    dedup_key = ("UNSUPPORTED_EXTGSTATE_SMASK_IMAGE", smask_path)
+                    if dedup_key not in reported_indirect_hazards:
+                        reported_indirect_hazards.add(dedup_key)
+                        errors.append(
+                            VerificationFinding(
+                                check_code=CHECK_CODE_VER02,
+                                category="UNSUPPORTED_EXTGSTATE_SMASK_IMAGE",
+                                page_number=page_number,
+                                object_path=smask_path,
+                                detail=(
+                                    "ExtGState /SMask /G directly references a raster image "
+                                    "that cannot be safely verified via XObject CTM projection."
+                                ),
+                            )
+                        )
+                    continue
                 g_objgen = getattr(group_stream, "objgen", (0, 0))
                 if g_objgen != (0, 0) and g_objgen in active_streams:
                     continue
@@ -458,6 +476,8 @@ def _collect_image_placements(
         prefix: str,
         depth: int,
         active_forms: frozenset[Tuple[int, int]],
+        *,
+        scan_top_resources: bool = True,
     ) -> None:
         nonlocal image_counter, form_counter
         if complexity_exceeded:
@@ -474,7 +494,7 @@ def _collect_image_placements(
             )
             return
 
-        if resource_chain:
+        if scan_top_resources and resource_chain:
             _scan_resources_for_indirect_images(
                 resource_chain[0],
                 resource_chain,
@@ -628,11 +648,15 @@ def _collect_image_placements(
                             continue
                         form_ctm = form_mat @ ctm
                     form_resources = xobj.get("/Resources")
-                    next_chain = (
-                        (form_resources, *resource_chain)
-                        if isinstance(form_resources, pikepdf.Dictionary)
-                        else resource_chain
-                    )
+                    if isinstance(form_resources, pikepdf.Dictionary):
+                        next_chain: Tuple[pikepdf.Dictionary, ...] = (
+                            form_resources,
+                            *resource_chain,
+                        )
+                        has_own_resources = True
+                    else:
+                        next_chain = resource_chain
+                        has_own_resources = False
                     next_active = active_forms | ({objgen} if objgen != (0, 0) else set())
                     _walk_stream(
                         xobj,
@@ -641,6 +665,7 @@ def _collect_image_placements(
                         f"{prefix}/Form[{form_counter}]",
                         depth + 1,
                         next_active,
+                        scan_top_resources=has_own_resources,
                     )
                     if complexity_exceeded:
                         return

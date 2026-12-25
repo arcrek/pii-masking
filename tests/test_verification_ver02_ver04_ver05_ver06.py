@@ -945,6 +945,66 @@ class TestVer02ImageAndOcrCheck:
         res_clean = verify_image_redaction(clean_pat_path, [target])
         assert res_clean.status == "PASS", res_clean
 
+        # 4. Malformed /ExtGState /SMask /G pointing directly to an /Image XObject fails closed.
+        pdf_direct_img_gs = pikepdf.Pdf.new()
+        p4 = pdf_direct_img_gs.add_blank_page(page_size=(612.0, 792.0))
+        p4.obj["/Resources"] = pikepdf.Dictionary(
+            ExtGState=pikepdf.Dictionary(
+                GSBad=pikepdf.Dictionary(
+                    Type=pikepdf.Name("/ExtGState"),
+                    SMask=pikepdf.Dictionary(
+                        Type=pikepdf.Name("/Mask"),
+                        S=pikepdf.Name("/Alpha"),
+                        G=_make_rgb_image_stream(pdf_direct_img_gs, img),
+                    ),
+                )
+            )
+        )
+        p4.obj["/Contents"] = pdf_direct_img_gs.make_stream(
+            b"q /GSBad gs 0 0 0 rg 100 500 200 80 re f Q\n"
+        )
+        direct_img_gs_path = tmp_path / "extgstate_smask_direct_image.pdf"
+        pdf_direct_img_gs.save(str(direct_img_gs_path))
+        res_direct_img_gs = verify_image_redaction(direct_img_gs_path, [target])
+        assert res_direct_img_gs.status == "INCONCLUSIVE"
+        assert any(
+            f.category == "UNSUPPORTED_EXTGSTATE_SMASK_IMAGE"
+            for f in res_direct_img_gs.findings
+        )
+
+        # 5. Benign direct /Resources with vector pattern + multiple inheriting Form XObjects
+        # must NOT re-scan the inherited page pattern per Form call or falsely trip complexity cap.
+        pdf_inherit = pikepdf.Pdf.new()
+        p5 = pdf_inherit.add_blank_page(page_size=(612.0, 792.0))
+        vec_pat2 = pdf_inherit.make_stream(b"q 0 0 m 10 10 l S Q\n")
+        vec_pat2["/Type"] = pikepdf.Name("/Pattern")
+        vec_pat2["/PatternType"] = 1
+        vec_pat2["/PaintType"] = 1
+        vec_pat2["/TilingType"] = 1
+        vec_pat2["/BBox"] = pikepdf.Array([0, 0, 10, 10])
+        vec_pat2["/XStep"] = 10
+        vec_pat2["/YStep"] = 10
+        benign_form = pdf_inherit.make_stream(b"q Q\n")
+        benign_form["/Type"] = pikepdf.Name("/XObject")
+        benign_form["/Subtype"] = pikepdf.Name("/Form")
+        benign_form["/BBox"] = pikepdf.Array([0, 0, 10, 10])
+        p5.obj["/Resources"] = pikepdf.Dictionary(
+            Pattern=pikepdf.Dictionary(P1=pdf_inherit.make_indirect(vec_pat2)),
+            XObject=pikepdf.Dictionary(F1=pdf_inherit.make_indirect(benign_form)),
+        )
+        p5.obj["/Contents"] = pdf_inherit.make_stream(
+            (b"/F1 Do\n" * 6) + b"q 0 0 0 rg 100 500 200 80 re f Q\n"
+        )
+        inherit_path = tmp_path / "benign_inherited_vector_pattern.pdf"
+        pdf_inherit.save(str(inherit_path))
+        res_inherit = verify_image_redaction(
+            inherit_path,
+            [target],
+            run_rendered_ocr=False,
+            max_form_invocations=8,
+        )
+        assert res_inherit.status == "PASS", res_inherit
+
 
 class TestVer04PageIntegrityCheck:
     """VER-04 pikepdf page count, CropBox, /Rotate, and /UserUnit verification."""
