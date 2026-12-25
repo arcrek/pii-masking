@@ -1,0 +1,68 @@
+@startuml
+!include _theme.puml
+
+title Use-Case Diagram — PII Detection & Secure PDF Redaction System (MVP)
+
+left to right direction
+skinparam dpi 180
+skinparam nodesep 24
+skinparam ranksep 56
+
+actor "Reviewer" as Reviewer
+actor "Admin" as Admin
+actor "Retention Scheduler" as Scheduler <<system timer>>
+
+rectangle "PII Detection & Secure PDF Redaction System (MVP)" {
+  usecase "UC-01: Authenticate & Manage Session" as UC01
+  usecase "UC-02: Upload & Intake Validate PDF" as UC02
+  usecase "UC-03: Classify Pages, OCR & Detect Bilingual PII" as UC03 <<target>>
+  usecase "UC-04: Review Detected PII & Draw Manual Boxes" as UC04
+  usecase "UC-05: Retry Failed Page Analysis" as UC05
+  usecase "UC-06: Lock Immutable Review Revision" as UC06
+  usecase "UC-07: Trigger Export & Download Verified PDF" as UC07
+  usecase "UC-08: Destructive Redaction & Independent Verification" as UC08 <<target>>
+  usecase "UC-09: Delete Document & Purge Expired Data" as UC09
+  usecase "UC-10: Monitor System Health & Metrics" as UC10
+}
+
+' Primary actor associations (left -> left column of use cases)
+Reviewer -- UC01
+Reviewer -- UC02
+Reviewer -- UC04
+Reviewer -- UC06
+Reviewer -- UC07
+Reviewer -- UC09
+
+Admin -- UC01
+Admin -- UC10
+
+' Secondary system timer association (right)
+UC09 -- Scheduler
+
+' UML 2.5 <<include>> and <<extend>> relationships (left column -> right column)
+UC02 ..> UC03 : <<include>>
+UC04 <.. UC05 : <<extend>>
+UC07 ..> UC08 : <<include>>
+
+note right of UC05
+  <b>Extension Condition:</b>
+  [page quality == FAILED]
+  <i>Extension point: Page Review</i>
+end note
+
+note right of UC08
+  Fail-closed gate: export download is blocked
+  unless independent zero-PyMuPDF verification
+  returns PASS (no unresolved VER-06 residuals).
+end note
+
+legend right
+  |= Visual Style |= Meaning |
+  | Solid blue oval | Implemented on <b>main</b> branch |
+  | Dashed amber oval <<target>> | Includes target-architecture OCR / Redaction / full VER-02..06 modules |
+  | ..> <<include>> | Mandatory sub-workflow executed as part of the base use case |
+  | ..> <<extend>> | Conditional behavior inserted when the extension condition holds |
+  | <<system timer>> | Scheduled background actor enforcing TTL retention purge |
+endlegend
+
+@enduml

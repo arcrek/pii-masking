@@ -1,0 +1,149 @@
+@startuml
+!include _theme.puml
+skinparam maxMessageSize 180
+autonumber
+
+title UC-09: Tombstone Document Deletion, Active Job Cancellation & Automated Retention Purge
+
+actor Reviewer
+participant "Web SPA" as SPA
+actor "Retention Scheduler" as Scheduler
+
+box "API & Security" #F8FAFC
+  participant DocumentRouter
+  participant CsrfVerifier
+  participant OwnerRbacGuard
+  participant AuditLogger
+end box
+
+box "Services & Storage" #F0FDFA
+  participant RetentionService
+  participant LocalDocumentStore
+end box
+
+database PostgreSQL
+
+box "Background Worker" #F0F9FF
+  participant WorkerRunner
+  participant SubprocessSandbox
+end box
+
+== Part 1: User-Initiated Tombstone Deletion ==
+
+Reviewer -> SPA : Click Delete Document & confirm
+activate SPA
+SPA -> DocumentRouter : DELETE /api/v1/documents/{id}\n(session cookie, X-CSRF-Token)
+activate DocumentRouter
+
+DocumentRouter -> CsrfVerifier : verify_csrf(request)
+activate CsrfVerifier
+CsrfVerifier --> DocumentRouter : verified
+deactivate CsrfVerifier
+
+DocumentRouter -> OwnerRbacGuard : require_document_owner(doc_id, current)
+activate OwnerRbacGuard
+OwnerRbacGuard -> PostgreSQL : Verify document exists, deleted_at IS NULL & owner_id matches
+activate PostgreSQL
+PostgreSQL --> OwnerRbacGuard : owned DocumentORM
+deactivate PostgreSQL
+OwnerRbacGuard --> DocumentRouter : owned doc
+deactivate OwnerRbacGuard
+
+DocumentRouter -> RetentionService : delete_document_tombstone(db, doc, store,\nactor_user_id, reason="user_delete")
+activate RetentionService
+
+RetentionService -> PostgreSQL : lock_active_document() (SELECT ... FOR UPDATE)\nCollect artifact paths & job IDs
+activate PostgreSQL
+RetentionService -> PostgreSQL : UPDATE jobs SET status='CANCELLED', error_message=NULL\nWHERE document_id = :id AND status IN ('QUEUED', 'RUNNING')
+RetentionService -> PostgreSQL : Purge PII-bearing child rows in FK order:\nverification_reports, export_artifacts, review_regions,\nreview_revisions, detected_entities, document_pages
+RetentionService -> PostgreSQL : UPDATE documents SET deleted_at = now(),\noriginal_filename='[DELETED]', storage_path='', page_count=0
+RetentionService -> AuditLogger : record_audit_event("DOCUMENT_DELETED",\nresource_id=doc_id, reason="user_delete", cancelled_jobs)
+activate AuditLogger
+AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free) + COMMIT
+PostgreSQL --> AuditLogger : committed
+deactivate AuditLogger
+PostgreSQL --> RetentionService : tombstone committed
+deactivate PostgreSQL
+
+RetentionService -> LocalDocumentStore : purge_document_artifacts(doc_id, extra_paths, job_ids)\n(wipe quarantine, originals, previews, exports & temp dirs)
+activate LocalDocumentStore
+LocalDocumentStore --> RetentionService : purged_files count
+deactivate LocalDocumentStore
+
+RetentionService --> DocumentRouter : DocumentDeleteResponse(status='DELETED',\ncancelled_jobs, purged_files)
+deactivate RetentionService
+
+DocumentRouter --> SPA : 200 OK (DocumentDeleteResponse, Cache-Control: no-store)
+deactivate DocumentRouter
+SPA --> Reviewer : Remove document from list
+deactivate SPA
+
+== Concurrent Active Job Cancellation ==
+
+opt Active ANALYZE or EXPORT job running for deleted document
+  activate WorkerRunner
+  WorkerRunner -> PostgreSQL : 5s tombstone poll (is_tombstoned_or_cancelled)\nSELECT deleted_at FROM documents WHERE id = :id
+  activate PostgreSQL
+  PostgreSQL --> WorkerRunner : deleted_at IS NOT NULL (TOMBSTONED)
+  deactivate PostgreSQL
+
+  WorkerRunner -> SubprocessSandbox : Kill active child process tree (SIGTERM / SIGKILL)
+  activate SubprocessSandbox
+  SubprocessSandbox --> WorkerRunner : process terminated (SandboxCancelledError)
+  deactivate SubprocessSandbox
+
+  WorkerRunner -> LocalDocumentStore : Discard per-job staging dir & staged outputs\nwithout publishing previews or exports
+  activate LocalDocumentStore
+  LocalDocumentStore --> WorkerRunner : staging dir removed
+  deactivate LocalDocumentStore
+  deactivate WorkerRunner
+end
+
+== Part 2: Automated Scheduled Retention Purge ==
+
+Scheduler -> RetentionService : purge_expired_documents(db, store, retention_days=7, batch_size=500)
+activate Scheduler
+activate RetentionService
+
+RetentionService -> PostgreSQL : Keyset-paginated SELECT documents\nWHERE deleted_at IS NULL AND created_at < now() - TTL
+activate PostgreSQL
+PostgreSQL --> RetentionService : expired document batch
+deactivate PostgreSQL
+
+loop for each expired document in batch
+  RetentionService -> PostgreSQL : SELECT ... FOR UPDATE on document;\ncancel QUEUED/RUNNING jobs; purge PII child rows;\nset deleted_at = now() & scrub filename/path
+  activate PostgreSQL
+  RetentionService -> AuditLogger : record_audit_event("DOCUMENT_DELETED",\nresource_id=doc_id, reason="retention_ttl")
+  activate AuditLogger
+  AuditLogger -> PostgreSQL : INSERT INTO audit_logs (PII-free) + COMMIT
+  PostgreSQL --> AuditLogger : committed
+  deactivate AuditLogger
+  PostgreSQL --> RetentionService : committed
+  deactivate PostgreSQL
+
+  RetentionService -> LocalDocumentStore : purge_document_artifacts(doc_id, extra_paths, job_ids)
+  activate LocalDocumentStore
+  LocalDocumentStore --> RetentionService : purged_files
+  deactivate LocalDocumentStore
+end
+
+RetentionService -> PostgreSQL : Sweep tombstoned documents & fetch active export_artifacts.storage_path
+activate PostgreSQL
+PostgreSQL --> RetentionService : tombstoned doc IDs & referenced export paths
+deactivate PostgreSQL
+
+RetentionService -> LocalDocumentStore : purge_document_artifacts(tombstoned_ids)\n+ purge_unreferenced_exports(referenced_paths, min_age_seconds=60)
+activate LocalDocumentStore
+LocalDocumentStore --> RetentionService : orphaned_exports_purged
+deactivate LocalDocumentStore
+
+RetentionService -> PostgreSQL : DELETE FROM sessions WHERE expires_at <= now() + COMMIT
+activate PostgreSQL
+PostgreSQL --> RetentionService : expired_sessions_pruned
+deactivate PostgreSQL
+
+RetentionService --> Scheduler : Purge summary counters (expired_documents_deleted,\npurged_files, orphaned_exports_purged, expired_sessions_pruned)
+deactivate RetentionService
+deactivate Scheduler
+
+@enduml
