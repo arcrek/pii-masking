@@ -67,10 +67,10 @@ Issue `#52` Phase 1 (**PR #60**, nhánh `feat/fe-pr38-jobs-exports-delete` @ `b6
 
 ## Rebase & Pre-PR Sync (2026-12-25)
 
-- **Đã merge lên `origin/main` (`384ac19`):** **PR #60** (`1ac826e`, gồm commit bổ sung `02202d2` về cross-doc `401`/`404` và `detectFinishedJobTypes` first-poll guard) và **PR #61** (`2289167`, Issues `#40`/`#41` hardening).
-- **Trạng thái nhánh:** Đã rebase `feat/fe-issue52-compat-and-qa02` tuyến tính lên `origin/main` (`384ac19`), bảo toàn toàn bộ guard/test của `02202d2` (`Test B5`, `Test B6`) cùng toàn bộ Phase 1–3 Issue `#52` (`Test E1..E4b`).
+- **Đã merge lên `origin/main`:** **PR #60** (`1ac826e`, gồm commit bổ sung `02202d2` về cross-doc `401`/`404` và `detectFinishedJobTypes` first-poll guard), **PR #61** (`2289167`, Issues `#40`/`#41` hardening), và **PR #64** (`dab9dee`, `VER-02`/`VER-04`/`VER-05`/`VER-06`).
+- **Trạng thái nhánh:** Đã rebase `feat/fe-issue52-compat-and-qa02` tuyến tính lên `origin/main` (`384ac19`), bảo toàn toàn bộ guard/test của `02202d2` (`Test B5`, `Test B6`) cùng toàn bộ Phase 1–3 Issue `#52` (`Test E1..E4b`), và bổ sung sửa review PR #72 (`App.jsx` xóa state DLP fail-closed khi gặp 404 không phải `DOCUMENT_NOT_FOUND` + `Test E2`, `qa02-live-e2e.spec.js` `reviewAllPages` kiểm tra overlay theo trang hiện tại, và bản địa hóa 6 mã lỗi worker terminal trong `dlpHelpers.js`).
 - **Đối chiếu contract:** Đã kiểm chứng `app/contracts/api.py` trên `origin/main` (`ReviewRegionDTO.entity_id`, `RegionUpdatePayload`, `VerificationReportResponse.export_id: Optional[str]`, `ReviewPageDTO.warnings`) và delta mới nhất của PR `#63` (`61a03ae`); không phát sinh lệch schema FE.
-- **Phụ thuộc còn chờ để chạy Live `QA-02`:** PR `#63` (`61a03ae`), PR `#64` (`7232c05`), PR `#48` (`ee15e38`), và `SE3 OCR` (`0c70b4d`) chưa merge lên `main`; phần PR này dùng `Refs #52` để giữ Issue `#52` mở cho tới khi nghiệm thu xong `QA-02` trên Docker Compose.
+- **Phụ thuộc còn chờ để chạy Live `QA-02`:** PR `#63` (`61a03ae`), PR `#48` (`ee15e38`), `SE3 OCR` (`0c70b4d`), và Issue `#69` (security headers trên SPA/`/login/`) chưa merge lên `main`; phần PR này dùng `Refs #52` để giữ Issue `#52` mở cho tới khi nghiệm thu xong `QA-02` trên Docker Compose.
 
 ## Validation Log
 
