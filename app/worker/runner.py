@@ -1839,7 +1839,9 @@ class WorkerRunner:
                         is_cancelled=is_cancelled,
                         page_count=intake.page_count,
                     )
-                    handler(ctx)
+                    handler_outcome = handler(ctx)
+                    if handler_outcome in ("SUCCEEDED", "FAILED", "CANCELLED"):
+                        return str(handler_outcome)
                     return self._mark_job_succeeded(job=job)
 
                 if job_type == "EXPORT":
@@ -1862,13 +1864,52 @@ class WorkerRunner:
                             raise DocumentTombstonedError("Document tombstoned before EXPORT.")
                         if state_now == "LEASE_LOST":
                             raise LeaseLostError("Lease lost before EXPORT.")
-                        pdf_path = Path(doc.storage_path)
+                        doc_storage_path = doc.storage_path
+                        doc_sha256 = doc.sha256_checksum
                         page_count = int(doc.page_count or 0)
+
+                    try:
+                        _, expected_original = self._resolve_originals_dir_and_dest(job.document_id)
+                    except TerminalJobError as exc:
+                        raise TerminalJobError(
+                            "PDF_CORRUPTED",
+                            "Promoted original PDF failed path or symlink verification before EXPORT.",
+                        ) from exc
+
+                    raw_existing = Path(doc_storage_path) if doc_storage_path else Path("")
+                    if (
+                        not doc_storage_path
+                        or ".." in raw_existing.parts
+                        or raw_existing.is_symlink()
+                        or self.store._has_symlink_component_under(
+                            self.store.storage_root, raw_existing
+                        )
+                        or raw_existing.resolve() != expected_original
+                    ):
+                        raise TerminalJobError(
+                            "PDF_CORRUPTED",
+                            "Promoted original PDF path failed hygiene verification before EXPORT.",
+                        )
+
+                    verified_snapshot, _, orig_sha_ok = self._stage_verified_snapshot_from_path(
+                        source_path=expected_original,
+                        staging_dir=staging_dir,
+                        expected_sha256=doc_sha256,
+                        snapshot_prefix="export_original",
+                        missing_error_code="PDF_CORRUPTED",
+                        symlink_error_code="PDF_CORRUPTED",
+                    )
+                    if not orig_sha_ok:
+                        self.store.delete_file_quiet(verified_snapshot)
+                        raise TerminalJobError(
+                            "PDF_CORRUPTED",
+                            "Promoted original PDF SHA-256 checksum mismatch before EXPORT.",
+                        )
 
                     ctx = StageContext(
                         job=job,
                         document_id=job.document_id,
-                        pdf_path=pdf_path,
+                        pdf_path=verified_snapshot,
                         staging_dir=staging_dir,
                         config=self.config,
                         store=self.store,
@@ -1877,7 +1918,9 @@ class WorkerRunner:
                         is_cancelled=is_cancelled,
                         page_count=page_count,
                     )
-                    handler(ctx)
+                    handler_outcome = handler(ctx)
+                    if handler_outcome in ("SUCCEEDED", "FAILED", "CANCELLED"):
+                        return str(handler_outcome)
                     return self._mark_job_succeeded(job=job)
 
                 return self._mark_job_terminal_failed(
@@ -1995,11 +2038,13 @@ class WorkerRunner:
 
 def main() -> None:
     """Entrypoint for `python -m app.worker.runner`."""
+    from app.worker.stages import handle_analyze, handle_export
+
     cfg = get_config()
     configure_global_logging(level=logging.INFO, scrub_pii=cfg.safe_logging)
     cfg.validate_startup_security(
         require_jwt=False,
-        require_ml_token=False,
+        require_ml_token=True,
         require_database_url=True,
         require_cookie_secure=False,
     )
@@ -2016,6 +2061,10 @@ def main() -> None:
         config=cfg,
         session_factory=session_factory,
         store=store,
+        handlers={
+            "ANALYZE": handle_analyze,
+            "EXPORT": handle_export,
+        },
     )
     try:
         runner.run_forever(install_signal_handlers=True)

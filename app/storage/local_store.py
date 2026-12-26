@@ -6,14 +6,17 @@ limited to `%PDF-` magic-byte header verification, byte size streaming cap, and 
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import hmac
 import os
 import re
 import stat
 import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import BinaryIO, Callable, Iterable, Tuple
+from typing import BinaryIO, Callable, Iterable, Iterator, Tuple
 
 from app.security.errors import ApiException
 
@@ -566,6 +569,316 @@ class LocalDocumentStore:
                 except OSError:
                     pass
         return removed
+
+    @staticmethod
+    def _fsync_dir_quiet(dir_path: Path) -> None:
+        """Best-effort fsync on a directory after atomic rename."""
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            dir_fd = os.open(dir_path, flags)
+        except OSError:
+            return
+        try:
+            os.fsync(dir_fd)
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+
+    @contextmanager
+    def _document_lock(self, safe_doc_id: str) -> Iterator[None]:
+        """Serialize per-document atomic writes via fcntl.flock matching WorkerRunner."""
+        if self.temp_storage_dir.is_symlink():
+            raise ApiException(
+                status_code=500,
+                error_code="INVALID_STORAGE_PATH",
+                message="Temporary storage directory is a symlink.",
+            )
+        self.temp_storage_dir.mkdir(parents=True, exist_ok=True)
+        locks_dir = self.temp_storage_dir / ".locks"
+        if locks_dir.is_symlink():
+            raise ApiException(
+                status_code=500,
+                error_code="INVALID_STORAGE_PATH",
+                message="Storage lock directory is a symlink.",
+            )
+        locks_dir.mkdir(mode=0o700, exist_ok=True)
+        lock_path = locks_dir / f"{safe_doc_id}.lock"
+        if lock_path.is_symlink():
+            raise ApiException(
+                status_code=500,
+                error_code="INVALID_STORAGE_PATH",
+                message="Document lockfile is a symlink.",
+            )
+        o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | o_nofollow, 0o600)
+        except OSError as exc:
+            raise ApiException(
+                status_code=500,
+                error_code="INVALID_STORAGE_PATH",
+                message="Unable to open document storage lockfile.",
+            ) from exc
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    def _ensure_doc_subdir_safe(self, root_name: str, safe_doc_id: str) -> Path:
+        """Create and validate storage_root/<root_name>/<safe_doc_id> without following symlinks."""
+        self.ensure_dirs()
+        managed_root = self._resolve_managed_subdir(root_name)
+        if managed_root is None:
+            raise ApiException(
+                status_code=500,
+                error_code="INVALID_STORAGE_PATH",
+                message="Managed storage directory is missing or unsafe.",
+            )
+        raw_doc_dir = managed_root / safe_doc_id
+        if raw_doc_dir.is_symlink():
+            raise ApiException(
+                status_code=500,
+                error_code="INVALID_STORAGE_PATH",
+                message="Document storage directory is a symlink.",
+            )
+        raw_doc_dir.mkdir(mode=0o750, exist_ok=True)
+        if raw_doc_dir.is_symlink():
+            raise ApiException(
+                status_code=500,
+                error_code="INVALID_STORAGE_PATH",
+                message="Document storage directory is a symlink.",
+            )
+        resolved_doc_dir = raw_doc_dir.resolve()
+        if not resolved_doc_dir.is_dir() or not resolved_doc_dir.is_relative_to(managed_root):
+            raise ApiException(
+                status_code=500,
+                error_code="INVALID_STORAGE_PATH",
+                message="Document storage directory escapes managed root.",
+            )
+        return resolved_doc_dir
+
+    def write_preview_png_atomic(
+        self,
+        *,
+        doc_id: str,
+        page_number: int,
+        source_path: Path,
+    ) -> Path:
+        """Atomically persist a validated preview PNG to previews/<doc_id>/page_<n>.png (0640)."""
+        safe_id = _assert_safe_doc_id(doc_id)
+        if page_number < 1:
+            raise ApiException(
+                status_code=422,
+                error_code="INVALID_PAGE_NUMBER",
+                message="Page number must be >= 1.",
+            )
+
+        o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+        o_binary = getattr(os, "O_BINARY", 0)
+        src_fd = -1
+        dest_fd = -1
+        tmp_path: Path | None = None
+        created_tmp = False
+
+        with self._document_lock(safe_id):
+            doc_dir = self._ensure_doc_subdir_safe("previews", safe_id)
+            dest_path = doc_dir / f"page_{page_number}.png"
+            tmp_path = doc_dir / f".tmp_p{page_number}_{uuid.uuid4().hex}.png"
+            try:
+                try:
+                    src_fd = os.open(source_path, os.O_RDONLY | o_nofollow | o_binary)
+                except OSError as exc:
+                    raise ApiException(
+                        status_code=422,
+                        error_code="INVALID_PREVIEW_ARTIFACT",
+                        message="Preview PNG source could not be opened safely.",
+                    ) from exc
+
+                st_src = os.fstat(src_fd)
+                if not stat.S_ISREG(st_src.st_mode):
+                    raise ApiException(
+                        status_code=422,
+                        error_code="INVALID_PREVIEW_ARTIFACT",
+                        message="Preview PNG source is not a regular file.",
+                    )
+
+                dest_fd = os.open(
+                    tmp_path,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | o_nofollow | o_binary,
+                    0o640,
+                )
+                created_tmp = True
+
+                header_buf = bytearray()
+                total_bytes = 0
+                with os.fdopen(src_fd, "rb") as src_fh, os.fdopen(dest_fd, "wb") as dest_fh:
+                    src_fd = -1
+                    dest_fd = -1
+                    while True:
+                        chunk = src_fh.read(_CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        if len(header_buf) < len(_PNG_MAGIC):
+                            need = len(_PNG_MAGIC) - len(header_buf)
+                            header_buf.extend(chunk[:need])
+                        total_bytes += len(chunk)
+                        dest_fh.write(chunk)
+                    if total_bytes < len(_PNG_MAGIC) or bytes(header_buf) != _PNG_MAGIC:
+                        raise ApiException(
+                            status_code=422,
+                            error_code="INVALID_PREVIEW_ARTIFACT",
+                            message="Preview artifact does not have a valid PNG header.",
+                        )
+                    dest_fh.flush()
+                    os.fchmod(dest_fh.fileno(), 0o640)
+                    os.fsync(dest_fh.fileno())
+
+                if dest_path.is_symlink() or self._has_symlink_component_under(
+                    self.storage_root, dest_path
+                ):
+                    raise ApiException(
+                        status_code=500,
+                        error_code="INVALID_STORAGE_PATH",
+                        message="Preview destination path contains a symlink.",
+                    )
+
+                os.replace(tmp_path, dest_path)
+                created_tmp = False
+                self._fsync_dir_quiet(doc_dir)
+                return dest_path
+            except Exception:
+                if src_fd >= 0:
+                    try:
+                        os.close(src_fd)
+                    except OSError:
+                        pass
+                if dest_fd >= 0:
+                    try:
+                        os.close(dest_fd)
+                    except OSError:
+                        pass
+                if created_tmp and tmp_path is not None:
+                    self.delete_file_quiet(tmp_path)
+                raise
+
+    def promote_export_pdf_atomic(
+        self,
+        *,
+        doc_id: str,
+        export_id: str,
+        source_path: Path,
+        expected_sha256: str | None = None,
+    ) -> Tuple[Path, int, str]:
+        """Atomically promote a verified redacted PDF to exports/<doc_id>/<export_id>.pdf (0640)."""
+        safe_doc_id = _assert_safe_doc_id(doc_id)
+        safe_export_id = _assert_safe_doc_id(export_id)
+
+        o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+        o_binary = getattr(os, "O_BINARY", 0)
+        src_fd = -1
+        dest_fd = -1
+        tmp_path: Path | None = None
+        created_tmp = False
+
+        with self._document_lock(safe_doc_id):
+            doc_dir = self._ensure_doc_subdir_safe("exports", safe_doc_id)
+            dest_path = doc_dir / f"{safe_export_id}.pdf"
+            tmp_path = doc_dir / f".tmp_{safe_export_id}_{uuid.uuid4().hex}.pdf"
+            try:
+                try:
+                    src_fd = os.open(source_path, os.O_RDONLY | o_nofollow | o_binary)
+                except OSError as exc:
+                    raise ApiException(
+                        status_code=500,
+                        error_code="CORRUPT_EXPORT_ARTIFACT",
+                        message="Staged export PDF could not be opened safely.",
+                    ) from exc
+
+                st_src = os.fstat(src_fd)
+                if not stat.S_ISREG(st_src.st_mode):
+                    raise ApiException(
+                        status_code=500,
+                        error_code="CORRUPT_EXPORT_ARTIFACT",
+                        message="Staged export PDF is not a regular file.",
+                    )
+
+                dest_fd = os.open(
+                    tmp_path,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | o_nofollow | o_binary,
+                    0o640,
+                )
+                created_tmp = True
+
+                hasher = hashlib.sha256()
+                header_buf = bytearray()
+                total_bytes = 0
+                with os.fdopen(src_fd, "rb") as src_fh, os.fdopen(dest_fd, "wb") as dest_fh:
+                    src_fd = -1
+                    dest_fd = -1
+                    while True:
+                        chunk = src_fh.read(_CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        if len(header_buf) < len(_PDF_MAGIC):
+                            need = len(_PDF_MAGIC) - len(header_buf)
+                            header_buf.extend(chunk[:need])
+                        hasher.update(chunk)
+                        total_bytes += len(chunk)
+                        dest_fh.write(chunk)
+                    if total_bytes < len(_PDF_MAGIC) or bytes(header_buf) != _PDF_MAGIC:
+                        raise ApiException(
+                            status_code=500,
+                            error_code="CORRUPT_EXPORT_ARTIFACT",
+                            message="Staged export artifact does not have a valid PDF header.",
+                        )
+                    dest_fh.flush()
+                    os.fchmod(dest_fh.fileno(), 0o640)
+                    os.fsync(dest_fh.fileno())
+
+                sha256_hex = hasher.hexdigest()
+                if expected_sha256 is not None and not hmac.compare_digest(
+                    sha256_hex.lower(), expected_sha256.strip().lower()
+                ):
+                    raise ApiException(
+                        status_code=500,
+                        error_code="ARTIFACT_INTEGRITY_ERROR",
+                        message="Export PDF SHA-256 verification failed during promotion.",
+                    )
+
+                if dest_path.is_symlink() or self._has_symlink_component_under(
+                    self.storage_root, dest_path
+                ):
+                    raise ApiException(
+                        status_code=500,
+                        error_code="INVALID_STORAGE_PATH",
+                        message="Export destination path contains a symlink.",
+                    )
+
+                os.replace(tmp_path, dest_path)
+                created_tmp = False
+                self._fsync_dir_quiet(doc_dir)
+                return dest_path, total_bytes, sha256_hex
+            except Exception:
+                if src_fd >= 0:
+                    try:
+                        os.close(src_fd)
+                    except OSError:
+                        pass
+                if dest_fd >= 0:
+                    try:
+                        os.close(dest_fd)
+                    except OSError:
+                        pass
+                if created_tmp and tmp_path is not None:
+                    self.delete_file_quiet(tmp_path)
+                raise
 
     @staticmethod
     def delete_file_quiet(path: Path) -> None:
