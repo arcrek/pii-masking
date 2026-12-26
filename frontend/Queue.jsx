@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { formatPageWarning } from './dlpHelpers'
 import { statuses } from './fixtures'
 import { AuthError, uploadReviewDocument } from './reviewAdapter'
 import cover from './assets/queue-cover.png'
@@ -75,6 +76,12 @@ function Actions({
   )
 }
 
+const JOB_TYPE_LABELS = {
+  ANALYZE: 'Phân tích',
+  PAGE_RETRY: 'Phân tích lại trang',
+  EXPORT: 'Xuất DLP',
+}
+
 const JOB_STATUS_LABELS = {
   QUEUED: 'Đang xếp hàng',
   RUNNING: 'Đang chạy',
@@ -83,12 +90,29 @@ const JOB_STATUS_LABELS = {
   CANCELLED: 'Đã hủy',
 }
 
+function formatQueueErrorText(doc, latestJob) {
+  const raw = latestJob?.errorMessage || doc.errorReason || ''
+  const formatted = formatPageWarning(raw)
+  if (doc.errorPage != null) {
+    if (!formatted) {
+      return `Lỗi phân tích trang ${doc.errorPage} — mở Studio để thử lại.`
+    }
+    if (formatted.toLowerCase().startsWith(`trang ${doc.errorPage}`)) {
+      return formatted
+    }
+    return `Trang ${doc.errorPage}: ${formatted}`
+  }
+  return formatted
+}
+
 function Progress({ doc, latestJob }) {
   const jobLabel = latestJob ? JOB_STATUS_LABELS[latestJob.status] || latestJob.status : null
+  const jobTypeLabel = latestJob ? JOB_TYPE_LABELS[latestJob.jobType] || latestJob.jobType : null
   const jobAttemptText =
     latestJob && Number.isFinite(latestJob.attempt)
       ? `${latestJob.attempt}/${latestJob.maxAttempts}`
       : null
+  const queueErrorText = formatQueueErrorText(doc, latestJob)
   return (
     <>
       <span className="mono">
@@ -96,13 +120,22 @@ function Progress({ doc, latestJob }) {
       </span>
       <progress aria-label="Tiến độ OCR" data-state={doc.status} max={doc.totalPages} value={doc.processedPages} />
       {latestJob && (
-        <small className="queue-job-meta mono" data-job-status={latestJob.status}>
-          {latestJob.jobType}: {jobLabel}
+        <small
+          className="queue-job-meta mono"
+          data-job-type={latestJob.jobType}
+          data-job-status={latestJob.status}
+        >
+          {jobTypeLabel}: {jobLabel}
           {jobAttemptText ? ` (${jobAttemptText})` : ''}
         </small>
       )}
-      {(latestJob?.errorMessage || doc.errorReason) && (
-        <small className="queue-error">{latestJob?.errorMessage || doc.errorReason}</small>
+      {queueErrorText && (
+        <small
+          className="queue-error"
+          data-error-page={doc.errorPage != null ? doc.errorPage : undefined}
+        >
+          {queueErrorText}
+        </small>
       )}
     </>
   )
