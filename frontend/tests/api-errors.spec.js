@@ -1345,6 +1345,39 @@ test('Switching to loading Doc B disables Studio edits and discards any late Doc
   expect(unexpectedConsoleErrors).toEqual([])
 })
 
+test('Invalid PATCH revision disables edits and export until a valid reload', async ({ page }) => {
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+  const writes = []
+  await page.route('**/api/v1/documents', (route) => route.fulfill({ json: { documents: [DOC_ITEM] } }))
+  await page.route('**/api/v1/documents/doc-api-1/**', (route) => {
+    const method = route.request().method()
+    if (method !== 'GET') {
+      writes.push(method)
+      return route.fulfill({ json: makeReviewPayload(null) })
+    }
+    if (!route.request().url().endsWith('/review')) return route.abort()
+    const doc = makeReviewPayload(writes.length ? 3 : 2)
+    if (!writes.length) {
+      doc.revision_status = 'LOCKED'
+      doc.locked_revision = { revision_no: 2, status: 'LOCKED' }
+    }
+    return route.fulfill({ json: doc })
+  })
+
+  await page.goto('/#studio')
+  await page.locator('#hideField').click()
+  await expect(page.locator('#studioErrorBanner')).toContainText('Số phiên bản tài liệu không hợp lệ')
+  await expect(page.locator('#hideField')).toHaveCount(0)
+  await page.goto('/#dlp')
+  await expect(page.locator('#refreshDlpBtn')).toBeVisible()
+  await expect(page.locator('#triggerExportBtn')).toHaveCount(0)
+  await page.goto('/#studio')
+  await page.locator('#reloadLatestBtn').click()
+  await expect(page.locator('#hideField')).toBeEnabled()
+  expect(writes).toEqual(['PATCH'])
+})
+
 test('PATCH returning jumped revision (N+2) clears Undo history to protect concurrent manual edits', async ({
   page,
 }) => {

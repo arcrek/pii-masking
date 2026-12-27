@@ -206,6 +206,45 @@ describe('apiClient path guard, transport, and error sanitization', () => {
 })
 
 describe('reviewAdapter status mapping, normalization, and API transport delegation', () => {
+  it('requires positive revision numbers on review and locked DTOs', async () => {
+    const load = (payload) => {
+      nextFetchResponse = { ok: true, status: 200, json: async () => payload }
+      return loadReviewDocument('doc-1')
+    }
+    for (const key of ['revision_no', 'revisionNo']) {
+      for (const value of [2, ' 2 ']) {
+        const revision = { [key]: value }
+        const doc = await load({ ...revision, locked_revision: revision })
+        assert.equal(doc.revisionNo, 2)
+        assert.equal(doc.lockedRevision.revisionNo, 2)
+      }
+      for (const value of [undefined, null, 0, -1, 1.5, true, '', '01', '2x']) {
+        const invalid = value === undefined ? {} : { [key]: value }
+        await assert.rejects(() => load(invalid), ValidationError)
+        await assert.rejects(() => load({ revision_no: 2, locked_revision: invalid }), ValidationError)
+      }
+    }
+    assert.equal((await load({ revision_no: 1, locked_revision: null })).lockedRevision, null)
+  })
+
+  for (const [reason, payload] of [
+    ['empty response', null],
+    ['unsafe number', { revision_no: Number.MAX_SAFE_INTEGER + 1 }],
+    ['mismatched locked snapshot', {
+      revision_no: 3,
+      revision_status: 'LOCKED',
+      locked_revision: { revision_no: 2 },
+    }],
+  ]) {
+    it(`rejects an invalid review revision: ${reason}`, async () => {
+      nextFetchResponse = { ok: true, status: 200, json: async () => payload }
+      await assert.rejects(() => loadReviewDocument('doc-1'), {
+        name: 'ValidationError',
+        errorCode: 'INVALID_REVISION_NO',
+      })
+    })
+  }
+
   it('maps region and document statuses safely', () => {
     assert.deepEqual(fromBackendRegionStatus('PROPOSED', 'auto'), {
       status: 'pending',

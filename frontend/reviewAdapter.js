@@ -57,7 +57,7 @@ function normalizePageType(rawType) {
 
 function parseStrictPositiveInt(rawValue) {
   if (typeof rawValue === 'number') {
-    return Number.isInteger(rawValue) && rawValue >= 1 ? rawValue : null
+    return Number.isSafeInteger(rawValue) && rawValue >= 1 ? rawValue : null
   }
   if (typeof rawValue === 'string') {
     const trimmed = rawValue.trim()
@@ -254,9 +254,19 @@ function normalizeRegion(r) {
   }
 }
 
-function normalizeLockedRevision(raw, fallbackDocId, fallbackFilename) {
-  if (!raw || typeof raw !== 'object') return null
-  const revisionNo = Number(raw.revisionNo ?? raw.revision_no ?? 1)
+function requireRevisionNo(raw, expected = null) {
+  const revisionNo = parseStrictPositiveInt(raw?.revisionNo ?? raw?.revision_no)
+  if (revisionNo === null || (expected !== null && revisionNo !== expected)) {
+    throw new ValidationError('Số phiên bản tài liệu không hợp lệ. Vui lòng tải lại tài liệu.', {
+      errorCode: 'INVALID_REVISION_NO',
+    })
+  }
+  return revisionNo
+}
+
+function normalizeLockedRevision(raw, fallbackDocId, fallbackFilename, expectedRevisionNo) {
+  if (raw == null) return null
+  const revisionNo = requireRevisionNo(raw, expectedRevisionNo)
   const rawEntities = raw.entities ?? raw.regions
   return {
     id: raw.id ?? raw.revision_id ?? `rev_r${revisionNo}`,
@@ -271,6 +281,8 @@ function normalizeLockedRevision(raw, fallbackDocId, fallbackFilename) {
 }
 
 function normalizeHttpDoc(payload) {
+  const revisionNo = requireRevisionNo(payload)
+  const revisionStatus = payload.revisionStatus ?? payload.revision_status ?? 'DRAFT'
   const docId = payload.id ?? payload.document_id
   const pages = (payload.pages || []).map((p) => {
     if (!isAllowedPreviewUrl(p.previewUrl || p.preview_url || '')) {
@@ -299,9 +311,11 @@ function normalizeHttpDoc(payload) {
     pages,
     regions,
     reviewedPages: { ...(payload.reviewedPages ?? payload.reviewed_pages ?? {}) },
-    revisionNo: Number(payload.revisionNo ?? payload.revision_no ?? 1),
-    revisionStatus: payload.revisionStatus ?? payload.revision_status ?? 'DRAFT',
-    lockedRevision: normalizeLockedRevision(rawLocked, docId, payload.filename),
+    revisionNo,
+    revisionStatus,
+    lockedRevision: normalizeLockedRevision(
+      rawLocked, docId, payload.filename, revisionStatus === 'LOCKED' ? revisionNo : null,
+    ),
   }
 }
 

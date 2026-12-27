@@ -514,6 +514,21 @@ export default function App() {
       notify(err.message)
       return
     }
+    if (
+      err instanceof ValidationError &&
+      err.errorCode === 'INVALID_REVISION_NO' &&
+      docId &&
+      docId === activeDocIdRef.current
+    ) {
+      loadSeqRef.current += 1
+      dlpSeqRef.current += 1
+      clearHistory()
+      syncActiveDoc(null)
+      setDlpExports([])
+      setDlpVerification(null)
+      setDlpLoading(false)
+      setDlpError(err.message)
+    }
     if (err instanceof ForbiddenError || err instanceof ValidationError) {
       setAdapterError({ kind: 'error', message: err.message })
       notify(err.message)
@@ -1852,13 +1867,25 @@ export default function App() {
                   {adapterError && (
                     <div id="studioErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
                       <span>{adapterError.message}</span>
+                      {activeDocId && (
+                        <button
+                          type="button"
+                          id="reloadLatestBtn"
+                          className="btn btn--secondary btn--sm"
+                          onClick={() => fetchAndActivateDoc(activeDocId)}
+                        >
+                          Tải lại phiên bản mới nhất
+                        </button>
+                      )}
                     </div>
                   )}
-                  <p>
-                    {docsLoaded && !activeDocId && docList.length === 0
-                      ? 'Chưa có hồ sơ nào cần kiểm duyệt.'
-                      : 'Đang tải hồ sơ kiểm duyệt...'}
-                  </p>
+                  {!adapterError && (
+                    <p>
+                      {docsLoaded && !activeDocId && docList.length === 0
+                        ? 'Chưa có hồ sơ nào cần kiểm duyệt.'
+                        : 'Đang tải hồ sơ kiểm duyệt...'}
+                    </p>
+                  )}
                 </div>
               </section>
             )
