@@ -780,15 +780,21 @@ export default function App() {
           currentUserRef.current = user
           setCurrentUser(user)
         }
-        const list = await listReviewDocuments()
-        if (
-          cancelled ||
-          initEpoch !== sessionEpochRef.current ||
-          authExpiredRef.current ||
-          loggingOutRef.current
-        ) {
-          return
-        }
+        let list
+        let listSeq
+        do {
+          listSeq = docListMutationSeqRef.current
+          list = await listReviewDocuments()
+          if (
+            cancelled ||
+            initEpoch !== sessionEpochRef.current ||
+            authExpiredRef.current ||
+            loggingOutRef.current
+          ) {
+            return
+          }
+          // An upload or deletion may have completed while this list was in flight.
+        } while (listSeq !== docListMutationSeqRef.current)
         docListMutationSeqRef.current += 1
         setDocList(list)
         if (!isMockMode()) {
@@ -884,6 +890,7 @@ export default function App() {
     setDocuments((docs) => [created, ...docs.filter((item) => item.id !== created.id)])
     if (!mockMode) {
       setDocList((list) => [created, ...list.filter((item) => item.id !== created.id)])
+      addPendingRetryPollDocId(created.id)
     }
   }
 
