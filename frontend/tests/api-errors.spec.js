@@ -3123,7 +3123,7 @@ test('Test B5: Cross-doc 404 on download revokes deleted doc and cross-doc 401 o
       await route.fulfill({
         status: 401,
         contentType: 'application/json',
-        body: JSON.stringify({ detail: { error_code: 'AUTH_EXPIRED', message: 'Phiên đăng nhập đã hết hạn.' } }),
+        body: JSON.stringify({ error_code: 'AUTH_EXPIRED', message: 'Phiên đăng nhập đã hết hạn.' }),
       })
       return
     }
@@ -3180,7 +3180,7 @@ test('Test B5: Cross-doc 404 on download revokes deleted doc and cross-doc 401 o
     await route.fulfill({
       status: 404,
       contentType: 'application/json',
-      body: JSON.stringify({ detail: { error_code: 'DOCUMENT_NOT_FOUND', message: 'Tài liệu đã bị xóa.' } }),
+      body: JSON.stringify({ error_code: 'DOCUMENT_NOT_FOUND', message: 'Tài liệu đã bị xóa.' }),
     })
   })
 
