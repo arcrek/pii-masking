@@ -154,7 +154,10 @@ def _set_resource_xobject_entry(
     if not replaced:
         xobj_entry.entries.append((target_key, target_val))
 
-    doc.update_object(container_xref, serialize_pdf_obj(parsed))
+    if container_xref == owner_xref:
+        doc.xref_set_key(container_xref, "Resources", serialize_pdf_obj(res_dict))
+    else:
+        doc.update_object(container_xref, serialize_pdf_obj(parsed))
 
 
 def materialize_inherited_page_resources(
@@ -667,7 +670,7 @@ def decouple_shared_xobjects(
 
     # 1. Decouple Form XObjects top-down within redacted-page scope
     processed_form_owners: Set[int] = set()
-    max_rounds = max_form_xobject_depth + 2
+    max_rounds = max_cloned_xrefs + len(target_indices) + max_form_xobject_depth + 2
     for _ in range(max_rounds):
         owners = _collect_owner_subgraph_bfs(
             doc, target_indices, max_pdf_object_depth=max_pdf_object_depth
@@ -687,7 +690,7 @@ def decouple_shared_xobjects(
             processed_form_owners.add(owner_xref)
             any_new_owner = True
             page = doc[page_idx] if page_idx is not None else None
-            _rewrite_duplicate_invocations_and_clone(
+            changed = _rewrite_duplicate_invocations_and_clone(
                 doc,
                 owner_xref=owner_xref,
                 page=page,
@@ -697,6 +700,10 @@ def decouple_shared_xobjects(
                 stats=stats,
                 max_pdf_object_depth=max_pdf_object_depth,
             )
+            if changed:
+                # Re-run BFS so we descend into newly cloned Form XObjects and never
+                # mutate stale shared children still owned by unredacted pages.
+                break
         if not any_new_owner:
             break
 

@@ -1211,3 +1211,96 @@ class TestData04GoldSuiteAndCliIntegration:
         assert not crash_out.exists()
         assert list(tmp_path.glob("*.tmp")) == []
         assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_nested_shared_form_xobject_inline_resources_preserves_unredacted_page(tmp_path: Path):
+    """Regression for ADV-05: nested shared Form XObjects with inline /Resources preserve unredacted pages."""
+    src_pdf = tmp_path / "nested_shared_form.pdf"
+    out_pdf = tmp_path / "nested_shared_form_out.pdf"
+
+    with pikepdf.new() as pdf:
+        font = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/Font"),
+                Subtype=pikepdf.Name("/Type1"),
+                BaseFont=pikepdf.Name("/Helvetica"),
+            )
+        )
+        inner_form = pdf.make_indirect(
+            pikepdf.Stream(
+                pdf,
+                b"BT /F1 12 Tf 1 0 0 1 4 10 Tm (NESTED-FORM-SECRET-999) Tj ET\n",
+                Type=pikepdf.Name("/XObject"),
+                Subtype=pikepdf.Name("/Form"),
+                BBox=pikepdf.Array([0, 0, 280, 30]),
+                Resources=pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=font)),
+            )
+        )
+        outer_form = pdf.make_indirect(
+            pikepdf.Stream(
+                pdf,
+                b"q /FmInner Do Q\n",
+                Type=pikepdf.Name("/XObject"),
+                Subtype=pikepdf.Name("/Form"),
+                BBox=pikepdf.Array([0, 0, 280, 30]),
+                Resources=pikepdf.Dictionary(XObject=pikepdf.Dictionary(FmInner=inner_form)),
+            )
+        )
+
+        for label, y_pos in (("PAGE1-SAFE", 580), ("PAGE2-SAFE", 340)):
+            stream = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    (
+                        f"BT /F1 12 Tf 72 720 Td ({label}) Tj ET\n"
+                        f"q 1 0 0 1 72 {y_pos} cm /FmOuter Do Q\n"
+                    ).encode("latin-1"),
+                )
+            )
+            page_dict = pikepdf.Dictionary(
+                Type=pikepdf.Name("/Page"),
+                MediaBox=pikepdf.Array([0, 0, 612, 792]),
+                Resources=pikepdf.Dictionary(
+                    Font=pikepdf.Dictionary(F1=font),
+                    XObject=pikepdf.Dictionary(FmOuter=outer_form),
+                ),
+                Contents=stream,
+            )
+            pdf.pages.append(pikepdf.Page(page_dict))
+
+        pdf.save(str(src_pdf))
+
+    # Page 1 target visual box corresponds to y_pos=580..610 in PDF space -> y0=182..212 in visual top-left
+    target_box = [70.0, 178.0, 354.0, 212.0]
+    req = RedactionRequest(
+        document_id="doc-nested-form",
+        revision_id="rev-1",
+        revision_no=1,
+        revision_status="LOCKED",
+        regions=[
+            RedactionRegionInput(
+                region_id="reg-nested-p1",
+                page_number=1,
+                visual_rects=[target_box],
+                status="ACCEPTED",
+            )
+        ],
+    )
+    report = redact_pdf(input_pdf=src_pdf, output_pdf=out_pdf, request=req)
+    assert report.decoupling["cloned_form_xobjects"] == 2
+
+    _assert_passes_ver01_and_ver03(
+        out_pdf,
+        [RedactionTarget(region_id="reg-nested-p1", page_number=1, rect=VisualRect(*target_box))],
+    )
+
+    doc = pymupdf.open(str(out_pdf))
+    try:
+        p1_text = doc[0].get_text("text")
+        p2_text = doc[1].get_text("text")
+        assert "PAGE1-SAFE" in p1_text
+        assert "NESTED-FORM-SECRET-999" not in p1_text
+        assert "PAGE2-SAFE" in p2_text
+        assert "NESTED-FORM-SECRET-999" in p2_text
+    finally:
+        doc.close()
