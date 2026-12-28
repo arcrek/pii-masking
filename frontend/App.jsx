@@ -810,6 +810,7 @@ export default function App() {
           }
           // An upload or deletion may have completed while this list was in flight.
         } while (listSeq !== docListMutationSeqRef.current)
+        list = list.filter((item) => !deletedDocIdsRef.current.has(item.id))
         docListMutationSeqRef.current += 1
         setDocList(list)
         if (!isMockMode()) {

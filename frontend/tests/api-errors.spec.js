@@ -631,6 +631,39 @@ test('Queue keeps an upload when the initial list arrives late and jobs start em
   await expect(page.locator('.queue-error:visible')).toContainText('giảm dung lượng')
 })
 
+test('Queue initialization ignores deleted documents even after a stale list retry', async ({ page }) => {
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+  let releaseList
+  const gate = new Promise((resolve) => { releaseList = resolve })
+  let lists = 0
+  const other = { ...DOC_ITEM, document_id: 'doc-other', filename: 'other.pdf' }
+  await page.route('**/api/v1/documents', async (route) => {
+    if (route.request().method() === 'POST') return route.fulfill({ status: 201, json: DOC_ITEM })
+    if (++lists === 1) await gate
+    return route.fulfill({ json: { documents: [DOC_ITEM, other] } })
+  })
+  await page.route('**/api/v1/documents/doc-api-1', (route) =>
+    route.fulfill({ json: { document_id: DOC_ITEM.document_id, status: 'DELETED' } }))
+  await page.route('**/api/v1/documents/doc-api-1/jobs', (route) => route.fulfill({ json: { jobs: [] } }))
+  await page.route('**/api/v1/documents/doc-other/review', (route) =>
+    route.fulfill({ json: { ...makeReviewPayload(), document_id: other.document_id } }))
+
+  await page.goto('/#queue')
+  await expect.poll(() => lists).toBe(1)
+  await page.locator('#pdfUploadInput').setInputFiles({
+    name: DOC_ITEM.filename, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\\n%%EOF\\n'),
+  })
+  await page.locator('[data-delete="doc-api-1"]:visible').click()
+  await page.locator('[data-confirm-delete="doc-api-1"]:visible').click()
+  await expect(page.locator('#toastRegion')).toContainText('Đã xóa')
+  const review = page.waitForRequest('**/api/v1/documents/doc-other/review')
+  releaseList()
+  await review
+  await expect(page.locator('[data-delete="doc-other"]:visible')).toBeVisible()
+  await expect(page.locator('[data-delete="doc-api-1"]')).toHaveCount(0)
+})
+
 test('Queue upload 201 syncs docList so clicking Mở Studio loads the uploaded document', async ({
   page,
 }) => {
