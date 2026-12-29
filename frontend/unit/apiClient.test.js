@@ -206,6 +206,62 @@ describe('apiClient path guard, transport, and error sanitization', () => {
 })
 
 describe('reviewAdapter status mapping, normalization, and API transport delegation', () => {
+  it('requires positive revision numbers on review and locked DTOs', async () => {
+    const load = (payload) => {
+      nextFetchResponse = { ok: true, status: 200, json: async () => payload }
+      return loadReviewDocument('doc-1')
+    }
+    for (const key of ['revision_no', 'revisionNo']) {
+      for (const value of [2, ' 2 ']) {
+        const revision = { [key]: value }
+        const doc = await load({ ...revision, revision_status: ' locked ', locked_revision: revision })
+        assert.equal(doc.revisionStatus, 'LOCKED')
+        assert.equal(doc.revisionNo, 2)
+        assert.equal(doc.lockedRevision.revisionNo, 2)
+      }
+      for (const value of [undefined, null, 0, -1, 1.5, true, '', '01', '2x']) {
+        const invalid = value === undefined ? {} : { [key]: value }
+        await assert.rejects(() => load(invalid), ValidationError)
+        await assert.rejects(() => load({ revision_no: 2, locked_revision: invalid }), ValidationError)
+      }
+    }
+    assert.equal((await load({ revision_no: 1, locked_revision: null })).lockedRevision, null)
+    const draft = await load({
+      revisionNo: 3, revisionStatus: ' draft ', lockedRevision: { revisionNo: 2, status: 'SUPERSEDED' },
+    })
+    assert.equal(draft.revisionStatus, 'DRAFT')
+    assert.equal(draft.lockedRevision.revisionNo, 2)
+  })
+
+  for (const [reason, payload] of [
+    ['empty response', null],
+    ['null locked snapshot', { revision_no: 2, revision_status: 'LOCKED', locked_revision: null }],
+    ['missing locked snapshot', { revisionNo: 2, revisionStatus: 'locked' }],
+    ['padded lock with stale snapshot', {
+      revision_no: 2, revision_status: ' LOCKED ', locked_revision: { revision_no: 1 },
+    }],
+    ['draft with same revision', {
+      revision_no: 2, revision_status: 'DRAFT', locked_revision: { revision_no: 2, status: 'SUPERSEDED' },
+    }],
+    ['draft with future revision', {
+      revisionNo: 2, revisionStatus: 'draft', lockedRevision: { revisionNo: 3, status: 'SUPERSEDED' },
+    }],
+    ['unsafe number', { revision_no: Number.MAX_SAFE_INTEGER + 1 }],
+    ['mismatched locked snapshot', {
+      revision_no: 3,
+      revision_status: 'LOCKED',
+      locked_revision: { revision_no: 2 },
+    }],
+  ]) {
+    it(`rejects an invalid review revision: ${reason}`, async () => {
+      nextFetchResponse = { ok: true, status: 200, json: async () => payload }
+      await assert.rejects(() => loadReviewDocument('doc-1'), {
+        name: 'ValidationError',
+        errorCode: 'INVALID_REVISION_NO',
+      })
+    })
+  }
+
   it('maps region and document statuses safely', () => {
     assert.deepEqual(fromBackendRegionStatus('PROPOSED', 'auto'), {
       status: 'pending',
