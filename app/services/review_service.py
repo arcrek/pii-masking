@@ -28,16 +28,15 @@ from app.db.models import (
     DetectedEntityORM,
     DocumentORM,
     DocumentPageORM,
-    ExportArtifactORM,
     JobORM,
     ReviewRegionORM,
     ReviewRevisionORM,
-    VerificationReportORM,
 )
 from app.security.audit import record_audit_event
 from app.security.errors import ApiException
 from app.security.rbac import AuthenticatedContext
 from app.services.common import lock_active_document
+from app.services.export_service import resolve_revision_verification_status
 from config.system_config import SystemConfig
 
 _VALID_CANONICAL_GROUPS = frozenset(
@@ -46,7 +45,6 @@ _VALID_CANONICAL_GROUPS = frozenset(
 _VALID_REGION_STATUSES = frozenset({"PROPOSED", "ACCEPTED", "REJECTED", "MANUAL"})
 _VALID_REVISION_STATUSES = frozenset({"DRAFT", "LOCKED", "SUPERSEDED"})
 _VALID_DOC_STATUSES = frozenset({"PENDING_INTAKE", "ANALYZED", "REJECTED", "REDACTED"})
-_VALID_VERIF_STATUSES = frozenset({"PASS", "FAIL", "INCONCLUSIVE"})
 
 
 def _utc_now() -> datetime.datetime:
@@ -132,6 +130,35 @@ def _normalize_reviewed_pages(raw: object) -> Dict[str, bool]:
     return cleaned
 
 
+def _rects_match(
+    submitted: List[List[float]],
+    existing: object,
+    *,
+    tol: float = 1e-4,
+) -> bool:
+    if not isinstance(existing, list) or len(submitted) != len(existing):
+        return False
+    for s_rect, e_rect in zip(submitted, existing):
+        if not isinstance(e_rect, list) or len(s_rect) != 4 or len(e_rect) != 4:
+            return False
+        if any(abs(float(sv) - float(ev)) > tol for sv, ev in zip(s_rect, e_rect)):
+            return False
+    return True
+
+
+def _has_active_analyze_job(db: Session, doc_id: str) -> bool:
+    active_analyze = db.execute(
+        select(JobORM.id)
+        .where(
+            JobORM.document_id == doc_id,
+            JobORM.job_type == "ANALYZE",
+            JobORM.status.in_(("QUEUED", "RUNNING")),
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    return active_analyze is not None
+
+
 def _serialize_regions(
     db: Session,
     regions: List[ReviewRegionORM],
@@ -157,6 +184,7 @@ def _serialize_regions(
         result.append(
             ReviewRegionDTO(
                 region_id=reg.id,
+                entity_id=reg.entity_id,
                 page_number=int(reg.page_number),
                 canonical_group=_normalize_group(reg.canonical_group),
                 visual_rects=rects,
@@ -173,30 +201,12 @@ def _serialize_regions(
     return result
 
 
-def _resolve_verification_status(db: Session, revision_id: str) -> VerificationStatus:
-    export_row = db.execute(
-        select(ExportArtifactORM)
-        .where(ExportArtifactORM.revision_id == revision_id)
-        .order_by(ExportArtifactORM.created_at.desc().nulls_last(), ExportArtifactORM.id.desc())
-        .limit(1)
-    ).scalar_one_or_none()
-    if export_row is None:
-        return "INCONCLUSIVE"
-    report = db.execute(
-        select(VerificationReportORM)
-        .where(VerificationReportORM.export_id == export_row.id)
-        .order_by(
-            VerificationReportORM.created_at.desc().nulls_last(),
-            VerificationReportORM.id.desc(),
-        )
-        .limit(1)
-    ).scalar_one_or_none()
-    if report is None:
-        return "INCONCLUSIVE"
-    upper = (report.overall_status or "").upper()
-    if upper in _VALID_VERIF_STATUSES:
-        return cast(VerificationStatus, upper)
-    return "INCONCLUSIVE"
+def _resolve_verification_status(db: Session, document_id: str, revision_id: str) -> VerificationStatus:
+    return resolve_revision_verification_status(
+        db,
+        document_id=document_id,
+        revision_id=revision_id,
+    )
 
 
 def build_review_document_response(db: Session, doc: DocumentORM) -> ReviewDocumentResponse:
@@ -214,7 +224,7 @@ def build_review_document_response(db: Session, doc: DocumentORM) -> ReviewDocum
             classification=p.classification or "NATIVE",
             quality=p.quality or "OK",
             has_untrusted_ocr_layer=bool(p.has_untrusted_ocr_layer),
-            warnings=[],
+            warnings=[str(w) for w in p.warnings] if isinstance(p.warnings, list) else [],
         )
         for p in pages
     ]
@@ -245,7 +255,7 @@ def build_review_document_response(db: Session, doc: DocumentORM) -> ReviewDocum
             document_id=doc.id,
             filename=doc.original_filename,
             status="LOCKED",
-            verification_status=_resolve_verification_status(db, latest_rev.id),
+            verification_status=_resolve_verification_status(db, doc.id, latest_rev.id),
             locked_at=_iso_or_none(latest_rev.locked_at),
             regions=region_dtos,
         )
@@ -274,20 +284,43 @@ def save_review_decisions(
 ) -> ReviewDocumentResponse:
     """Persist review decisions with optimistic locking (409) and CropBox bounds check (422)."""
     lock_active_document(db, doc)
+
+    doc_status = (doc.status or "").upper()
+    if doc_status in ("PENDING_INTAKE", "REJECTED"):
+        raise ApiException(
+            status_code=422,
+            error_code="REVIEW_PRECONDITION_FAILED",
+            message="Cannot modify review decisions before document analysis completes.",
+        )
+
+    if _has_active_analyze_job(db, doc.id):
+        raise ApiException(
+            status_code=409,
+            error_code="ANALYSIS_ALREADY_IN_PROGRESS",
+            message="Cannot modify review decisions while an analysis job is queued or running for this document.",
+        )
+
     pages = _load_document_pages(db, doc.id)
     pages_by_num = {int(p.page_number): p for p in pages}
 
     latest_rev = _load_latest_revision(db, doc.id)
-    current_rev_no = int(latest_rev.revision_no) if latest_rev is not None else 1
+    if not pages or latest_rev is None:
+        raise ApiException(
+            status_code=422,
+            error_code="REVIEW_PRECONDITION_FAILED",
+            message="Cannot save review decisions before initial analysis pages and draft revision exist.",
+        )
 
-    if latest_rev is not None and payload.expected_revision_no is None:
+    current_rev_no = int(latest_rev.revision_no)
+
+    if payload.expected_revision_no is None:
         raise ApiException(
             status_code=422,
             error_code="VALIDATION_ERROR",
             message="expected_revision_no is required when updating an existing review revision.",
         )
 
-    if payload.expected_revision_no is not None and payload.expected_revision_no != current_rev_no:
+    if payload.expected_revision_no != current_rev_no:
         raise ApiException(
             status_code=409,
             error_code="REVISION_CONFLICT",
@@ -298,8 +331,17 @@ def save_review_decisions(
             },
         )
 
-    existing_regions = _load_revision_regions(db, latest_rev.id) if latest_rev is not None else []
+    existing_regions = _load_revision_regions(db, latest_rev.id)
     existing_by_id = {r.id: r for r in existing_regions}
+    entity_id_counts: Dict[str, int] = {}
+    for reg in existing_regions:
+        if reg.entity_id:
+            entity_id_counts[reg.entity_id] = entity_id_counts.get(reg.entity_id, 0) + 1
+    existing_by_entity_id = {
+        reg.entity_id: reg
+        for reg in existing_regions
+        if reg.entity_id and entity_id_counts.get(reg.entity_id) == 1
+    }
 
     # Validate reviewed_pages references only existing document pages
     if payload.reviewed_pages is not None:
@@ -313,6 +355,7 @@ def save_review_decisions(
 
     resolved_regions: List[dict] = []
     seen_region_ids: set[str] = set()
+    matched_existing_ids: set[str] = set()
     cumulative_rects = 0
     for item in payload.regions:
         if item.region_id in seen_region_ids:
@@ -324,6 +367,17 @@ def save_review_decisions(
         seen_region_ids.add(item.region_id)
 
         prev = existing_by_id.get(item.region_id)
+        if prev is None:
+            prev = existing_by_entity_id.get(item.region_id)
+        if prev is not None:
+            if prev.id in matched_existing_ids:
+                raise ApiException(
+                    status_code=422,
+                    error_code="DUPLICATE_REGION_ID",
+                    message="Duplicate region reference in review payload.",
+                )
+            matched_existing_ids.add(prev.id)
+
         if prev is None:
             if item.status != "MANUAL":
                 raise ApiException(
@@ -340,6 +394,18 @@ def save_review_decisions(
                     error_code="INVALID_REGION_STATUS_TRANSITION",
                     message="Cannot convert an auto-detected region into MANUAL status.",
                 )
+            if item.page_number is not None and int(item.page_number) != int(prev.page_number):
+                raise ApiException(
+                    status_code=422,
+                    error_code="AUTO_REGION_IMMUTABLE",
+                    message="Auto-detected regions cannot change page_number; add a MANUAL region instead.",
+                )
+            if item.visual_rects is not None and not _rects_match(item.visual_rects, prev.visual_rects):
+                raise ApiException(
+                    status_code=422,
+                    error_code="AUTO_REGION_IMMUTABLE",
+                    message="Auto-detected region geometry is immutable; add a MANUAL region to expand coverage.",
+                )
             provenance = "auto"
             entity_id = prev.entity_id
         else:
@@ -352,7 +418,17 @@ def save_review_decisions(
             provenance = "manual"
             entity_id = None
 
-        page_num = item.page_number if item.page_number is not None else (prev.page_number if prev else None)
+        page_num: Optional[int]
+        if provenance == "auto" and prev is not None:
+            page_num = int(prev.page_number)
+            rects = prev.visual_rects if isinstance(prev.visual_rects, list) else None
+        else:
+            page_num = item.page_number if item.page_number is not None else (prev.page_number if prev else None)
+            rects = (
+                item.visual_rects
+                if item.visual_rects is not None
+                else (prev.visual_rects if prev is not None and isinstance(prev.visual_rects, list) else None)
+            )
         if page_num is None or page_num not in pages_by_num:
             raise ApiException(
                 status_code=422,
@@ -361,11 +437,6 @@ def save_review_decisions(
             )
         page = pages_by_num[page_num]
 
-        rects = (
-            item.visual_rects
-            if item.visual_rects is not None
-            else (prev.visual_rects if prev is not None and isinstance(prev.visual_rects, list) else None)
-        )
         if not rects:
             raise ApiException(
                 status_code=422,
@@ -415,7 +486,7 @@ def save_review_decisions(
     missing_auto_ids = [
         r.id
         for r in existing_regions
-        if (r.entity_id is not None or r.provenance == "auto") and r.id not in seen_region_ids
+        if (r.entity_id is not None or r.provenance == "auto") and r.id not in matched_existing_ids
     ]
     if missing_auto_ids:
         raise ApiException(
@@ -432,12 +503,12 @@ def save_review_decisions(
     next_reviewed_pages = (
         dict(payload.reviewed_pages)
         if payload.reviewed_pages is not None
-        else _normalize_reviewed_pages(latest_rev.reviewed_pages if latest_rev else None)
+        else _normalize_reviewed_pages(latest_rev.reviewed_pages)
     )
     new_rev_no = current_rev_no + 1
 
     try:
-        if latest_rev is not None and latest_rev.status in ("DRAFT", "LOCKED"):
+        if latest_rev.status in ("DRAFT", "LOCKED"):
             latest_rev.status = "SUPERSEDED"
             db.flush()
 
@@ -469,6 +540,8 @@ def save_review_decisions(
                 )
             )
 
+        if doc_status == "REDACTED":
+            doc.status = "ANALYZED"
         doc.updated_at = now
         record_audit_event(
             db,
@@ -525,27 +598,35 @@ def lock_review_revision(
     if latest_rev.status == "LOCKED":
         return build_review_document_response(db, doc)
 
-    active_analyze = db.execute(
-        select(JobORM.id)
-        .where(
-            JobORM.document_id == doc.id,
-            JobORM.job_type == "ANALYZE",
-            JobORM.status.in_(("QUEUED", "RUNNING")),
-        )
-        .limit(1)
-    ).scalar_one_or_none()
-    if active_analyze is not None:
+    if _has_active_analyze_job(db, doc.id):
         raise ApiException(
             status_code=409,
             error_code="ANALYSIS_ALREADY_IN_PROGRESS",
             message="Cannot lock review while an analysis job is queued or running for this document.",
         )
 
-    if not pages:
+    if (doc.status or "").upper() != "ANALYZED":
+        raise ApiException(
+            status_code=422,
+            error_code="LOCK_PRECONDITION_FAILED",
+            message="Cannot lock review: document analysis is not complete.",
+        )
+
+    expected_page_count = int(doc.page_count or 0)
+    if expected_page_count <= 0 or not pages:
         raise ApiException(
             status_code=422,
             error_code="LOCK_PRECONDITION_FAILED",
             message="Cannot lock review: document has no analyzed pages.",
+        )
+
+    expected_page_numbers = set(range(1, expected_page_count + 1))
+    actual_page_numbers = {int(p.page_number) for p in pages}
+    if actual_page_numbers != expected_page_numbers:
+        raise ApiException(
+            status_code=422,
+            error_code="LOCK_PRECONDITION_FAILED",
+            message="Cannot lock review: analyzed page set is incomplete for this document.",
         )
 
     failed_page = next((p for p in pages if (p.quality or "").upper() == "FAILED"), None)
@@ -617,16 +698,7 @@ def retry_document_page(
         )
 
     latest_rev = _load_latest_revision(db, doc.id)
-    active_analyze = db.execute(
-        select(JobORM.id)
-        .where(
-            JobORM.document_id == doc.id,
-            JobORM.job_type == "ANALYZE",
-            JobORM.status.in_(("QUEUED", "RUNNING")),
-        )
-        .limit(1)
-    ).scalar_one_or_none()
-    if active_analyze is not None:
+    if _has_active_analyze_job(db, doc.id):
         raise ApiException(
             status_code=409,
             error_code="ANALYSIS_ALREADY_IN_PROGRESS",
@@ -689,6 +761,8 @@ def retry_document_page(
                 updated_at=now,
             )
         )
+        if (doc.status or "").upper() == "REDACTED":
+            doc.status = "ANALYZED"
         doc.updated_at = now
         record_audit_event(
             db,

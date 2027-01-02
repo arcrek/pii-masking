@@ -10,14 +10,13 @@ Strictly native-PDF-parser-free (zero PyMuPDF/fitz imports in `api` container):
 
 from __future__ import annotations
 
-import hmac
 import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import jwt
+import anyio
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -34,7 +33,13 @@ from app.api.routes.review import router as review_router
 from app.contracts.api import ApiErrorResponse
 from app.db.session import create_db_engine, create_session_factory
 from app.security.auth_db import DbLoginRateLimiter, DbSessionService
-from app.security.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME, SESSION_COOKIE_NAME
+from app.security.csrf import (
+    CSRF_COOKIE_NAME,
+    CSRF_HEADER_NAME,
+    SESSION_COOKIE_NAME,
+    compare_csrf_tokens,
+    verify_request_origin,
+)
 from app.security.errors import ApiException
 from app.storage.local_store import LocalDocumentStore
 from config.logger import configure_global_logging, get_logger, scrub_log_text
@@ -107,46 +112,39 @@ class RequestBodyLimitMiddleware:
                 return raw_val.decode("latin-1", errors="ignore").strip()
         return ""
 
-    def _check_upload_preauth(self, scope: Scope) -> Optional[tuple[int, str, str]]:
-        """Validate session JWT signature/claims and double-submit CSRF before multipart parsing."""
+    def _check_upload_preauth_sync(self, scope: Scope) -> Optional[tuple[int, str, str]]:
+        """Validate active/non-revoked DB session, Origin/Sec-Fetch-Site, and CSRF before multipart parsing."""
         cookies = self._extract_cookies(scope)
         token = cookies.get(SESSION_COOKIE_NAME, "").strip()
         if not token:
             return (401, "AUTHENTICATION_REQUIRED", "Authentication is required.")
 
         cfg = self._get_config(scope)
-        if cfg is None:
-            return (401, "AUTHENTICATION_REQUIRED", "Authentication is required.")
+        app_obj = scope.get("app")
+        state = getattr(app_obj, "state", None)
+        session_factory = getattr(state, "session_factory", None)
+        session_service: Optional[DbSessionService] = getattr(state, "session_service", None)
+        if cfg is None or session_factory is None or session_service is None:
+            return (503, "SERVICE_UNAVAILABLE", "Authentication service unavailable.")
 
         try:
-            payload = jwt.decode(
-                token,
-                cfg.jwt_secret_key,
-                algorithms=[cfg.jwt_algorithm],
-                options={"require": ["exp", "sub", "jti"]},
-            )
-        except jwt.ExpiredSignatureError:
-            return (401, "TOKEN_EXPIRED", "Session has expired. Please sign in again.")
-        except jwt.InvalidTokenError:
-            return (401, "INVALID_TOKEN", "Invalid authentication credentials.")
+            with session_factory() as db:
+                session_service.authenticate_token(db, token)
+        except ApiException as exc:
+            return (exc.status_code, exc.error_code, exc.message)
+        except Exception as exc:
+            logger = get_logger("app.main", scrub_pii=cfg.safe_logging)
+            logger.error("upload_preauth_db_error exc_type=%s", type(exc).__name__)
+            return (503, "SERVICE_UNAVAILABLE", "Authentication service temporarily unavailable.")
 
-        sub = payload.get("sub")
-        jti = payload.get("jti")
-        if (
-            not isinstance(sub, str)
-            or not sub.strip()
-            or not isinstance(jti, str)
-            or not jti.strip()
-        ):
-            return (401, "INVALID_TOKEN", "Invalid authentication credentials.")
+        try:
+            verify_request_origin(Request(scope), cfg)
+        except ApiException as exc:
+            return (exc.status_code, exc.error_code, exc.message)
 
         csrf_cookie = cookies.get(CSRF_COOKIE_NAME, "").strip()
         csrf_header = self._get_header(scope, CSRF_HEADER_NAME.lower().encode("ascii"))
-        if (
-            not csrf_cookie
-            or not csrf_header
-            or not hmac.compare_digest(csrf_cookie, csrf_header)
-        ):
+        if not compare_csrf_tokens(csrf_cookie, csrf_header):
             return (403, "CSRF_VALIDATION_FAILED", "Missing or invalid CSRF token.")
 
         return None
@@ -164,9 +162,9 @@ class RequestBodyLimitMiddleware:
         path = str(scope.get("path", ""))
         is_upload = method == "POST" and path.rstrip("/") == "/api/v1/documents"
 
-        # Block unauthenticated/CSRF-lacking multipart spooling before reading any body bytes
+        # Block unauthenticated/revoked/cross-origin/CSRF-lacking multipart spooling before reading any body bytes
         if is_upload:
-            preauth_err = self._check_upload_preauth(scope)
+            preauth_err = await anyio.to_thread.run_sync(self._check_upload_preauth_sync, scope)
             if preauth_err is not None:
                 status_code, error_code, message = preauth_err
                 await self._send_json_error(

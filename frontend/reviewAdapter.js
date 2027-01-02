@@ -3,11 +3,14 @@ import {
   AuthError,
   ConflictError,
   ForbiddenError,
+  NotFoundError,
   PayloadTooLargeError,
   ValidationError,
+  apiDownloadBlob,
   apiRequest,
   getApiMode,
   isMockMode,
+  isSafeApiPath,
   readCsrfToken,
   resolveApiMode,
 } from './apiClient.js'
@@ -16,6 +19,7 @@ export {
   AuthError,
   ConflictError,
   ForbiddenError,
+  NotFoundError,
   PayloadTooLargeError,
   ValidationError,
   getApiMode,
@@ -34,15 +38,40 @@ const DOCUMENT_STATUS_MAP = {
   REJECTED: 'page_error',
 }
 
-function assertSafeDocId(docId) {
+function assertSafeDocId(docId, label = 'tài liệu') {
   if (typeof docId !== 'string' || !docId.trim() || docId === '.' || docId === '..') {
-    throw new ValidationError('Mã định danh tài liệu không hợp lệ.')
+    throw new ValidationError(`Mã định danh ${label} không hợp lệ.`)
   }
 }
 
 export function fromBackendDocumentStatus(rawStatus) {
   const upper = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : ''
   return DOCUMENT_STATUS_MAP[upper] ?? 'processing'
+}
+
+function normalizePageType(rawType) {
+  const upper = typeof rawType === 'string' ? rawType.trim().toUpperCase() : ''
+  if (upper === 'SCANNED_FLATTENED') return 'SCANNED'
+  return upper || 'MIXED'
+}
+
+function parseStrictPositiveInt(rawValue) {
+  if (typeof rawValue === 'number') {
+    return Number.isSafeInteger(rawValue) && rawValue >= 1 ? rawValue : null
+  }
+  if (typeof rawValue === 'string') {
+    const trimmed = rawValue.trim()
+    if (!/^[1-9]\d*$/.test(trimmed)) return null
+    const parsed = Number(trimmed)
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null
+  }
+  return null
+}
+
+function normalizeOptionalId(rawId) {
+  if (typeof rawId !== 'string') return null
+  const trimmed = rawId.trim()
+  return trimmed ? trimmed : null
 }
 
 export function normalizeQueueDocument(raw = {}, fallbackFile = null) {
@@ -78,7 +107,7 @@ export function normalizeQueueDocument(raw = {}, fallbackFile = null) {
     title: String(raw?.title ?? (raw?.filename ?? fallbackFile?.name ?? '')),
     uploader: String(raw?.uploader ?? 'Tài khoản phiên hiện tại'),
     uploadedAt: raw?.uploadedAt ?? raw?.uploaded_at ?? raw?.created_at ?? 'Vừa tải lên',
-    pageType: raw?.pageType ?? raw?.page_type ?? 'MIXED',
+    pageType: normalizePageType(raw?.pageType ?? raw?.page_type),
     processedPages,
     totalPages,
     pageCount: totalPages,
@@ -210,6 +239,7 @@ function normalizeRegion(r) {
   const { status, provenance } = fromBackendRegionStatus(r.status, r.provenance)
   return {
     id: r.id ?? r.region_id,
+    entityId: normalizeOptionalId(r.entityId ?? r.entity_id),
     pageNumber: r.pageNumber ?? r.page_number ?? 1,
     label: r.label ?? r.canonicalGroup ?? r.canonical_group ?? 'Vùng',
     canonicalGroup: r.canonicalGroup ?? r.canonical_group ?? 'MANUAL',
@@ -224,9 +254,24 @@ function normalizeRegion(r) {
   }
 }
 
-function normalizeLockedRevision(raw, fallbackDocId, fallbackFilename) {
-  if (!raw || typeof raw !== 'object') return null
-  const revisionNo = Number(raw.revisionNo ?? raw.revision_no ?? 1)
+function invalidRevisionError() {
+  return new ValidationError('Số phiên bản tài liệu không hợp lệ. Vui lòng tải lại tài liệu.', {
+    errorCode: 'INVALID_REVISION_NO',
+  })
+}
+
+function requireRevisionNo(raw) {
+  const revisionNo = parseStrictPositiveInt(raw?.revisionNo ?? raw?.revision_no)
+  if (revisionNo === null) throw invalidRevisionError()
+  return revisionNo
+}
+
+function normalizeLockedRevision(raw, fallbackDocId, fallbackFilename, reviewNo, isLocked) {
+  if (raw == null && !isLocked) return null
+  const revisionNo = requireRevisionNo(raw)
+  if (isLocked ? revisionNo !== reviewNo : revisionNo >= reviewNo) {
+    throw invalidRevisionError()
+  }
   const rawEntities = raw.entities ?? raw.regions
   return {
     id: raw.id ?? raw.revision_id ?? `rev_r${revisionNo}`,
@@ -241,6 +286,10 @@ function normalizeLockedRevision(raw, fallbackDocId, fallbackFilename) {
 }
 
 function normalizeHttpDoc(payload) {
+  const revisionNo = requireRevisionNo(payload)
+  const revisionStatus = String(payload.revisionStatus ?? payload.revision_status ?? 'DRAFT')
+    .trim()
+    .toUpperCase()
   const docId = payload.id ?? payload.document_id
   const pages = (payload.pages || []).map((p) => {
     if (!isAllowedPreviewUrl(p.previewUrl || p.preview_url || '')) {
@@ -269,13 +318,15 @@ function normalizeHttpDoc(payload) {
     pages,
     regions,
     reviewedPages: { ...(payload.reviewedPages ?? payload.reviewed_pages ?? {}) },
-    revisionNo: Number(payload.revisionNo ?? payload.revision_no ?? 1),
-    revisionStatus: payload.revisionStatus ?? payload.revision_status ?? 'DRAFT',
-    lockedRevision: normalizeLockedRevision(rawLocked, docId, payload.filename),
+    revisionNo,
+    revisionStatus,
+    lockedRevision: normalizeLockedRevision(
+      rawLocked, docId, payload.filename, revisionNo, revisionStatus === 'LOCKED',
+    ),
   }
 }
 
-export async function listReviewDocuments() {
+export async function listReviewDocuments({ signal } = {}) {
   if (isMockMode()) {
     const store = await getMockStore()
     return Array.from(store.values()).map((doc) => ({
@@ -285,7 +336,7 @@ export async function listReviewDocuments() {
       pageCount: doc.pages.length,
     }))
   }
-  const data = await apiRequest('/api/v1/documents')
+  const data = await apiRequest('/api/v1/documents', { signal })
   const rawList = Array.isArray(data?.documents)
     ? data.documents
     : Array.isArray(data)
@@ -444,4 +495,152 @@ export async function retryFailedPage(docId, pageNumber) {
     { method: 'POST' },
   )
   return normalizeHttpDoc(data)
+}
+
+function normalizeJob(raw = {}) {
+  return {
+    jobId: raw?.jobId ?? raw?.job_id ?? '',
+    documentId: raw?.documentId ?? raw?.document_id ?? '',
+    jobType: String(raw?.jobType ?? raw?.job_type ?? 'ANALYZE').toUpperCase(),
+    status: String(raw?.status ?? 'QUEUED').toUpperCase(),
+    attempt: Number(raw?.attempt ?? 0),
+    maxAttempts: Math.max(1, Number(raw?.maxAttempts ?? raw?.max_attempts ?? 1)),
+    errorMessage: raw?.errorMessage ?? raw?.error_message ?? null,
+    createdAt: raw?.createdAt ?? raw?.created_at ?? '',
+    updatedAt: raw?.updatedAt ?? raw?.updated_at ?? '',
+  }
+}
+
+function normalizeExportArtifact(raw = {}, docId = '') {
+  const exportId = normalizeOptionalId(raw?.exportId ?? raw?.export_id) ?? ''
+  const fallbackPath = `/api/v1/documents/${encodeURIComponent(docId)}/exports/${encodeURIComponent(exportId)}/download`
+  const candidateUrl = raw?.downloadUrl ?? raw?.download_url
+  return {
+    exportId,
+    documentId: raw?.documentId ?? raw?.document_id ?? docId,
+    revisionNo: parseStrictPositiveInt(raw?.revisionNo ?? raw?.revision_no),
+    downloadUrl:
+      typeof candidateUrl === 'string' && isSafeApiPath(candidateUrl) ? candidateUrl : fallbackPath,
+    sha256Checksum: raw?.sha256Checksum ?? raw?.sha256_checksum ?? '',
+    verificationStatus: String(
+      raw?.verificationStatus ?? raw?.verification_status ?? 'INCONCLUSIVE',
+    ).toUpperCase(),
+    createdAt: raw?.createdAt ?? raw?.created_at ?? '',
+  }
+}
+
+function normalizeVerificationReport(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  return {
+    reportId: raw?.reportId ?? raw?.report_id ?? '',
+    exportId: normalizeOptionalId(raw?.exportId ?? raw?.export_id),
+    documentId: raw?.documentId ?? raw?.document_id ?? '',
+    revisionNo: parseStrictPositiveInt(raw?.revisionNo ?? raw?.revision_no),
+    overallStatus: String(raw?.overallStatus ?? raw?.overall_status ?? 'INCONCLUSIVE').toUpperCase(),
+    details: raw?.details && typeof raw.details === 'object' ? { ...raw.details } : {},
+    createdAt: raw?.createdAt ?? raw?.created_at ?? '',
+  }
+}
+
+export async function listDocumentJobs(docId, { signal } = {}) {
+  assertSafeDocId(docId)
+  if (isMockMode()) return []
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/jobs`, { signal })
+  const rawJobs = Array.isArray(data?.jobs) ? data.jobs : Array.isArray(data) ? data : []
+  return rawJobs.map(normalizeJob)
+}
+
+export async function triggerDocumentExport(docId, { revisionNo, idempotencyKey } = {}) {
+  assertSafeDocId(docId)
+  const numericRev = Number(revisionNo)
+  if (!Number.isInteger(numericRev) || numericRev < 1) {
+    throw new ValidationError('Số phiên bản khóa không hợp lệ để xuất tệp.')
+  }
+  const effectiveKey =
+    typeof idempotencyKey === 'string' && idempotencyKey.trim()
+      ? idempotencyKey.trim().slice(0, 128)
+      : `export:${docId}:r${numericRev}`.slice(0, 128)
+  if (isMockMode()) {
+    return {
+      jobId: `mock-export-${docId}-r${numericRev}`,
+      documentId: docId,
+      revisionNo: numericRev,
+      status: 'SUCCEEDED',
+      idempotencyKey: effectiveKey,
+      reused: false,
+    }
+  }
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/exports`, {
+    method: 'POST',
+    body: {
+      revision_no: numericRev,
+      idempotency_key: effectiveKey,
+    },
+  })
+  return {
+    jobId: data?.jobId ?? data?.job_id ?? '',
+    documentId: data?.documentId ?? data?.document_id ?? docId,
+    revisionNo: Number(data?.revisionNo ?? data?.revision_no ?? numericRev),
+    status: String(data?.status ?? 'QUEUED').toUpperCase(),
+    idempotencyKey: data?.idempotencyKey ?? data?.idempotency_key ?? effectiveKey,
+    reused: Boolean(data?.reused),
+  }
+}
+
+export async function listDocumentExports(docId, { signal } = {}) {
+  assertSafeDocId(docId)
+  if (isMockMode()) return []
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/exports`, { signal })
+  const rawExports = Array.isArray(data?.exports) ? data.exports : Array.isArray(data) ? data : []
+  return rawExports.map((item) => normalizeExportArtifact(item, docId))
+}
+
+export async function getDocumentVerification(docId, { signal } = {}) {
+  assertSafeDocId(docId)
+  if (isMockMode()) return null
+  try {
+    const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}/verification`, {
+      signal,
+    })
+    return normalizeVerificationReport(data)
+  } catch (err) {
+    if (err instanceof NotFoundError && err.errorCode === 'VERIFICATION_REPORT_NOT_FOUND') {
+      return null
+    }
+    throw err
+  }
+}
+
+export async function downloadDocumentExport(docId, artifactId, { signal } = {}) {
+  assertSafeDocId(docId)
+  assertSafeDocId(artifactId, 'bản xuất')
+  return apiDownloadBlob(
+    `/api/v1/documents/${encodeURIComponent(docId)}/exports/${encodeURIComponent(artifactId)}/download`,
+    { signal },
+  )
+}
+
+export async function deleteReviewDocument(docId) {
+  assertSafeDocId(docId)
+  if (isMockMode()) {
+    const store = await getMockStore()
+    store.delete(docId)
+    return {
+      documentId: docId,
+      status: 'DELETED',
+      deletedAt: new Date().toISOString(),
+      cancelledJobs: 0,
+      purgedFiles: 0,
+    }
+  }
+  const data = await apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}`, {
+    method: 'DELETE',
+  })
+  return {
+    documentId: data?.documentId ?? data?.document_id ?? docId,
+    status: String(data?.status ?? 'DELETED').toUpperCase(),
+    deletedAt: data?.deletedAt ?? data?.deleted_at ?? '',
+    cancelledJobs: Math.max(0, Number(data?.cancelledJobs ?? data?.cancelled_jobs ?? 0) || 0),
+    purgedFiles: Math.max(0, Number(data?.purgedFiles ?? data?.purged_files ?? 0) || 0),
+  }
 }

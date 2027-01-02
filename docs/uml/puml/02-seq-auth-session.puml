@@ -1,0 +1,51 @@
+@startuml
+!include _theme.puml
+skinparam maxMessageSize 260
+skinparam sequence {
+  ParticipantPadding 32
+}
+autonumber
+
+title UC-01: Authentication, Session Lifecycle & Login Rate-Limit
+
+actor "Reviewer / Admin" as User
+participant "Web SPA" as SPA
+participant "Auth API" as API
+participant "Session &\nRate-Limit" as AuthSvc
+database PostgreSQL as DB
+
+== Login (POST /api/v1/auth/login) ==
+
+User -> SPA : Submit credentials
+SPA -> API : POST /api/v1/auth/login (verify Origin)
+API -> AuthSvc : Reserve rate-limit slot (pre-Argon2id)
+AuthSvc -> DB : Atomic upsert login_rate_limits
+
+alt Rate-limit blocked
+  API --> SPA : 429 Too Many Requests (Retry-After, PII-free audit, no-store)
+else Attempt slot reserved
+  AuthSvc -> DB : Load user & verify Argon2id hash
+  alt Invalid credentials or inactive user
+    API --> SPA : 401 Unauthorized (PII-free audit, no-store)
+  else Valid credentials
+    AuthSvc -> DB : Clear limit, create session (jti) & PII-free audit
+    AuthSvc --> API : JWT access_token + csrf_token
+    API --> SPA : 200 OK (Set-Cookie: access_token, csrf_token; no-store)
+  end
+end
+
+== Session Check (GET /api/v1/auth/me) ==
+
+SPA -> API : GET /api/v1/auth/me (Cookie: access_token)
+API -> AuthSvc : Validate JWT & active session
+AuthSvc -> DB : Check non-revoked session & active user
+API --> SPA : 200 OK (user info, refresh CSRF) / 401 Unauthorized
+
+== Logout (POST /api/v1/auth/logout) ==
+
+SPA -> API : POST /api/v1/auth/logout (Origin + X-CSRF-Token)
+API -> AuthSvc : Authenticate & revoke session (token_jti)
+AuthSvc -> DB : UPDATE sessions is_revoked=true + PII-free audit
+API --> SPA : 204 No Content (clear cookies, no-store)
+
+@enduml

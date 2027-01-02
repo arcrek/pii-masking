@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { formatPageWarning } from './dlpHelpers'
 import EntitySidebar from './EntitySidebar'
 import PageViewerCanvas from './PageViewerCanvas'
 import {
@@ -36,6 +37,7 @@ export default function Studio({
   reloadToken = 0,
   isMockMode,
   isSwitchingDoc = false,
+  retryingPage = false,
   lock,
   notify,
 }) {
@@ -538,8 +540,25 @@ export default function Studio({
     )
   }
 
+  const pageWarnings = Array.isArray(page.warnings) ? page.warnings : []
+  const filteredPageWarnings = page.hasUntrustedOcrLayer
+    ? pageWarnings.filter((w) => String(w || '').trim().toUpperCase() !== 'UNTRUSTED_INVISIBLE_OCR_LAYER')
+    : pageWarnings
+  const hasPageWarnings = pageWarnings.length > 0
   const showAttentionBanner =
-    page.quality === 'NEEDS_ATTENTION' || page.hasUntrustedOcrLayer
+    page.quality === 'NEEDS_ATTENTION' || page.hasUntrustedOcrLayer || hasPageWarnings
+  const attentionPageNumbers = pages
+    .filter(
+      (p) =>
+        p.quality === 'NEEDS_ATTENTION' ||
+        p.quality === 'FAILED' ||
+        p.hasUntrustedOcrLayer ||
+        (Array.isArray(p.warnings) && p.warnings.length > 0),
+    )
+    .map((p) => p.pageNumber)
+  const formattedPageError =
+    formatPageWarning(pageWarnings[0]) ||
+    `Trang ${safePageNumber} gặp lỗi phân tích và đang chặn khóa duyệt.`
   const showHandwritingReminder =
     page.quality !== 'FAILED' &&
     (page.classification !== 'NATIVE' || pageRegions.length === 0)
@@ -737,14 +756,13 @@ export default function Studio({
 
           {page.quality === 'FAILED' && (
             <div id="pageErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
-              <span>
-                {page.warnings?.[0] || `Trang ${safePageNumber} gặp lỗi phân tích và đang chặn khóa duyệt.`}
-              </span>
-              {isMockMode && (
+              <span>{formattedPageError}</span>
+              {Boolean(onRetryFailedPage) && (
                 <button
                   type="button"
                   id="retryFailedPageBtn"
                   className="btn btn--secondary btn--sm"
+                  disabled={isSwitchingDoc || retryingPage || doc.revisionStatus === 'LOCKED'}
                   onClick={() => onRetryFailedPage(page.pageNumber)}
                 >
                   Thử lại phân tích trang
@@ -758,9 +776,16 @@ export default function Studio({
               {page.hasUntrustedOcrLayer && (
                 <span>Cảnh báo lớp chữ OCR ẩn không đáng tin — hệ thống đã bỏ qua và cần kiểm tra kỹ.</span>
               )}
-              {page.warnings?.map((w, idx) => (
-                <span key={idx}>{w}</span>
+              {filteredPageWarnings.map((w, idx) => (
+                <span key={idx}>{formatPageWarning(w)}</span>
               ))}
+              {page.quality === 'NEEDS_ATTENTION' &&
+                !page.hasUntrustedOcrLayer &&
+                filteredPageWarnings.length === 0 && (
+                  <span>
+                    Trang có dấu hiệu chất lượng thấp hoặc chữ viết tay — vui lòng kiểm tra trực quan kỹ trước khi khóa duyệt.
+                  </span>
+                )}
             </div>
           )}
 
@@ -788,6 +813,11 @@ export default function Studio({
                   : `Đang ghi nhận xem trang ${safePageNumber}...`}
             </span>
             <div className="page-review-meta">
+              {attentionPageNumbers.length > 0 && (
+                <span id="docAttentionPagesSummary" className="page-attention-pill">
+                  Cần lưu ý: Trang {attentionPageNumbers.join(', ')}
+                </span>
+              )}
               <span id="reviewedPagesCount" className="mono">
                 {confirmedCount} / {pageCount} trang đã xem
               </span>

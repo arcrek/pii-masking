@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import DocumentORM, JobORM
-from app.db.session import check_db_connection, get_db
+from app.db.session import check_db_readiness, get_db
 from app.security.audit import record_audit_event
 from app.security.errors import ApiException
 from app.security.rbac import AuthenticatedContext, get_current_user
@@ -44,13 +44,18 @@ def health(request: Request) -> dict[str, str]:
 
 @router.get("/ready")
 def ready(request: Request) -> JSONResponse:
-    """Readiness probe verifying database connectivity."""
+    """Readiness probe verifying database connectivity, core schema tables, and Alembic head."""
     engine = getattr(request.app.state, "engine", None)
-    db_ok = engine is not None and check_db_connection(engine)
-    if not db_ok:
+    if engine is None:
         return JSONResponse(
             status_code=503,
             content={"status": "not_ready", "database": "unavailable"},
+        )
+    db_ok, db_state = check_db_readiness(engine)
+    if not db_ok:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "database": db_state},
         )
     return JSONResponse(
         status_code=200,
