@@ -36,6 +36,8 @@ skinparam usecaseBorderColor #2563EB
 skinparam usecaseFontColor #0F172A
 skinparam usecaseArrowColor #334155
 
+hide circle
+skinparam classAttributeIconSize 0
 skinparam classBackgroundColor #FFFFFF
 skinparam classHeaderBackgroundColor #F1F5F9
 skinparam classBorderColor #334155
