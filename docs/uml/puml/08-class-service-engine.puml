@@ -51,7 +51,7 @@ package "Core Services & Storage" as pkg_services {
   }
 
   class RetentionService <<service>> {
-    - retention_ttl_hours : int
+    - retention_days : int
     - store : LocalDocumentStore
     + delete_document_tombstone() : DeleteResult
     + purge_expired_documents() : PurgeStats
