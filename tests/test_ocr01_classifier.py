@@ -176,3 +176,60 @@ class TestOCR01Classifier(unittest.TestCase):
         )
         proc = subprocess.run([sys.executable, "-c", probe], cwd=str(repo_root), capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
+    def test_user_unit_and_oversized_cropbox_across_all_rotations(self) -> None:
+        cases = [
+            # Non-zero subset CropBox: eff unscaled 500 x 580
+            ("[100 200 700 900]", "[150 260 650 840]", 500.0, 580.0, [150.0, 60.0, 650.0, 640.0]),
+            # Oversized CropBox larger than MediaBox: clipped to eff unscaled 600 x 700
+            ("[100 200 700 900]", "[50 150 750 950]", 600.0, 700.0, [100.0, 0.0, 700.0, 700.0]),
+        ]
+        for user_unit in (0.5, 2.0):
+            for mb_pdf, cb_pdf, base_w, base_h, exp_eff_crop in cases:
+                for rot in (0, 90, 180, 270):
+                    with self.subTest(user_unit=user_unit, crop=cb_pdf, rotation=rot):
+                        src = pymupdf.open()
+                        src.new_page(width=800, height=1000)
+                        src.new_page(width=800, height=1000)
+                        for idx in range(len(src)):
+                            pxref = src[idx].xref
+                            src.xref_set_key(pxref, "MediaBox", mb_pdf)
+                            src.xref_set_key(pxref, "CropBox", cb_pdf)
+                            src.xref_set_key(pxref, "UserUnit", str(user_unit))
+                        raw = src.tobytes()
+                        src.close()
+
+                        with pymupdf.open(stream=raw, filetype="pdf") as doc:
+                            # Page 1: NATIVE text inside effective CropBox
+                            doc[0].insert_text((120.0 * user_unit, 160.0 * user_unit), "Classified UserUnit Native", fontsize=14)
+                            doc[0].set_rotation(rot)
+
+                            # Page 2: SCANNED full-page image covering effective CropBox
+                            exp_unrot_w = base_w * user_unit
+                            exp_unrot_h = base_h * user_unit
+                            doc[1].insert_image(
+                                pymupdf.Rect(0.0, 0.0, exp_unrot_w, exp_unrot_h),
+                                stream=_make_png_bytes(400, 500),
+                                keep_proportion=False,
+                            )
+                            doc[1].set_rotation(rot)
+
+                            results = classify_document(doc)
+
+                        self.assertEqual(len(results), 2)
+                        exp_vis_w = exp_unrot_h if rot in (90, 270) else exp_unrot_w
+                        exp_vis_h = exp_unrot_w if rot in (90, 270) else exp_unrot_h
+
+                        for res in results:
+                            self.assertEqual(res.rotation_deg, rot)
+                            self.assertAlmostEqual(res.unrot_width, exp_unrot_w, places=3)
+                            self.assertAlmostEqual(res.unrot_height, exp_unrot_h, places=3)
+                            self.assertAlmostEqual(res.visual_width, exp_vis_w, places=3)
+                            self.assertAlmostEqual(res.visual_height, exp_vis_h, places=3)
+                            self.assertEqual(res.mediabox, [100.0, 200.0, 700.0, 900.0])
+                            self.assertEqual(res.cropbox, exp_eff_crop)
+
+                        self.assertEqual(results[0].classification, PageClassification.NATIVE)
+                        self.assertEqual(results[1].classification, PageClassification.SCANNED_FLATTENED)
+                        self.assertEqual(results[1].metrics.qualifying_images, 1)
+                        self.assertAlmostEqual(results[1].metrics.image_coverage_ratio, 1.0, places=4)
