@@ -775,39 +775,71 @@ def _build_adv_06_invisible_3tr_ocr_layer(pdf_path: Path) -> AdversarialFixtureM
 def _build_adv_07_ligatures_kerning_tj(pdf_path: Path) -> AdversarialFixtureMetadata:
     """Case 7: Ligatures (fi/fl/ffi) and kerning-split TJ arrays."""
     kerning_display = "SYNTHETIC-900-00-0007"
-    ligature_text = "Con\ufb01dential O\ufb03ce \ufb02ow 900-00-0007"
     safe_text = "SYNTHETIC-ADV07-SAFE-OFFICE-FILE"
 
-    font_path = _resolve_unicode_sans_font()
-    doc = pymupdf.open()
-    page = doc.new_page(width=612, height=792)
-    page.insert_text((72, 72), safe_text, fontsize=11)
-    if font_path is not None:
-        page.insert_font(fontname="DJV", fontfile=str(font_path))
-        page.insert_text((72, 224), ligature_text, fontname="DJV", fontsize=12)
-    else:
-        page.insert_text((72, 224), "Confidential Office flow 900-00-0007", fontsize=12)
+    ligature_tounicode_cmap = (
+        b"/CIDInit /ProcSet findresource begin\n"
+        b"12 dict begin\n"
+        b"begincmap\n"
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        b"/CMapName /Adobe-Identity-UCS def\n"
+        b"/CMapType 2 def\n"
+        b"1 begincodespacerange\n"
+        b"<00> <FF>\n"
+        b"endcodespacerange\n"
+        b"3 beginbfchar\n"
+        b"<01> <FB01>\n"
+        b"<02> <FB02>\n"
+        b"<03> <FB03>\n"
+        b"endbfchar\n"
+        b"endcmap\n"
+        b"CMapName currentdict /CMap defineresource pop\n"
+        b"end\n"
+        b"end\n"
+    )
 
-    doc.subset_fonts()
-    raw = doc.tobytes(garbage=4, deflate=False)
-    doc.close()
+    pdf = pikepdf.Pdf.new()
+    mw, mh = LETTER_MEDIABOX[2] - LETTER_MEDIABOX[0], LETTER_MEDIABOX[3] - LETTER_MEDIABOX[1]
+    pg = pdf.add_blank_page(page_size=(mw, mh))
+    pg.obj["/MediaBox"] = pikepdf.Array(list(LETTER_MEDIABOX))
 
-    with pikepdf.open(io.BytesIO(raw)) as pdf:
-        pg = pdf.pages[0]
-        if "/Font" not in pg.obj["/Resources"]:
-            pg.obj["/Resources"]["/Font"] = pikepdf.Dictionary()
-        pg.obj["/Resources"]["/Font"]["/FAdv"] = _new_helvetica_font(pdf)
+    f_base = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name("/Font"),
+            Subtype=pikepdf.Name("/Type1"),
+            BaseFont=pikepdf.Name("/Helvetica"),
+            Encoding=pikepdf.Name("/WinAnsiEncoding"),
+        )
+    )
+    f_lig = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name("/Font"),
+            Subtype=pikepdf.Name("/Type1"),
+            BaseFont=pikepdf.Name("/Helvetica"),
+            Encoding=pikepdf.Dictionary(
+                Type=pikepdf.Name("/Encoding"),
+                BaseEncoding=pikepdf.Name("/WinAnsiEncoding"),
+                Differences=pikepdf.Array(
+                    [1, pikepdf.Name("/fi"), pikepdf.Name("/fl"), pikepdf.Name("/ffi")]
+                ),
+            ),
+            ToUnicode=pdf.make_stream(ligature_tounicode_cmap),
+        )
+    )
+    pg.obj["/Resources"] = pikepdf.Dictionary(
+        Font=pikepdf.Dictionary(FAdv=f_base, FLig=f_lig),
+    )
 
-        tj_ops = (
+    content_ops = (
+        f"BT /FAdv 11.00 Tf 1 0 0 1 72.00 720.00 Tm ({safe_text}) Tj ET\n".encode("ascii")
+        + (
             b"BT /FAdv 12.00 Tf 1 0 0 1 72.00 594.00 Tm "
             b"[(SYNTHETIC) -120 (-) 80 (900) -140 (-) 60 (00) -140 (-) 60 (0007)] TJ ET\n"
         )
-        existing_contents = pg.obj["/Contents"]
-        if isinstance(existing_contents, pikepdf.Array):
-            existing_contents.append(pdf.make_stream(tj_ops))
-        else:
-            pg.obj["/Contents"] = pikepdf.Array([existing_contents, pdf.make_stream(tj_ops)])
-        _save_clean_pikepdf(pdf, pdf_path, keep_docinfo=False)
+        + b"BT /FLig 12.00 Tf 1 0 0 1 72.00 568.00 Tm (Con\x01dential O\x03ce \x02ow 900-00-0007) Tj ET\n"
+    )
+    pg.obj["/Contents"] = pdf.make_stream(content_ops)
+    _save_clean_pikepdf(pdf, pdf_path, keep_docinfo=False)
 
     return AdversarialFixtureMetadata(
         fixture_id="ADV-07",
