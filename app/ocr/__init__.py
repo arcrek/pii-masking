@@ -12,6 +12,12 @@ _MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "classify_document",
         "classify_page",
     ),
+    "layout_order": (
+        "LayoutBlock",
+        "detect_layout_blocks",
+        "order_rects_by_layout",
+        "order_tokens_by_layout",
+    ),
     "native_extractor": (
         "NativeExtractionResult",
         "extract_native_page",
@@ -21,6 +27,15 @@ _MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "NormalizedPageText",
         "normalize_bbox_to_visual",
         "normalize_tokens_to_page_text",
+    ),
+    "pipeline": (
+        "fuse_mixed_tokens",
+        "process_page_to_ir",
+    ),
+    "quality": (
+        "ALLOWED_PAGE_WARNING_CODES",
+        "evaluate_page_quality",
+        "is_garbled_text",
     ),
     "region_mapper": (
         "RegionMappingResult",
