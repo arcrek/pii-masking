@@ -6,149 +6,149 @@ title Class Diagram (1/2) — Domain & Data Model
 top to bottom direction
 skinparam dpi 130
 skinparam linetype polyline
-skinparam nodesep 36
-skinparam ranksep 48
+skinparam nodesep 48
+skinparam ranksep 56
 
 package "Auth & Audit" as pkg_auth {
   class LoginRateLimit <<entity>> {
-    + key : str
-    + attempts : int
-    + locked_until : Optional[datetime]
-    + last_attempt_at : datetime
+    - key : str
+    - attempts : int
+    - locked_until : Optional[datetime]
+    - last_attempt_at : datetime
+    + reserveAttempt() : bool
+    + reset() : void
   }
 
   class AuditLog <<entity>> {
-    + id : UUID
-    + user_id : Optional[UUID]
-    + action : str
-    + resource_type : str
-    + status : str
-    + timestamp : datetime
-  }
-
-  class User <<entity>> {
-    + id : UUID
-    + username : str
-    - password_hash : str
-    + role : str
-    + is_active : bool
+    - id : UUID
+    - action : str
+    - resource_type : str
+    - status : str
+    - timestamp : datetime
+    + record() : void
   }
 
   class Session <<entity>> {
-    + id : UUID
-    + user_id : UUID
-    + token_jti : str
-    + is_revoked : bool
-    + expires_at : datetime
+    - id : UUID
+    - token_jti : str
+    - is_revoked : bool
+    - expires_at : datetime
+    + isValid() : bool
+    + revoke() : void
+  }
+
+  class User <<entity>> {
+    - id : UUID
+    - username : str
+    - password_hash : str
+    - role : str
+    - is_active : bool
+    + verifyPassword() : bool
   }
 }
 
 package "Document & Analysis" as pkg_doc {
   class Job <<entity>> {
-    + id : UUID
-    + document_id : UUID
-    + job_type : JobType
-    + status : JobStatus
-    + attempt : int
-    + lease_expires_at : Optional[datetime]
-  }
-
-  class DocumentPage <<entity>> {
-    + id : UUID
-    + document_id : UUID
-    + page_number : int
-    + classification : PageClassification
-    + quality : PageQuality
-    + rotation_deg : int
+    - id : UUID
+    - job_type : JobType
+    - status : JobStatus
+    - attempt : int
+    - lease_expires_at : Optional[datetime]
+    + claimLease() : bool
+    + complete() : void
   }
 
   class Document <<entity>> {
-    + id : UUID
-    + owner_id : UUID
-    + original_filename : str
-    + sha256_checksum : str
-    + status : DocumentStatus
-    + page_count : int
+    - id : UUID
+    - original_filename : str
+    - sha256_checksum : str
+    - status : DocumentStatus
+    - page_count : int
+    + promoteOriginal() : void
+    + tombstone() : void
+  }
+
+  class DocumentPage <<entity>> {
+    - id : UUID
+    - page_number : int
+    - classification : PageClassification
+    - quality : PageQuality
+    - rotation_deg : int
+    + markReviewed() : void
   }
 
   class DetectedEntity <<entity>> {
-    + id : UUID
-    + document_id : UUID
-    + page_number : int
-    + canonical_group : CanonicalGroup
-    + text_hash : Optional[str]
-    + confidence_score : float
+    - id : UUID
+    - page_number : int
+    - canonical_group : CanonicalGroup
+    - text_hash : Optional[str]
+    - confidence_score : float
+    + matchesGroup() : bool
   }
 }
 
 package "Human Review & Export" as pkg_review {
-  class VerificationReport <<entity>> {
-    + id : UUID
-    + export_id : Optional[UUID]
-    + document_id : Optional[UUID]
-    + revision_id : Optional[UUID]
-    + overall_status : VerificationStatus
-    + details : JSONB
-  }
-
-  class ExportArtifact <<entity>> {
-    + id : UUID
-    + document_id : UUID
-    + revision_id : UUID
-    + storage_path : str
-    + sha256_checksum : str
+  class ReviewRegion <<entity>> {
+    - id : UUID
+    - page_number : int
+    - canonical_group : CanonicalGroup
+    - visual_rects : JSONB
+    - status : RegionStatus
+    + accept() : void
+    + reject() : void
   }
 
   class ReviewRevision <<entity>> {
-    + id : UUID
-    + document_id : UUID
-    + revision_no : int
-    + status : RevisionStatus
-    + locked_by_user_id : Optional[UUID]
-    + locked_at : Optional[datetime]
+    - id : UUID
+    - revision_no : int
+    - status : RevisionStatus
+    - locked_at : Optional[datetime]
+    + lock() : void
+    + supersede() : void
   }
 
-  class ReviewRegion <<entity>> {
-    + id : UUID
-    + revision_id : UUID
-    + entity_id : Optional[UUID]
-    + canonical_group : CanonicalGroup
-    + visual_rects : JSONB
-    + status : RegionStatus
+  class ExportArtifact <<entity>> {
+    - id : UUID
+    - storage_path : str
+    - sha256_checksum : str
+    - file_size_bytes : int
+    + verifyChecksum() : bool
+  }
+
+  class VerificationReport <<entity>> {
+    - id : UUID
+    - overall_status : VerificationStatus
+    - details : JSONB
+    - created_at : datetime
+    + isPassed() : bool
   }
 }
 
 ' Auth & Audit relationships
-AuditLog "0..*" -right-> "0..1" User : actor >
-User "1" *-right- "0..*" Session : owns >
+LoginRateLimit "0..*" -down-> "0..1" User : throttles >
+AuditLog "0..*" -down-> "0..1" User : actor >
+User "1" *-up- "0..*" Session : owns >
 User "1" -down-> "0..*" Document : owns >
 
 ' Document & Analysis compositions
-Document "1" *-left- "0..*" DocumentPage : contains >
 Document "1" *-left- "0..*" Job : schedules >
-Document "1" *-right- "0..*" DetectedEntity : yields >
+Document "1" *-right- "0..*" DocumentPage : contains >
+Document "1" *-down- "0..*" DetectedEntity : yields >
 Document "1" *-down- "0..*" ReviewRevision : versioned by >
 Document "1" *-down- "0..*" ExportArtifact : produces >
 Document "1" *-down- "0..*" VerificationReport : verified by >
 
 ' Human Review & Export relationships
 ReviewRevision "0..*" -up-> "0..1" User : locked_by >
-ReviewRevision "1" *-right- "0..*" ReviewRegion : contains >
+ReviewRevision "1" *-left- "0..*" ReviewRegion : contains >
 ReviewRegion "0..*" o-up- "0..1" DetectedEntity : traces to >
-ExportArtifact "0..*" -right-> "1" ReviewRevision : snapshot >
-VerificationReport "0..*" -right-> "0..1" ExportArtifact : validates >
-VerificationReport "0..*" -right-> "0..1" ReviewRevision : binds to >
+ExportArtifact "0..*" -up-> "1" ReviewRevision : snapshot >
+VerificationReport "0..*" -left-> "0..1" ExportArtifact : validates >
+VerificationReport "0..*" -up-> "0..1" ReviewRevision : binds to >
 
-' Clean 3-tier horizontal grid alignment (4 classes per row)
+' Harmonized 3-column layout hints
 LoginRateLimit -[hidden]right- AuditLog
-User -[hidden]right- Session
-Job -[hidden]right- DocumentPage
-Document -[hidden]right- DetectedEntity
-ReviewRevision -[hidden]right- ReviewRegion
-LoginRateLimit -[hidden]down- Job
-AuditLog -[hidden]down- DocumentPage
-Session -[hidden]down- DetectedEntity
-Job -[hidden]down- VerificationReport
-DocumentPage -[hidden]down- ExportArtifact
+AuditLog -[hidden]right- Session
+Job -[hidden]down- DetectedEntity
 
 @enduml
