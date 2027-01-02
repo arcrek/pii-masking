@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 import pymupdf
 
 from app.contracts.document_ir import PageClassification, PageIR, PageQuality
+from app.contracts.geometry import clip_cropbox_to_mediabox
 
 
 @dataclass(frozen=True)
@@ -117,10 +118,20 @@ def classify_page(
     cfg = config or ClassifierConfig()
     resolved_page_number = page_number if page_number is not None else int(page.number) + 1
 
+    visual_w = float(page.rect.width)
+    visual_h = float(page.rect.height)
+    rotation_deg = int(page.rotation) % 360
+    if rotation_deg not in (0, 90, 180, 270):
+        rotation_deg = 0
+    unrot_w = visual_h if rotation_deg in (90, 270) else visual_w
+    unrot_h = visual_w if rotation_deg in (90, 270) else visual_h
+
     crop = page.cropbox
     media = page.mediabox
-    unrot_w = float(crop.width)
-    unrot_h = float(crop.height)
+    eff_crop, norm_media = clip_cropbox_to_mediabox(
+        (float(crop.x0), float(crop.y0), float(crop.x1), float(crop.y1)),
+        (float(media.x0), float(media.y0), float(media.x1), float(media.y1)),
+    )
 
     visible_chars = 0
     invisible_chars = 0
@@ -129,7 +140,9 @@ def classify_page(
         if char_count == 0:
             continue
         # Treat render mode 3 or zero opacity as an untrusted scanner OCR layer.
-        if trace.get("type") == 3 or float(trace.get("opacity", 1.0)) <= 0.0:
+        raw_opacity = trace.get("opacity", 1.0)
+        opacity = 1.0 if raw_opacity is None else float(raw_opacity)
+        if trace.get("type") == 3 or opacity <= 0.0:
             invisible_chars += char_count
         else:
             visible_chars += char_count
@@ -202,11 +215,11 @@ def classify_page(
         quality=quality,
         unrot_width=unrot_w,
         unrot_height=unrot_h,
-        visual_width=float(page.rect.width),
-        visual_height=float(page.rect.height),
-        rotation_deg=int(page.rotation) % 360,
-        mediabox=[float(media.x0), float(media.y0), float(media.x1), float(media.y1)],
-        cropbox=[float(crop.x0), float(crop.y0), float(crop.x1), float(crop.y1)],
+        visual_width=visual_w,
+        visual_height=visual_h,
+        rotation_deg=rotation_deg,
+        mediabox=list(norm_media),
+        cropbox=list(eff_crop),
         has_untrusted_ocr_layer=has_untrusted_ocr_layer,
         metrics=metrics,
         warnings=warnings,
@@ -219,7 +232,7 @@ def classify_document(
 ) -> List[PageClassificationResult]:
     """Classify every page in a PDF document."""
     if isinstance(doc_or_path, pymupdf.Document):
-        return [classify_page(page, idx + 1, config) for idx, page in enumerate(doc_or_path)]
+        return [classify_page(doc_or_path[idx], idx + 1, config) for idx in range(len(doc_or_path))]
 
     with pymupdf.open(str(doc_or_path)) as doc:
         return classify_document(doc, config=config)
