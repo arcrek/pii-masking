@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 
+from app.contracts.pii_taxonomy import ENGLISH_25_TO_CANONICAL, EXCLUDED_LABELS
 from app.ml_service.inference import PiiInferenceEngine
 
 
@@ -82,13 +83,35 @@ class TestML03Inference(unittest.TestCase):
     def test_vietnamese_model_not_run_on_english_text(self) -> None:
         """Vietnamese spaCy model must NOT run on English text (Critical Finding 6)."""
         en_text = "John Smith can be reached at john.smith@company.com or 555-123-4567 in Seattle."
-        model_results = self.engine._extract_model(en_text, lang="en")
-        self.assertEqual(model_results, [])
+        vn_calls = 0
 
-        entities = self.engine.predict(en_text, lang_hint="en")
-        self.assertGreater(len(entities), 0)
-        labels = {e.canonical_group for e in entities}
-        self.assertIn("EMAIL", labels)
+        def _fail_if_vn_called(_text: str):
+            nonlocal vn_calls
+            vn_calls += 1
+            raise AssertionError("spacy_vn_19_ner must never be invoked on lang='en'")
+
+        original_vn_nlp = self.engine._spacy_nlp
+        try:
+            self.engine._spacy_nlp = _fail_if_vn_called
+            model_results = self.engine._extract_model(en_text, lang="en")
+            self.assertEqual(vn_calls, 0)
+
+            if self.engine.is_en_ner_loaded:
+                allowed_en_labels = set(ENGLISH_25_TO_CANONICAL) | EXCLUDED_LABELS
+                for span in model_results:
+                    self.assertIn(span["raw_label"], allowed_en_labels)
+                    self.assertEqual(span["source"], "model")
+                self.assertTrue(any(span["raw_label"] == "PERSON" for span in model_results))
+            else:
+                self.assertEqual(model_results, [])
+
+            entities = self.engine.predict(en_text, lang_hint="en")
+            self.assertEqual(vn_calls, 0)
+            self.assertGreater(len(entities), 0)
+            labels = {e.canonical_group for e in entities}
+            self.assertIn("EMAIL", labels)
+        finally:
+            self.engine._spacy_nlp = original_vn_nlp
 
     def test_excluded_labels_do_not_shadow_valid_pii_overlapping_spans(self) -> None:
         """Excluded labels (e.g. URL, TITLE) must be filtered BEFORE deduplication so they do not shadow valid PII."""

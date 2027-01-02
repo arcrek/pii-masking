@@ -15,7 +15,7 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-# Stage 2: Python dependency builder (lightweight CPU stack; no torch)
+# Stage 2: Python dependency builder (API & worker stack; zero ML packages)
 FROM python:3.11-slim AS python-builder
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -93,16 +93,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr-eng \
     poppler-utils \
     qpdf \
+    libgl1 \
+    libglib2.0-0 \
+    libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 USER appuser
 
 HEALTHCHECK NONE
 
-CMD ["python", "-c", "import time; print('Worker running...'); time.sleep(3600)"]
+CMD ["python", "-m", "app.worker.runner"]
 
 # Target 3: Internal ML Serving Layer
 FROM python-base AS ml-service
+
+# Bake all ML/NLP dependencies (spacy, pyvi, huggingface-hub, Presidio, en_core_web_lg)
+# into ml-service only so api/worker remain slim and ML-free with zero runtime egress.
+COPY requirements-ml.txt /tmp/requirements-ml.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-ml.txt && \
+    rm -f /tmp/requirements-ml.txt
 
 USER appuser
 

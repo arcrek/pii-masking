@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { formatPageWarning } from './dlpHelpers'
 import EntitySidebar from './EntitySidebar'
 import PageViewerCanvas from './PageViewerCanvas'
 import {
@@ -35,6 +36,8 @@ export default function Studio({
   onReloadLatest,
   reloadToken = 0,
   isMockMode,
+  isSwitchingDoc = false,
+  retryingPage = false,
   lock,
   notify,
 }) {
@@ -150,15 +153,18 @@ export default function Studio({
   }
 
   function decide(status, { autoAdvance = false } = {}) {
-    if (!entity) return
+    if (isSwitchingDoc || !entity) return
     const offPageInvalidation =
       entity.pageNumber !== safePageNumber ? [entity.pageNumber] : []
     const nextId = autoAdvance
       ? findNextPendingRegionId(filteredRegions, entity.id, safePageNumber)
       : null
     setEntities(
-      (items) => items.map((item) => (item.id === entity.id ? { ...item, status } : item)),
+      (items, resolvedId) =>
+        items.map((item) => (item.id === resolvedId ? { ...item, status } : item)),
       {
+        targetId: entity.id,
+        baseRegions: entities,
         invalidatePages: offPageInvalidation,
         ...(nextId ? { nextSelected: nextId } : {}),
       },
@@ -174,7 +180,7 @@ export default function Studio({
   }
 
   function keep({ autoAdvance = false, allowManualDelete = true } = {}) {
-    if (!entity) return
+    if (isSwitchingDoc || !entity) return
     if (manual) {
       if (!allowManualDelete) return
       const targetId = entity.id
@@ -187,7 +193,9 @@ export default function Studio({
           : null
       const offPageInvalidation =
         entity.pageNumber !== safePageNumber ? [entity.pageNumber] : []
-      setEntities((items) => items.filter((item) => item.id !== targetId), {
+      setEntities((items, resolvedId) => items.filter((item) => item.id !== resolvedId), {
+        targetId,
+        baseRegions: entities,
         nextSelected: fallbackId,
         notifyText: 'Đã xóa vùng khoanh tay.',
         invalidatePages: offPageInvalidation,
@@ -199,9 +207,11 @@ export default function Studio({
         ? findNextPendingRegionId(filteredRegions, entity.id, safePageNumber)
         : null
       setEntities(
-        (items) =>
-          items.map((item) => (item.id === entity.id ? { ...item, status: 'rejected' } : item)),
+        (items, resolvedId) =>
+          items.map((item) => (item.id === resolvedId ? { ...item, status: 'rejected' } : item)),
         {
+          targetId: entity.id,
+          baseRegions: entities,
           invalidatePages: offPageInvalidation,
           ...(nextId ? { nextSelected: nextId } : {}),
           notifyText: hidden ? 'Đã bỏ che ' + entity.label.toLowerCase() + '.' : undefined,
@@ -218,6 +228,7 @@ export default function Studio({
   }
 
   function handleBulkGroupAction(groupId, nextStatus) {
+    if (isSwitchingDoc) return
     setEntities(
       (items) =>
         items.map((item) => {
@@ -239,7 +250,7 @@ export default function Studio({
 
   function finish(box) {
     setDrawing(false)
-    if (!box) return
+    if (isSwitchingDoc || !box) return
     const id = createManualRegionId()
     setEntities(
       (items) => [
@@ -267,20 +278,27 @@ export default function Studio({
   }
 
   function updateRegionRects(regionId, nextRects) {
-    setEntities((items) =>
-      items.map((item) =>
-        item.id === regionId
-          ? {
-              ...item,
-              visualRects: nextRects,
-              text: nextRects[0] ? nextRects[0].join(', ') + ' pt' : item.text,
-            }
-          : item,
-      ),
+    if (isSwitchingDoc) return
+    setEntities(
+      (items, resolvedId) =>
+        items.map((item) =>
+          item.id === resolvedId
+            ? {
+                ...item,
+                visualRects: nextRects,
+                text: nextRects[0] ? nextRects[0].join(', ') + ' pt' : item.text,
+              }
+            : item,
+        ),
+      {
+        targetId: regionId,
+        baseRegions: entities,
+      },
     )
   }
 
   function acceptAll() {
+    if (isSwitchingDoc) return
     setEntities(
       (items) =>
         items.map((item) =>
@@ -424,16 +442,6 @@ export default function Studio({
     }
   }
 
-  if (!page) {
-    return (
-      <section id="view-studio" className="view-section">
-        <div className="page-container">
-          <p>Hồ sơ chưa có trang hiển thị.</p>
-        </div>
-      </section>
-    )
-  }
-
   const confirmedCount = pages.filter((p) => Boolean(reviewedPages[p.pageNumber])).length
   const failedPages = pages.filter((p) => p.quality === 'FAILED')
   const unreviewedPages = pages.filter((p) => !reviewedPages[p.pageNumber])
@@ -442,10 +450,16 @@ export default function Studio({
     (a, b) => a - b,
   )
   const canLock =
-    failedPages.length === 0 && unreviewedPages.length === 0 && pendingRegions.length === 0
+    !isSwitchingDoc &&
+    pages.length > 0 &&
+    failedPages.length === 0 &&
+    unreviewedPages.length === 0 &&
+    pendingRegions.length === 0
 
   let lockBlockerText = ''
-  if (failedPages.length > 0) {
+  if (pages.length === 0) {
+    lockBlockerText = 'Chưa thể khóa: Tài liệu chưa có trang được phân tích.'
+  } else if (failedPages.length > 0) {
     lockBlockerText = `Chưa thể khóa: Trang ${failedPages.map((p) => p.pageNumber).join(', ')} đang lỗi phân tích.`
   } else if (pendingRegions.length > 0) {
     lockBlockerText = `Chưa thể khóa: Còn ${pendingRegions.length} vùng Chờ duyệt (trang ${pendingPages.join(', ')}).`
@@ -453,8 +467,98 @@ export default function Studio({
     lockBlockerText = `Chưa thể khóa: Cần mở xem trang ${unreviewedPages.map((p) => p.pageNumber).join(', ')}.`
   }
 
+  if (!page) {
+    return (
+      <section id="view-studio" className="view-section">
+        <div className="studio-layout">
+          <div className="studio-stage">
+            <div className="studio-toolbar">
+              <div className="toolbar-controls">
+                <select
+                  id="sampleDocSelect"
+                  aria-label="Chọn hồ sơ mẫu"
+                  className="studio-doc-select"
+                  value={activeDocId}
+                  onChange={(e) => onSelectDoc(e.target.value)}
+                >
+                  {docList.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="lock-gate-box">
+                <button
+                  type="button"
+                  id="lockRevisionBtn"
+                  disabled={!canLock}
+                  onClick={lock}
+                  className="btn btn--primary btn--sm"
+                  title={lockBlockerText || 'Khóa phiên bản duyệt hiện tại và chuyển sang Cổng DLP'}
+                >
+                  Khóa duyệt &amp; Chuyển sang DLP
+                </button>
+              </div>
+            </div>
+            <div id="pageReviewBar" className="page-review-bar">
+              <span id="pageViewStatus" className="page-review-status">
+                Chưa có trang được phân tích
+              </span>
+              <div className="page-review-meta">
+                <span id="reviewedPagesCount" className="mono">
+                  0 / 0 trang đã xem
+                </span>
+                {!canLock && (
+                  <span id="lockGateReason" className="lock-gate-reason">
+                    {lockBlockerText}
+                  </span>
+                )}
+              </div>
+            </div>
+            {adapterError && (
+              <div id="studioErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
+                <span>{adapterError.message}</span>
+                {adapterError.kind === 'conflict' && (
+                  <button
+                    type="button"
+                    id="reloadLatestBtn"
+                    className="btn btn--secondary btn--sm"
+                    onClick={onReloadLatest}
+                  >
+                    Tải lại phiên bản mới nhất
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="studio-canvas-scroll">
+              <p>Hồ sơ chưa có trang hiển thị.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    )
+  }
+
+  const pageWarnings = Array.isArray(page.warnings) ? page.warnings : []
+  const filteredPageWarnings = page.hasUntrustedOcrLayer
+    ? pageWarnings.filter((w) => String(w || '').trim().toUpperCase() !== 'UNTRUSTED_INVISIBLE_OCR_LAYER')
+    : pageWarnings
+  const hasPageWarnings = pageWarnings.length > 0
   const showAttentionBanner =
-    page.quality === 'NEEDS_ATTENTION' || page.hasUntrustedOcrLayer
+    page.quality === 'NEEDS_ATTENTION' || page.hasUntrustedOcrLayer || hasPageWarnings
+  const attentionPageNumbers = pages
+    .filter(
+      (p) =>
+        p.quality === 'NEEDS_ATTENTION' ||
+        p.quality === 'FAILED' ||
+        p.hasUntrustedOcrLayer ||
+        (Array.isArray(p.warnings) && p.warnings.length > 0),
+    )
+    .map((p) => p.pageNumber)
+  const formattedPageError =
+    formatPageWarning(pageWarnings[0]) ||
+    `Trang ${safePageNumber} gặp lỗi phân tích và đang chặn khóa duyệt.`
   const showHandwritingReminder =
     page.quality !== 'FAILED' &&
     (page.classification !== 'NATIVE' || pageRegions.length === 0)
@@ -557,6 +661,7 @@ export default function Studio({
                 aria-pressed={drawing}
                 type="button"
                 id="drawModeBtn"
+                disabled={isSwitchingDoc}
                 onClick={() => setDrawing(!drawing)}
                 className="btn btn--secondary btn--sm"
               >
@@ -566,6 +671,7 @@ export default function Studio({
               <button
                 type="button"
                 id="acceptAllBtn"
+                disabled={isSwitchingDoc}
                 onClick={acceptAll}
                 className="btn btn--secondary btn--sm"
               >
@@ -576,7 +682,7 @@ export default function Studio({
                   type="button"
                   id="undoBtn"
                   className="btn btn--secondary btn--sm"
-                  disabled={!canUndo}
+                  disabled={isSwitchingDoc || !canUndo}
                   onClick={onUndo}
                   aria-label="Hoàn tác thao tác trước"
                   title="Hoàn tác (Ctrl+Z)"
@@ -587,7 +693,7 @@ export default function Studio({
                   type="button"
                   id="redoBtn"
                   className="btn btn--secondary btn--sm"
-                  disabled={!canRedo}
+                  disabled={isSwitchingDoc || !canRedo}
                   onClick={onRedo}
                   aria-label="Làm lại thao tác"
                   title="Làm lại (Ctrl+Y)"
@@ -650,14 +756,13 @@ export default function Studio({
 
           {page.quality === 'FAILED' && (
             <div id="pageErrorBanner" className="page-warning-strip page-warning-strip--danger" role="alert">
-              <span>
-                {page.warnings?.[0] || `Trang ${safePageNumber} gặp lỗi phân tích và đang chặn khóa duyệt.`}
-              </span>
-              {isMockMode && (
+              <span>{formattedPageError}</span>
+              {Boolean(onRetryFailedPage) && (
                 <button
                   type="button"
                   id="retryFailedPageBtn"
                   className="btn btn--secondary btn--sm"
+                  disabled={isSwitchingDoc || retryingPage || doc.revisionStatus === 'LOCKED'}
                   onClick={() => onRetryFailedPage(page.pageNumber)}
                 >
                   Thử lại phân tích trang
@@ -671,9 +776,16 @@ export default function Studio({
               {page.hasUntrustedOcrLayer && (
                 <span>Cảnh báo lớp chữ OCR ẩn không đáng tin — hệ thống đã bỏ qua và cần kiểm tra kỹ.</span>
               )}
-              {page.warnings?.map((w, idx) => (
-                <span key={idx}>{w}</span>
+              {filteredPageWarnings.map((w, idx) => (
+                <span key={idx}>{formatPageWarning(w)}</span>
               ))}
+              {page.quality === 'NEEDS_ATTENTION' &&
+                !page.hasUntrustedOcrLayer &&
+                filteredPageWarnings.length === 0 && (
+                  <span>
+                    Trang có dấu hiệu chất lượng thấp hoặc chữ viết tay — vui lòng kiểm tra trực quan kỹ trước khi khóa duyệt.
+                  </span>
+                )}
             </div>
           )}
 
@@ -701,6 +813,11 @@ export default function Studio({
                   : `Đang ghi nhận xem trang ${safePageNumber}...`}
             </span>
             <div className="page-review-meta">
+              {attentionPageNumbers.length > 0 && (
+                <span id="docAttentionPagesSummary" className="page-attention-pill">
+                  Cần lưu ý: Trang {attentionPageNumbers.join(', ')}
+                </span>
+              )}
               <span id="reviewedPagesCount" className="mono">
                 {confirmedCount} / {pageCount} trang đã xem
               </span>

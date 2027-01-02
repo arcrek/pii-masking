@@ -1,0 +1,68 @@
+@startuml
+!include _theme.puml
+skinparam maxMessageSize 320
+autonumber
+
+title UC-04, UC-05 & UC-06: Human Review Studio, Failed-Page Retry & Immutable Revision Lock
+
+actor Reviewer
+participant "Web SPA" as SPA
+participant "Review API" as API
+participant Storage as Store
+database PostgreSQL as DB
+
+== UC-04: Load Workspace, Safe Page Previews & Save Decisions ==
+
+Reviewer -> SPA : Open analyzed document in Review Studio
+activate SPA
+SPA -> API : GET /documents/{id}/review & /pages/{n}/preview
+activate API
+API -> DB : Verify owner (RBAC) & load pages, latest revision, regions
+API -> Store : Resolve safe PNG previews (symlink & PNG magic check)
+API --> SPA : 200 OK (workspace + PNG previews in CropBox coords, no-store)
+deactivate API
+deactivate SPA
+
+Reviewer -> SPA : Decide auto regions, draw manual handwriting/signature boxes & Save
+activate SPA
+SPA -> API : PATCH /documents/{id}/review (X-CSRF-Token, expected_revision_no, regions)
+activate API
+API -> DB : Verify CSRF/RBAC, lock doc (FOR UPDATE) & check expected_revision_no
+
+alt expected_revision_no mismatch
+  API --> SPA : 409 Conflict (stale revision — reload latest)
+else valid revision & CropBox bounds
+  API -> DB : Supersede prior, insert DRAFT (revision_no + 1) + regions & audit log
+  API --> SPA : 200 OK (saved DRAFT revision)
+end
+deactivate API
+deactivate SPA
+
+== UC-05: Failed-Page Retry ==
+
+opt page quality == FAILED
+  SPA -> API : POST /documents/{id}/pages/{n}/retry (Reviewer retries page, CSRF)
+  activate API
+  API -> DB : Verify CSRF/RBAC, supersede revision, enqueue ANALYZE job & audit log
+  API --> SPA : 200 OK (re-analysis job queued)
+  deactivate API
+end
+
+== UC-06: Lock Immutable Review Snapshot ==
+
+Reviewer -> SPA : Lock review for export
+activate SPA
+SPA -> API : POST /documents/{id}/review/lock (X-CSRF-Token, expected_revision_no)
+activate API
+API -> DB : Lock doc; check revision, 0 FAILED pages, all reviewed, 0 PROPOSED regions
+
+alt lock precondition failed
+  API --> SPA : 422 Unprocessable Entity (unresolved review items)
+else all lock gates satisfied
+  API -> DB : Set revision status = LOCKED & write PII-free audit log
+  API --> SPA : 200 OK (immutable LOCKED snapshot — export enabled)
+end
+deactivate API
+deactivate SPA
+
+@enduml

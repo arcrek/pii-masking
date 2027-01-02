@@ -33,19 +33,19 @@ VN_LANDLINE_RE = re.compile(
 # Citizen ID: CCCD (12 digits validated against 63 provinces), CMND (9 digits with context)
 CCCD_STANDALONE_RE = re.compile(r"\b0\d{11}\b")
 VN_ID_CTX_RE = re.compile(
-    r"(?i)(?:căn\s+cước\s+công\s+dân|cccd|chứng\s+minh\s+nhân\s+dân|chứng\s+minh\s+thư|cmnd|cmnd/cccd|số\s+định\s+danh)\s*(?:số|là)?\s*[:#(-]?\s*"
+    r"(?i)(?:căn\s+cước\s+công\s+dân|cccd|chứng\s+minh\s+nhân\s+dân|chứng\s+minh\s+thư|cmnd|cmnd/cccd|số\s+định\s+danh)(?:\s*(?:số|là))?(?:\s*[:#(-])?\s*"
     r"(\d{9}|\d{12})\b"
 )
 
 # Social Insurance Number (BHXH: 10 digits with context anchor)
 VN_BHXH_CTX_RE = re.compile(
-    r"(?i)(?:số\s+bhxh|mã\s+số\s+bhxh|bảo\s+hiểm\s+xã\s+hội|bhxh)\s*(?:số|là)?\s*[:#(-]?\s*"
+    r"(?i)(?:số\s+bhxh|mã\s+số\s+bhxh|bảo\s+hiểm\s+xã\s+hội|bhxh)(?:\s*(?:số|là))?(?:\s*[:#(-])?\s*"
     r"(\d{10})\b"
 )
 
 # Tax ID (MST: 10 or 10-3 digits with context anchor)
 VN_TAX_CTX_RE = re.compile(
-    r"(?i)(?:mã\s+số\s+thuế(?:\s+cá\s+nhân)?|mst|mã\s+thuế|tax\s*(?:id|code)?)\s*(?:số|là)?\s*[:#(-]?\s*"
+    r"(?i)(?:mã\s+số\s+thuế(?:\s+cá\s+nhân)?|mst|mã\s+thuế|tax(?:\s*(?:id|code))?)(?:\s*(?:số|là))?(?:\s*[:#(-])?\s*"
     r"(\d{10}(?:-\d{3})?)\b"
 )
 
@@ -60,7 +60,7 @@ VN_WRITTEN_DATE_RE = re.compile(
     r"(?i)\bng[àa]y\s+(?P<day>\d{1,2})\s+th[áa]ng\s+(?P<month>\d{1,2})\s+n[ăa]m\s+(?P<year>\d{4})\b"
 )
 DOB_CONTEXT_PREFIX_RE = re.compile(
-    r"(?i)(?:ng[àa]y\s+sinh|sinh\s+ng[àa]y|n[ăa]m\s+sinh|date\s+of\s+birth|dob)\s*[:#-]?\s*$"
+    r"(?i)(?:ng[àa]y\s+sinh|sinh\s+ng[àa]y|n[ăa]m\s+sinh|date\s+of\s+birth|dob)(?:\s*[:#-])?\s*$"
 )
 
 # Credit Card Numbers (15-digit Amex 4-6-5, 16-digit 4-4-4-4, or 13-19 bare digits, Luhn validated)
