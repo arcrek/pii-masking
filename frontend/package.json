@@ -7,7 +7,8 @@
     "build": "vite build",
     "test:unit": "node --test unit/*.test.js",
     "test:e2e": "playwright test",
-    "test:e2e:api": "playwright test -c playwright.api.config.js"
+    "test:e2e:api": "playwright test -c playwright.api.config.js",
+    "test:e2e:live": "playwright test -c playwright.live.config.js"
   },
   "dependencies": {
     "react": "19.3.1",

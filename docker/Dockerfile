@@ -15,7 +15,7 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-# Stage 2: Python dependency builder (lightweight CPU stack; no torch)
+# Stage 2: Python dependency builder (API & worker stack; zero ML packages)
 FROM python:3.11-slim AS python-builder
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -107,8 +107,8 @@ CMD ["python", "-m", "app.worker.runner"]
 # Target 3: Internal ML Serving Layer
 FROM python-base AS ml-service
 
-# Bake English neural NER dependencies (Presidio + spaCy en_core_web_lg) into
-# ml-service only for zero runtime internet egress while keeping api/worker slim.
+# Bake all ML/NLP dependencies (spacy, pyvi, huggingface-hub, Presidio, en_core_web_lg)
+# into ml-service only so api/worker remain slim and ML-free with zero runtime egress.
 COPY requirements-ml.txt /tmp/requirements-ml.txt
 RUN pip install --no-cache-dir -r /tmp/requirements-ml.txt && \
     rm -f /tmp/requirements-ml.txt

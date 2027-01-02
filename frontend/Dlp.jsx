@@ -1,3 +1,35 @@
+import {
+  deriveDlpSummaryRowStatuses,
+  extractVerificationChecks,
+  formatPageWarning,
+  resolveEffectiveDlpStatus,
+} from './dlpHelpers'
+
+function renderApiRowBadge({ isLocked, exportJobActive, status }) {
+  if (!isLocked) {
+    return { className: 'badge badge--neutral', label: 'Chờ khóa' }
+  }
+  if (exportJobActive) {
+    return { className: 'badge badge--neutral', label: 'Đang chạy' }
+  }
+  if (!status) {
+    return { className: 'badge badge--neutral', label: 'Chờ kiểm định' }
+  }
+  if (status === 'PASS') {
+    return { className: 'badge badge--success', label: 'Đạt' }
+  }
+  if (status === 'INCONCLUSIVE') {
+    return { className: 'badge badge--danger', label: 'Chưa rõ' }
+  }
+  return { className: 'badge badge--danger', label: 'Chặn' }
+}
+
+function renderCheckBadge(status) {
+  if (status === 'PASS') return { className: 'badge badge--success', label: 'Đạt (PASS)' }
+  if (status === 'FAIL') return { className: 'badge badge--danger', label: 'Chặn (FAIL)' }
+  return { className: 'badge badge--danger', label: 'Chưa rõ (INCONCLUSIVE)' }
+}
+
 export default function Dlp({
   revision,
   activeDocId,
@@ -20,20 +52,36 @@ export default function Dlp({
   const isSuperseded = Boolean(isCurrentDoc && revision.status === 'SUPERSEDED')
   const isLocked = Boolean(isCurrentDoc && revision.status === 'LOCKED')
 
-  const matchingExport = !isMockMode && isLocked
-    ? exportsList.find(
-        (item) => item.documentId === activeDocId && item.revisionNo === revision.revisionNo,
-      ) || null
-    : null
   const matchingVerification =
     !isMockMode &&
     verification &&
     isLocked &&
     verification.documentId === activeDocId &&
-    verification.revisionNo === revision.revisionNo &&
-    (!matchingExport || !verification.exportId || verification.exportId === matchingExport.exportId)
+    verification.revisionNo !== null &&
+    verification.revisionNo === revision.revisionNo
       ? verification
       : null
+
+  const matchingExport =
+    !isMockMode && isLocked
+      ? matchingVerification
+        ? matchingVerification.exportId
+          ? exportsList.find(
+              (item) =>
+                item.documentId === activeDocId &&
+                item.revisionNo !== null &&
+                item.revisionNo === revision.revisionNo &&
+                item.exportId === matchingVerification.exportId,
+            ) || null
+          : null
+        : exportsList.find(
+            (item) =>
+              item.documentId === activeDocId &&
+              item.revisionNo !== null &&
+              item.revisionNo === revision.revisionNo,
+          ) || null
+      : null
+
   const latestExportJob = !isMockMode
     ? jobs.find((job) => job.jobType === 'EXPORT') || null
     : null
@@ -41,15 +89,35 @@ export default function Dlp({
     latestExportJob && (latestExportJob.status === 'QUEUED' || latestExportJob.status === 'RUNNING'),
   )
 
-  const apiEffectiveStatus = matchingExport
-    ? matchingExport.verificationStatus
-    : matchingVerification
-      ? matchingVerification.overallStatus
-      : null
+  const apiEffectiveStatus = !isMockMode
+    ? resolveEffectiveDlpStatus(matchingExport, matchingVerification)
+    : null
+  const verificationChecks = !isMockMode ? extractVerificationChecks(matchingVerification) : null
+  const apiRowStatuses = !isMockMode
+    ? deriveDlpSummaryRowStatuses({
+        matchingExport,
+        matchingVerification,
+        effectiveStatus: apiEffectiveStatus,
+        checks: verificationChecks,
+      })
+    : { row1: null, row2: null, row3: null }
+
   const effectivePass = isMockMode ? pass : apiEffectiveStatus === 'PASS'
   const canDownload = isMockMode
     ? Boolean(isLocked && effectivePass)
-    : Boolean(isLocked && matchingExport && matchingExport.verificationStatus === 'PASS' && !exportJobActive && !dlpDownloading)
+    : Boolean(
+        isLocked &&
+          matchingVerification &&
+          matchingExport &&
+          apiEffectiveStatus === 'PASS' &&
+          matchingExport.verificationStatus === 'PASS' &&
+          matchingVerification.overallStatus === 'PASS' &&
+          Boolean(matchingVerification.exportId) &&
+          matchingVerification.exportId === matchingExport.exportId &&
+          !exportJobActive &&
+          !dlpLoading &&
+          !dlpDownloading,
+      )
 
   function download() {
     if (!canDownload) return
@@ -90,8 +158,20 @@ export default function Dlp({
 
   const verificationEntries =
     !isMockMode && matchingVerification?.details
-      ? Object.entries(matchingVerification.details)
+      ? Object.entries(matchingVerification.details).filter(
+          ([key, value]) => key !== 'checks' && (value === null || typeof value !== 'object'),
+        )
       : []
+  const row1Badge = !isMockMode
+    ? renderApiRowBadge({ isLocked, exportJobActive, status: apiRowStatuses.row1 })
+    : null
+  const row2Badge = !isMockMode
+    ? renderApiRowBadge({ isLocked, exportJobActive, status: apiRowStatuses.row2 })
+    : null
+  const row3Badge = !isMockMode
+    ? renderApiRowBadge({ isLocked, exportJobActive, status: apiRowStatuses.row3 })
+    : null
+  const rawDetails = matchingVerification?.details || {}
 
   const apiBannerClass = !isLocked
     ? 'verdict'
@@ -112,7 +192,7 @@ export default function Dlp({
           : apiEffectiveStatus === 'INCONCLUSIVE'
             ? 'Chặn tải xuống: Kết quả kiểm định chưa đủ căn cứ kết luận (INCONCLUSIVE — fail-closed).'
             : latestExportJob?.status === 'FAILED'
-              ? `Tác vụ xuất PDF thất bại: ${latestExportJob.errorMessage || 'Vui lòng thử tạo lại bản xuất.'}`
+              ? `Tác vụ xuất PDF thất bại: ${formatPageWarning(latestExportJob.errorMessage) || 'Vui lòng thử tạo lại bản xuất.'}`
               : 'Bản ghi đã khóa — bấm "Tạo bản xuất PDF" để chạy redaction và kiểm định DLP.'
 
   return (
@@ -256,17 +336,76 @@ export default function Dlp({
             </div>
           )}
 
-          {!isMockMode && verificationEntries.length > 0 && (
+          {!isMockMode && (Boolean(verificationChecks) || verificationEntries.length > 0) && (
             <div id="dlpVerificationDetails" className="dlp-details-box">
               <strong>Chi tiết kiểm định máy chủ (không chứa raw PII):</strong>
-              <ul>
-                {verificationEntries.map(([key, value]) => (
-                  <li key={key}>
-                    <span className="mono">{key}:</span>{' '}
-                    <span>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</span>
-                  </li>
-                ))}
-              </ul>
+              {verificationChecks ? (
+                <>
+                  {(rawDetails.verifier_version || rawDetails.total_leak_count !== undefined) && (
+                    <div className="dlp-checks-meta mono">
+                      {rawDetails.verifier_version && (
+                        <span>Verifier: {String(rawDetails.verifier_version)}</span>
+                      )}
+                      {rawDetails.total_leak_count !== undefined && (
+                        <span>Tổng rò rỉ: {String(rawDetails.total_leak_count)}</span>
+                      )}
+                    </div>
+                  )}
+                  <table id="dlpVerificationChecks" className="data-table dlp-checks-table">
+                    <thead>
+                      <tr>
+                        <th>Mã chốt</th>
+                        <th>Hạng mục</th>
+                        <th className="num">Trạng thái</th>
+                        <th className="num">Số rò rỉ</th>
+                        <th>Ghi chú</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {verificationChecks.map((check) => {
+                        const badge = renderCheckBadge(check.status)
+                        return (
+                          <tr key={check.code} data-check-code={check.code}>
+                            <td className="mono">{check.code}</td>
+                            <td>{check.label}</td>
+                            <td className="num">
+                              <span className={badge.className}>{badge.label}</span>
+                            </td>
+                            <td className="num mono">{check.leakCount}</td>
+                            <td>
+                              {check.findings.length > 0 ? (
+                                <ul className="dlp-findings-list">
+                                  {check.findings.map((finding, idx) => (
+                                    <li key={idx}>
+                                      {finding.pageNumber ? `Trang ${finding.pageNumber}` : 'Tài liệu'}
+                                      {finding.category ? ` · ${finding.category}` : ''}
+                                      {finding.detail ? `: ${finding.detail}` : ''}
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <span className="mono">
+                                  {check.findingsCount > 0
+                                    ? `${check.findingsCount} phát hiện`
+                                    : 'Không phát hiện rò rỉ'}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </>
+              ) : (
+                <ul>
+                  {verificationEntries.map(([key, value]) => (
+                    <li key={key}>
+                      <span className="mono">{key}:</span> <span>{String(value)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
 
@@ -290,22 +429,14 @@ export default function Dlp({
                           ? isLocked
                             ? 'badge badge--success'
                             : 'badge badge--neutral'
-                          : matchingExport
-                            ? 'badge badge--success'
-                            : 'badge badge--neutral'
+                          : row1Badge.className
                       }
                     >
                       {isMockMode
                         ? isLocked
                           ? 'Đạt'
                           : 'Chờ khóa'
-                        : !isLocked
-                          ? 'Chờ khóa'
-                          : matchingExport
-                            ? 'Đã xuất'
-                            : exportJobActive
-                              ? 'Đang chạy'
-                              : 'Chờ xuất'}
+                        : row1Badge.label}
                     </span>
                   </td>
                 </tr>
@@ -319,22 +450,14 @@ export default function Dlp({
                           ? isLocked
                             ? 'badge badge--success'
                             : 'badge badge--neutral'
-                          : matchingExport
-                            ? 'badge badge--success'
-                            : 'badge badge--neutral'
+                          : row2Badge.className
                       }
                     >
                       {isMockMode
                         ? isLocked
                           ? 'Đạt'
                           : 'Chờ khóa'
-                        : !isLocked
-                          ? 'Chờ khóa'
-                          : matchingExport
-                            ? 'Đã xuất'
-                            : exportJobActive
-                              ? 'Đang chạy'
-                              : 'Chờ xuất'}
+                        : row2Badge.label}
                     </span>
                   </td>
                 </tr>
@@ -344,24 +467,22 @@ export default function Dlp({
                   <td id="dlpRow3Badge" className="num">
                     <span
                       className={
-                        !isLocked
-                          ? 'badge badge--neutral'
-                          : effectivePass
-                            ? 'badge badge--success'
-                            : !isMockMode && !apiEffectiveStatus
-                              ? 'badge badge--neutral'
+                        isMockMode
+                          ? !isLocked
+                            ? 'badge badge--neutral'
+                            : effectivePass
+                              ? 'badge badge--success'
                               : 'badge badge--danger'
+                          : row3Badge.className
                       }
                     >
-                      {!isLocked
-                        ? 'Chờ khóa'
-                        : effectivePass
-                          ? 'Đạt'
-                          : !isMockMode && !apiEffectiveStatus
-                            ? 'Chờ kiểm định'
-                            : apiEffectiveStatus === 'INCONCLUSIVE'
-                              ? 'Chưa rõ'
-                              : 'Chặn'}
+                      {isMockMode
+                        ? !isLocked
+                          ? 'Chờ khóa'
+                          : effectivePass
+                            ? 'Đạt'
+                            : 'Chặn'
+                        : row3Badge.label}
                     </span>
                   </td>
                 </tr>

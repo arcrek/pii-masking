@@ -1,0 +1,35 @@
+%PDF-1.3
+%¿÷¢þ
+1 0 obj
+<< /Pages 2 0 R /Type /Catalog >>
+endobj
+2 0 obj
+<< /Count 1 /Kids [ 3 0 R ] /Type /Pages >>
+endobj
+3 0 obj
+<< /Contents 4 0 R /MediaBox [ 0 0 612 792 ] /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Type /Page >>
+endobj
+4 0 obj
+<< /Length 216 >>
+stream
+BT /F1 12.00 Tf 1 0 0 1 72.00 720.00 Tm (SYNTHETIC-ADV12-SAFE-HEADER) Tj ET
+BT /F1 12.00 Tf 1 0 0 1 72.00 594.00 Tm (SYNTHETIC-ADV12-FAKE-OVERLAY-SECRET) Tj ET
+q 0.000 0.000 0.000 rg 70.00 580.00 310.00 32.00 re f Q
+
+endstream
+endobj
+5 0 obj
+<< /BaseFont /Helvetica /Subtype /Type1 /Type /Font >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000123 00000 n 
+0000000251 00000 n 
+0000000518 00000 n 
+trailer << /Root 1 0 R /Size 6 /ID [<8d2f4b94d82b0efdb0b31ab7c8ed2b62><8d2f4b94d82b0efdb0b31ab7c8ed2b62>] >>
+startxref
+588
+%%EOF

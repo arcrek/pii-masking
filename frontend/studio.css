@@ -1637,3 +1637,35 @@ dialog.app-dialog::backdrop {
   margin: 6px 0 0;
   padding-left: 18px;
 }
+
+.dlp-checks-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.dlp-checks-table {
+  margin-top: 6px;
+}
+
+.dlp-findings-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+}
+
+.page-attention-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-sunken);
+  color: var(--warning, #9a6700);
+  font-size: 12px;
+  font-weight: 500;
+}

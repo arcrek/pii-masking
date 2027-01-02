@@ -1,0 +1,104 @@
+{
+  "fixture_id": "ADV-13",
+  "case_number": 13,
+  "title": "Vector-Outlined Text and Straddling Manual Vector Signature",
+  "category": "vector_outlined_and_signature",
+  "filename": "ADV-13-vector-outlined-text-and-signature.pdf",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "Contains fontless vector-outlined characters ('PII-13') plus a blue cursive vector signature path straddling the target box boundaries. Text-only extractors see zero text; PyMuPDF IF_COVERED mode leaves straddling strokes.",
+  "expected_extraction_behavior": "pdfplumber extracts zero text inside target box; rendered pixels and vector drawing inspection reveal strokes.",
+  "expected_redaction_behavior": "RED-03/04 removes both outlined glyphs and straddling blue signature strokes (requires touched-line-art mode) while preserving the safe green vector line.",
+  "expected_ver01_pre_redaction": "PASS",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-02",
+    "VER-03",
+    "VER-04"
+  ],
+  "targets": [
+    {
+      "region_id": "adv13-vector-outlined-and-signature",
+      "page_number": 1,
+      "rect": {
+        "x0": 72.0,
+        "y0": 180.0,
+        "x1": 360.0,
+        "y1": 230.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "vector_outlined_and_signature",
+      "sentinel_tokens": [
+        "VECTOR-OUTLINED-PII-13",
+        "STRADDLING-BLUE-SIGNATURE"
+      ],
+      "sentinel_sha256": [
+        "bf57384d026089b50b5c2f3baeedc41f1a61a0d01e0640f142a6da1fc4f2c46a",
+        "a8592acf0245281dc5b7f536156f240e936748d415b402ee932e61b874c4bbec"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv13-safe-header",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 55.0,
+        "x1": 350.0,
+        "y1": 85.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "native_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV13-SAFE-HEADER"
+      ],
+      "sentinel_sha256": [
+        "04916c1777d054625679a0aa3d94c06a93eef347421c8ba3584182aff98dbd56"
+      ]
+    },
+    {
+      "region_id": "adv13-safe-green-vector",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 344.0,
+        "x1": 362.0,
+        "y1": 360.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "vector_path",
+      "sentinel_tokens": [
+        "SAFE-GREEN-VECTOR-BAR"
+      ],
+      "sentinel_sha256": [
+        "798dbf8bd8370e0735823bffaf94c41f6529d1bfb14bb6ec8734701623e71cca"
+      ]
+    }
+  ],
+  "sha256": "98f50c42ef254c3d424904f6a0dd3119322c25d634d237db6bd756336dc68e90",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

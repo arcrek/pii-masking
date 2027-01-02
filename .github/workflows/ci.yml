@@ -46,7 +46,12 @@ jobs:
       - name: Install system PDF verification tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qpdf
+          sudo apt-get install -y --no-install-recommends \
+            qpdf \
+            poppler-utils \
+            tesseract-ocr \
+            tesseract-ocr-vie \
+            tesseract-ocr-eng
 
       - name: Install Python dependencies
         run: |
