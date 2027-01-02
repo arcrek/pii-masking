@@ -1,0 +1,447 @@
+{
+  "catalog_sha256": "4ac3d660feeea44e4178b2a619726befca5808475539be2b10c6b1fb1afeea80",
+  "catalog_name": "pii-masking-dataset-catalog",
+  "catalog_version": "1.0.0",
+  "function_id": "DATA-06",
+  "all_real_pii_free": true,
+  "all_present_datasets_verified": true,
+  "pending_datasets": [],
+  "provenance_summary": {
+    "upstream_public": {
+      "dataset_ids": [
+        "ai4privacy/pii-masking-openpii-1.5m",
+        "gravitee-io/pii-detection-dataset"
+      ],
+      "dataset_count": 2,
+      "total_documents": 4335,
+      "total_entities": 31981,
+      "notes": "Public HuggingFace benchmark releases with audited licenses (synthetic/anonymized upstream corpora; zero real PII)."
+    },
+    "project_synthetic": {
+      "dataset_ids": [
+        "independent_business_holdout_60",
+        "gold_standard_pdf_suite_DATA-04",
+        "adversarial_redaction_security_suite_DATA-05"
+      ],
+      "dataset_count": 3,
+      "total_documents": 113,
+      "total_entities": 781,
+      "notes": "Project-authored synthetic holdout, gold PDF, and adversarial PDF suites generated exclusively from fictional entities."
+    }
+  },
+  "aggregate_class_counts": {
+    "AGE": 1437,
+    "BUILDINGNUM": 1519,
+    "CITY": 2087,
+    "COORDINATE": 32,
+    "CREDITCARDNUMBER": 1018,
+    "CREDIT_CARD": 46,
+    "DATE": 3369,
+    "DATE_TIME": 393,
+    "DRIVERLICENSENUM": 744,
+    "EMAIL": 2266,
+    "EMAIL_ADDRESS": 148,
+    "FINANCIAL": 55,
+    "GENDER": 821,
+    "GIVENNAME": 3738,
+    "HONORIFIC": 14,
+    "IBAN_CODE": 26,
+    "IDCARDNUM": 1093,
+    "IMEI": 28,
+    "IP_ADDRESS": 32,
+    "LOCATION": 327,
+    "MAC_ADDRESS": 33,
+    "NRP": 30,
+    "ORGANIZATION": 124,
+    "PASSPORTNUM": 659,
+    "PASSWORD": 33,
+    "PERSON": 385,
+    "PHONE_NUMBER": 129,
+    "SEX": 746,
+    "SOCIALNUM": 750,
+    "STREET": 1525,
+    "SURNAME": 2870,
+    "TAXNUM": 944,
+    "TELEPHONENUM": 1748,
+    "TITLE": 1961,
+    "URL": 51,
+    "US_BANK_NUMBER": 29,
+    "US_DRIVER_LICENSE": 27,
+    "US_ITIN": 28,
+    "US_LICENSE_PLATE": 36,
+    "US_PASSPORT": 46,
+    "US_SSN": 139,
+    "ZIPCODE": 1260,
+    "fake_overlay": 1,
+    "form_xobject_text": 1,
+    "hidden_data": 1,
+    "incremental_history": 1,
+    "invisible_3tr": 2,
+    "kerning_tj_ligature": 1,
+    "native_text": 5,
+    "raster_image": 2,
+    "smask_image": 1,
+    "vector_outlined_and_signature": 1
+  },
+  "integrity_failures": [],
+  "datasets": [
+    {
+      "dataset_id": "ai4privacy/pii-masking-openpii-1.5m",
+      "function_id": "DATA-01",
+      "status": "verified",
+      "provenance_category": "upstream_public",
+      "is_synthetic": true,
+      "contains_real_pii": false,
+      "license": "CC-BY-4.0",
+      "version_or_revision": "a785eb528e28be2693c3718a27e066970de5dadb",
+      "source_url": "https://huggingface.co/datasets/ai4privacy/pii-masking-openpii-1.5m",
+      "languages": [
+        "vi"
+      ],
+      "manifest_path": "evaluation/data/vn_openpii_manifest.json",
+      "manifest_sha256": "dcbde42310751faa9de343d5764e5c75189e618f3852a90393eb284dbc4d154e",
+      "total_documents": 3975,
+      "total_entities": 30253,
+      "splits": {
+        "train": {
+          "num_documents": 3000,
+          "total_entities": 22095,
+          "path": "evaluation/data/vn_train.jsonl",
+          "sha256": "a222caad82a7a0613acac3c8ddfdfae591d5970df08b671b67252a952f9f0b3a",
+          "opf_path": "evaluation/data/vn_opf_train.jsonl",
+          "opf_sha256": "5be8316ee67a68cb1059132665bc69465865c2ffdbc0cf6830e496ec27f9b7e3"
+        },
+        "dev": {
+          "num_documents": 300,
+          "total_entities": 2500,
+          "path": "evaluation/data/vn_dev.jsonl",
+          "sha256": "76620643ddb5a778ff6a622bc5b30409a857a7423339925b32cc065662cb145f",
+          "opf_path": "evaluation/data/vn_opf_dev.jsonl",
+          "opf_sha256": "85218ea7210b52902de056f9495cba33dd77d93c8816493f19747f8ebb9f914e"
+        },
+        "test": {
+          "num_documents": 600,
+          "total_entities": 4758,
+          "path": "evaluation/data/vn_test.jsonl",
+          "sha256": "dfe10148792bf436e95ae47a97e814379942e6ea949dbfcc815fdf04acbc3004",
+          "opf_path": null,
+          "opf_sha256": null
+        },
+        "independent_holdout": {
+          "num_documents": 75,
+          "total_entities": 900,
+          "path": "evaluation/data/vn_independent_holdout.jsonl",
+          "sha256": "294fdcc5ce41dadee5af0decfc67ddafef4ceaaddc2a89f2beb26f39631f7404",
+          "opf_path": null,
+          "opf_sha256": null
+        }
+      },
+      "class_counts": {
+        "AGE": 1391,
+        "BUILDINGNUM": 1501,
+        "CITY": 2069,
+        "CREDITCARDNUMBER": 1012,
+        "DATE": 3367,
+        "DRIVERLICENSENUM": 732,
+        "EMAIL": 2248,
+        "GENDER": 809,
+        "GIVENNAME": 3718,
+        "IDCARDNUM": 1079,
+        "PASSPORTNUM": 647,
+        "SEX": 740,
+        "SOCIALNUM": 744,
+        "STREET": 1506,
+        "SURNAME": 2852,
+        "TAXNUM": 932,
+        "TELEPHONENUM": 1746,
+        "TITLE": 1918,
+        "ZIPCODE": 1242
+      },
+      "artifact_checksums": {
+        "evaluation/data/vn_dev.jsonl": "76620643ddb5a778ff6a622bc5b30409a857a7423339925b32cc065662cb145f",
+        "evaluation/data/vn_independent_holdout.jsonl": "294fdcc5ce41dadee5af0decfc67ddafef4ceaaddc2a89f2beb26f39631f7404",
+        "evaluation/data/vn_opf_dev.jsonl": "85218ea7210b52902de056f9495cba33dd77d93c8816493f19747f8ebb9f914e",
+        "evaluation/data/vn_opf_train.jsonl": "5be8316ee67a68cb1059132665bc69465865c2ffdbc0cf6830e496ec27f9b7e3",
+        "evaluation/data/vn_test.jsonl": "dfe10148792bf436e95ae47a97e814379942e6ea949dbfcc815fdf04acbc3004",
+        "evaluation/data/vn_train.jsonl": "a222caad82a7a0613acac3c8ddfdfae591d5970df08b671b67252a952f9f0b3a"
+      },
+      "integrity_errors": []
+    },
+    {
+      "dataset_id": "gravitee-io/pii-detection-dataset",
+      "function_id": "DATA-01",
+      "status": "verified",
+      "provenance_category": "upstream_public",
+      "is_synthetic": true,
+      "contains_real_pii": false,
+      "license": "Apache-2.0",
+      "version_or_revision": "rows:175881-seed42",
+      "source_url": "https://huggingface.co/datasets/gravitee-io/pii-detection-dataset",
+      "languages": [
+        "en"
+      ],
+      "manifest_path": "evaluation/data/gravitee_split_manifest.json",
+      "manifest_sha256": "06f7da843723d40503f6480287fedf5a506f02dd676046f741115d4df70a89ba",
+      "total_documents": 360,
+      "total_entities": 1728,
+      "splits": {
+        "dev": {
+          "num_documents": 120,
+          "total_entities": 597,
+          "indices_sha256": "70dffd951dccb8c2130a48e2c9650466582118b86f5588b0ad41fbd980152166"
+        },
+        "test": {
+          "num_documents": 240,
+          "total_entities": 1131,
+          "indices_sha256": "43bb69ad6468610173584a57c7db5a88d4d6d93d8816aaf0d23d2f833f7d1a5c"
+        }
+      },
+      "class_counts": {
+        "AGE": 34,
+        "COORDINATE": 32,
+        "CREDIT_CARD": 46,
+        "DATE_TIME": 261,
+        "EMAIL_ADDRESS": 85,
+        "FINANCIAL": 55,
+        "HONORIFIC": 14,
+        "IBAN_CODE": 26,
+        "IMEI": 28,
+        "IP_ADDRESS": 32,
+        "LOCATION": 241,
+        "MAC_ADDRESS": 33,
+        "NRP": 30,
+        "ORGANIZATION": 124,
+        "PASSWORD": 33,
+        "PERSON": 270,
+        "PHONE_NUMBER": 66,
+        "TITLE": 25,
+        "URL": 51,
+        "US_BANK_NUMBER": 29,
+        "US_DRIVER_LICENSE": 27,
+        "US_ITIN": 28,
+        "US_LICENSE_PLATE": 36,
+        "US_PASSPORT": 46,
+        "US_SSN": 76
+      },
+      "artifact_checksums": {
+        "dev_indices": "70dffd951dccb8c2130a48e2c9650466582118b86f5588b0ad41fbd980152166",
+        "test_indices": "43bb69ad6468610173584a57c7db5a88d4d6d93d8816aaf0d23d2f833f7d1a5c"
+      },
+      "integrity_errors": []
+    },
+    {
+      "dataset_id": "independent_business_holdout_60",
+      "function_id": "DATA-03",
+      "status": "verified",
+      "provenance_category": "project_synthetic",
+      "is_synthetic": true,
+      "contains_real_pii": false,
+      "license": "MIT",
+      "version_or_revision": "a634d46d04b00e4bff6025c2dd0962bdc6d98748250f228b465bb90d96ba35f7",
+      "source_url": "internal://evaluation/generate_business_holdout.py",
+      "languages": [
+        "en"
+      ],
+      "manifest_path": "evaluation/data/business_holdout_manifest.json",
+      "manifest_sha256": "956b25faeaebb36aa0e2dddafb4fb7ecea147e175bed44a3ea0a5dd70bdc6bab",
+      "total_documents": 60,
+      "total_entities": 457,
+      "splits": {
+        "holdout": {
+          "num_documents": 60,
+          "total_entities": 457,
+          "path": "evaluation/data/business_holdout_60.jsonl",
+          "sha256": "a634d46d04b00e4bff6025c2dd0962bdc6d98748250f228b465bb90d96ba35f7",
+          "doc_type_counts": {
+            "correspondence": 20,
+            "form": 20,
+            "invoice": 20
+          }
+        }
+      },
+      "class_counts": {
+        "DATE_TIME": 114,
+        "EMAIL_ADDRESS": 62,
+        "LOCATION": 65,
+        "PERSON": 94,
+        "PHONE_NUMBER": 61,
+        "US_SSN": 61
+      },
+      "artifact_checksums": {
+        "evaluation/data/business_holdout_60.jsonl": "a634d46d04b00e4bff6025c2dd0962bdc6d98748250f228b465bb90d96ba35f7"
+      },
+      "integrity_errors": []
+    },
+    {
+      "dataset_id": "gold_standard_pdf_suite_DATA-04",
+      "function_id": "DATA-04",
+      "status": "verified",
+      "provenance_category": "project_synthetic",
+      "is_synthetic": true,
+      "contains_real_pii": false,
+      "license": "CC-BY-4.0",
+      "version_or_revision": "1.0.0",
+      "source_url": "internal://evaluation/gold_suite",
+      "languages": [
+        "vi",
+        "en"
+      ],
+      "manifest_path": "evaluation/gold_suite/manifest.json",
+      "manifest_sha256": "ea42dbab096f99d7eb05c309792ef31b3c59f7493afeb58e3c2cc54f87a9bc96",
+      "total_documents": 40,
+      "total_pages": 40,
+      "total_entities": 308,
+      "doc_type_distribution": {
+        "handwriting": 4,
+        "mixed": 8,
+        "native": 16,
+        "scanned": 12
+      },
+      "splits": {
+        "gold_pdf_suite": {
+          "num_documents": 40,
+          "total_entities": 308,
+          "pdf_bundle_sha256": "c4a1c0195840fbd7f3cbe503067602043400a4c34107300abc6922e89123d62a"
+        }
+      },
+      "class_counts": {
+        "AGE": 12,
+        "BUILDINGNUM": 18,
+        "CITY": 18,
+        "CREDITCARDNUMBER": 6,
+        "DATE": 2,
+        "DATE_TIME": 18,
+        "DRIVERLICENSENUM": 12,
+        "EMAIL": 18,
+        "EMAIL_ADDRESS": 1,
+        "GENDER": 12,
+        "GIVENNAME": 20,
+        "IDCARDNUM": 14,
+        "LOCATION": 21,
+        "PASSPORTNUM": 12,
+        "PERSON": 21,
+        "PHONE_NUMBER": 2,
+        "SEX": 6,
+        "SOCIALNUM": 6,
+        "STREET": 19,
+        "SURNAME": 18,
+        "TAXNUM": 12,
+        "TELEPHONENUM": 2,
+        "TITLE": 18,
+        "US_SSN": 2,
+        "ZIPCODE": 18
+      },
+      "artifact_checksums": {
+        "evaluation/gold_suite/pdfs/GOLD-HANDWRITING-EN-01.pdf": "5dc18a86d691ff35a3c583e3580b907285a8536caaee009a4e90bdc5163fdbce",
+        "evaluation/gold_suite/pdfs/GOLD-HANDWRITING-EN-02.pdf": "2142bbe646bca8393983fc61e3731eee923d73ff1294b7084e63b28d649fecb7",
+        "evaluation/gold_suite/pdfs/GOLD-HANDWRITING-VN-01.pdf": "71ddd8a5863d91c7b5c5ba16ef66260e8773ca69dc415a8bdb276dd38b4d19c8",
+        "evaluation/gold_suite/pdfs/GOLD-HANDWRITING-VN-02.pdf": "13994212f4fa2a3f67d90939f0434d569ffcd7968e0332f54124c9784eacc364",
+        "evaluation/gold_suite/pdfs/GOLD-LANDSCAPE-EN-01.pdf": "d1d698762a49858bd007951033fb871ca656221054b13b7e62b6a179f836d0f7",
+        "evaluation/gold_suite/pdfs/GOLD-LANDSCAPE-VN-01.pdf": "fe08c2755e9a49003799b888faf1b0b29d898d946106e3ec67d0b2cb84a9595d",
+        "evaluation/gold_suite/pdfs/GOLD-MIXED-EN-01.pdf": "b549fc9a6b6a4d1f1e2c5f87ea4334deaf7635165e4ca67bd7132a9b4499c9bb",
+        "evaluation/gold_suite/pdfs/GOLD-MIXED-EN-02.pdf": "3143feb8eeb4423f2ff6f8d617aa85c0a1848b4d15c0c3f8dcbc03dd45a0efab",
+        "evaluation/gold_suite/pdfs/GOLD-MIXED-EN-03.pdf": "b71c81f93c983845efb1d29edc5d3f3eb23000e38557f00ec70d72ab4ad50ef7",
+        "evaluation/gold_suite/pdfs/GOLD-MIXED-EN-04.pdf": "df8a4c478a3ee43cb9c9df847166b777efedc05cc4fd915a9a38ec509ae32a15",
+        "evaluation/gold_suite/pdfs/GOLD-MIXED-VN-01.pdf": "e9842e6264d63e59b6ca1d61ebf5b8d399db83c419dc2e4c3516767005f77b87",
+        "evaluation/gold_suite/pdfs/GOLD-MIXED-VN-02.pdf": "444082b29c6e233e4ee4a68b4eca4d7214e117b2476e3a923c02ae5090857c56",
+        "evaluation/gold_suite/pdfs/GOLD-MIXED-VN-03.pdf": "ada724dd8e9e752d7a5a8ed4ab48bcddf92170942e53252a3a65cc8943c89809",
+        "evaluation/gold_suite/pdfs/GOLD-MIXED-VN-04.pdf": "a4a00c611290cc9125827ad02d99b1cebfb72b7aff70544457b407c3f5a9659d",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-EN-01.pdf": "f3eba1ea7321ecaf4fe07b9ece7de97672781c88cece4bec6008c475e2c48b07",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-EN-02.pdf": "41972ca3d80b04a45a2ab8651b3ba22b5a0a5008285d0f687378dc25336ce302",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-EN-03.pdf": "3a1535a0750a2dc733aa52c15b6e51eafb3781c7b137b5417e1f21a9c55f8c97",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-EN-04.pdf": "9e936874dcec00c7b8ac2bab690811c4c93fcdfed331717fabefd4d42529cf43",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-EN-05.pdf": "126337ef49f5cc3fad7ecc4c3695493fc5fae901619b45ee3b0a949019256528",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-EN-06.pdf": "f9f671de0c34c551092b72bec706bec70a687fb9ed64081021a2783d62f88891",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-VN-01.pdf": "b997b1703153d3e4d871bac6886d961c1f3812783092bc3cd333574e0cef242a",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-VN-02.pdf": "5ed050f5557d14a57478ff59bf1e3001e55711275f1e0401593899a8ae733ba4",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-VN-03.pdf": "44ef271fe730f7b672bd7ce9abf894333f2ff4bfd65adb645139041c755bb8a5",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-VN-04.pdf": "860a577cd85e8dc1e70927a2de71fe33d0443c4427aa52a06c4f861d3de60379",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-VN-05.pdf": "c48b81cd52c62d1079ac141623af974a571d03bcf11668bb3713174c858f62c7",
+        "evaluation/gold_suite/pdfs/GOLD-NATIVE-VN-06.pdf": "57ae71d87602f24365fb598f1528b7cdb15ad37a9a384dfcad8e6a84aafba8ee",
+        "evaluation/gold_suite/pdfs/GOLD-ROTATED-270-EN-01.pdf": "bcd7d0f2a45aba0386a02875a57d7dd15b57b0de831e4b1941e750e27c04d5de",
+        "evaluation/gold_suite/pdfs/GOLD-ROTATED-90-VN-01.pdf": "9c6287b57c04dd4652ce1d6173f5b075bb4799dce40c18ecc04d61b8e6547074",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-EN-01.pdf": "dc75c40c5b8f3e56858895b31fffdddd92ed335f08a8ca0d610da777ee408f94",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-EN-02.pdf": "f1a33cfecc02b6bfcc39cf196472165ad57fa45b5fa8b654e65cfbaafe07632d",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-EN-03.pdf": "3f20e2dba7d9ec19bf0d3316a17307e7d86f82562bcf7c50bb76fe2c966755fe",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-EN-04.pdf": "69c59299b553e795e680f0934cf7925795082e8c3e8ea243728d1dd509a221d2",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-EN-05.pdf": "b7b2f0c09179afe3f5374d60a32006d987c24e3ede062949fa86bd248c2af95b",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-EN-06.pdf": "01387b7beedfbef6701c747ef25c5a9736fae7bd21d5838564f815457a327776",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-VN-01.pdf": "dca0ea81d25bf3037fbec6f4db7d56d8a427bcfbfe40073ab45b7d263ddb5f77",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-VN-02.pdf": "08ad6bd7d601609656392f9e9f95f0fe34e8bbf4ea1f187cf54ba9098fea245a",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-VN-03.pdf": "5d913985051908de210e9c0ca92f1230dacbde3448516b4a307b88d4df5d6e2d",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-VN-04.pdf": "7c6e308b17f49172205413f1f48a5fc6be2660b405ce1652df6ac3eeaa4a488c",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-VN-05.pdf": "9596b3293d64e328cd2eeb956b600d0198eb7e3b824f7d8b0826fb31f31f4294",
+        "evaluation/gold_suite/pdfs/GOLD-SCAN-VN-06.pdf": "fef14a62281c5d4ce89a92d9b00ad71957f05946c2cabe083c96cd51baa21562"
+      },
+      "integrity_errors": []
+    },
+    {
+      "dataset_id": "adversarial_redaction_security_suite_DATA-05",
+      "function_id": "DATA-05",
+      "status": "verified",
+      "provenance_category": "project_synthetic",
+      "is_synthetic": true,
+      "contains_real_pii": false,
+      "license": "MIT",
+      "version_or_revision": "1.0.0",
+      "source_url": "internal://evaluation/adversarial_suite",
+      "languages": [
+        "en"
+      ],
+      "manifest_path": "evaluation/adversarial_suite/manifest.json",
+      "manifest_sha256": "e957241319f15ea11a30901f9be2f3dd8133d8f919471e14c3ee0a08f2f39a75",
+      "total_documents": 13,
+      "total_entities": 16,
+      "category_distribution": {
+        "cropbox_and_rotation": 1,
+        "fake_overlay": 1,
+        "hidden_data_payload": 1,
+        "incremental_history": 1,
+        "invisible_ocr_layer": 1,
+        "ligatures_and_kerning": 1,
+        "nested_shared_form_xobject": 1,
+        "shared_resources_dict": 1,
+        "smask_sharing": 1,
+        "tight_line_spacing": 1,
+        "vector_outlined_and_signature": 1,
+        "xobject_same_page_reuse": 1,
+        "xobject_sharing": 1
+      },
+      "splits": {
+        "adversarial_pdf_suite": {
+          "num_documents": 13,
+          "total_targets": 16,
+          "pdf_bundle_sha256": "15a8d0e6ae1df6d8dfd904a6121336abd902bfa8273b363a732760866ec3b442"
+        }
+      },
+      "class_counts": {
+        "fake_overlay": 1,
+        "form_xobject_text": 1,
+        "hidden_data": 1,
+        "incremental_history": 1,
+        "invisible_3tr": 2,
+        "kerning_tj_ligature": 1,
+        "native_text": 5,
+        "raster_image": 2,
+        "smask_image": 1,
+        "vector_outlined_and_signature": 1
+      },
+      "artifact_checksums": {
+        "evaluation/adversarial_suite/pdfs/ADV-01-shared-image-xobject.pdf": "ec307e4aca1f9968dffac85cb839e17b0136765916032c36d26e2803b4a7db10",
+        "evaluation/adversarial_suite/pdfs/ADV-02-shared-smask-png.pdf": "30e4c472d49fe787f62bbd9049c5539b46b91f430359a2c04caabed6f5ece5ab",
+        "evaluation/adversarial_suite/pdfs/ADV-03-same-page-dual-image.pdf": "1b37989121c51ad7fa6f07565997455fc51792b2d938a838bb66e5ca2a4608b8",
+        "evaluation/adversarial_suite/pdfs/ADV-04-shared-resources-dict.pdf": "9aebe66b33bdf410fe5acc76acf6eeec81c72357aedcd0386838e451b55d9920",
+        "evaluation/adversarial_suite/pdfs/ADV-05-nested-shared-form-xobject.pdf": "d83da9c8d65a6fab8c69727fa0410d8b20c7ec734a0341fda10795841c617723",
+        "evaluation/adversarial_suite/pdfs/ADV-06-invisible-3tr-ocr-layer.pdf": "53bc6bb6dbd17cb480e9ab27f8912ed2ff22e4b9b5a3b247457684c9b12bb0e1",
+        "evaluation/adversarial_suite/pdfs/ADV-07-ligatures-kerning-tj.pdf": "f69d5233e2ecaf3aa764010637a53564ca79b8592f85f8824b2030802958b407",
+        "evaluation/adversarial_suite/pdfs/ADV-08-tight-line-spacing.pdf": "e53fb11617b59eea03e6bccbccc1bbe91b29f957c44cb4e8afc25542763971ad",
+        "evaluation/adversarial_suite/pdfs/ADV-09-cropbox-rotated-multipage.pdf": "42b8add2205f3c36edcfb2cabb299f4103ff7cf2769b3fb1e9f37cae77c2e4f8",
+        "evaluation/adversarial_suite/pdfs/ADV-10-full-hidden-data-payload.pdf": "0233d0468de410a249f294c0bf0650ad82d878f621c33c749070714c1d134a50",
+        "evaluation/adversarial_suite/pdfs/ADV-11-incremental-eof-history.pdf": "5fa073157b79a2ee4e72bcc54affd7b1126605bea523b0ec8e62bcf6b574e12f",
+        "evaluation/adversarial_suite/pdfs/ADV-12-fake-black-overlay.pdf": "db93282eab0b4dad03722f260c68702f5e25b5575f7e900439d039c77787ecdf",
+        "evaluation/adversarial_suite/pdfs/ADV-13-vector-outlined-text-and-signature.pdf": "98f50c42ef254c3d424904f6a0dd3119322c25d634d237db6bd756336dc68e90"
+      },
+      "integrity_errors": []
+    }
+  ]
+}
