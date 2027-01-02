@@ -6,46 +6,60 @@ title Class Diagram (2/2) — Service, Worker & Engine Architecture
 top to bottom direction
 skinparam dpi 125
 skinparam linetype polyline
-skinparam nodesep 22
-skinparam ranksep 52
+skinparam nodesep 34
+skinparam ranksep 58
 
 package "API & Security Boundary" as pkg_api {
   class ApiGateway <<service>> {
+    - router : APIRouter
+    - config : SystemConfig
     + handle_auth_and_documents() : Response
     + handle_review_workflow() : Response
     + handle_export_and_health() : Response
   }
 
   class SecurityGuard <<service>> {
+    - session_ttl_seconds : int
+    - max_login_attempts : int
     + authenticate_session_and_rate_limit() : AuthContext
     + verify_csrf_and_origin() : None
     + require_document_owner() : Document
   }
 
   class AuditLogger <<service>> {
+    - session_factory : sessionmaker
+    - scrub_pii : bool
     + record_audit_event() : AuditLog
   }
 }
 
 package "Core Services & Storage" as pkg_services {
   class ReviewService <<service>> {
+    - db_session : Session
+    - pipeline_version : str
     + save_review_decisions() : ReviewDocument
     + lock_review_revision() : ReviewDocument
     + retry_document_page() : ReviewDocument
   }
 
   class ExportService <<service>> {
+    - db_session : Session
+    - store : LocalDocumentStore
     + request_export() : ExportTrigger
     + prepare_verified_download() : Stream
     + get_verification_report() : VerificationReport
   }
 
   class RetentionService <<service>> {
+    - retention_ttl_hours : int
+    - store : LocalDocumentStore
     + delete_document_tombstone() : DeleteResult
     + purge_expired_documents() : PurgeStats
   }
 
   class DocumentStore <<service>> {
+    - storage_root : Path
+    - temp_storage_dir : Path
     + write_quarantine_pdf() : Checksum
     + resolve_preview_and_export() : Path
     + purge_document_artifacts() : int
@@ -54,23 +68,31 @@ package "Core Services & Storage" as pkg_services {
 
 package "Async Pipeline (Worker, OCR & ML)" as pkg_worker {
   class WorkerOrchestrator <<engine>> {
+    - lease_seconds : int
+    - poll_interval_seconds : float
     + claim_and_lease_job() : ClaimedJob
     + run_analyze_stage() : AnalysisResult
     + run_export_and_verify_stage() : ExportResult
   }
 
   class SubprocessSandbox <<engine>> {
+    - timeout_seconds : float
+    - memory_limit_mb : int
     + run_isolated_subprocess() : SandboxResult
     + validate_pdf_intake() : IntakeReport
   }
 
   class OcrExtractor <<engine>> {
+    - tesseract_lang : str
+    - render_dpi : int
     + classify_and_extract_pages() : List[PageIR]
     + run_offline_tesseract_ocr() : List[TokenIR]
     + map_entities_to_regions() : List[RegionPayload]
   }
 
   class BilingualMlService <<service>> {
+    - checkpoints_dir : Path
+    - arbiter : HybridArbiter
     + detect_pii_blocks() : DetectResponse
     + resolve_hybrid_ner_and_regex() : List[Entity]
   }
@@ -78,12 +100,16 @@ package "Async Pipeline (Worker, OCR & ML)" as pkg_worker {
 
 package "Redaction vs. Verification Boundary" as pkg_red_ver {
   class RedactionEngine <<engine>> {
+    - fill_color : Tuple[float, float, float]
+    - strip_metadata : bool
     + redact_with_pymupdf() : RedactionReport
     + decouple_shared_xobjects() : DecouplingStats
     + sanitize_hidden_pdf_data() : SanitizationStats
   }
 
   class VerificationRunner <<zero-PyMuPDF>> {
+    - qpdf_binary : str
+    - bbox_tolerance_pt : float
     + verify_text_and_image_ver01_02() : CheckResult
     + verify_structure_and_integrity_ver03_04() : CheckResult
     + run_pii_rescan_ver06() : VerificationSummary
@@ -115,7 +141,7 @@ WorkerOrchestrator --> AuditLogger : job events >
 ' Redaction (PyMuPDF) vs. Independent Verification (zero-PyMuPDF)
 WorkerOrchestrator -down-> RedactionEngine : EXPORT (PyMuPDF) >
 WorkerOrchestrator -down-> VerificationRunner : fail-closed gate >
-VerificationRunner .up.> BilingualMlService : residual rescan
+BilingualMlService <.. VerificationRunner : "            residual rescan"
 
 ' 2x2 package grid hints for crisp A4/slide landscape proportions
 SecurityGuard -[hidden]right- WorkerOrchestrator
