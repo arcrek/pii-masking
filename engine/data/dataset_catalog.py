@@ -7,7 +7,7 @@ import hashlib
 import json
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from engine.data.license_registry import LicenseRegistry, build_default_project_registry
 
@@ -25,9 +25,16 @@ def _lf_normalized_sha256(path: Path) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _raw_sha256(path: Path) -> str:
-    """Compute raw binary SHA-256 for binary artifacts such as PDFs."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _match_file_sha256(path: Path, expected_sha: str) -> Tuple[bool, str]:
+    """Compare raw SHA-256 first, with LF-normalized fallback for Windows autocrlf checkouts."""
+    raw = path.read_bytes()
+    direct = hashlib.sha256(raw).hexdigest()
+    if direct == expected_sha:
+        return True, direct
+    lf_normalized = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+    if lf_normalized == expected_sha:
+        return True, lf_normalized
+    return False, direct
 
 
 def _canonical_json_sha256(payload: Dict[str, Any]) -> str:
@@ -42,6 +49,19 @@ def _load_json(path: Path) -> Dict[str, Any]:
     return data
 
 
+def _safe_pdf_path(pdfs_dir: Path, filename: Any, context: str) -> Tuple[Optional[Path], Optional[str]]:
+    """Validate that a manifest PDF filename is a strict basename inside `pdfs_dir`."""
+    if not isinstance(filename, str) or not filename.strip():
+        return None, f"{context}: missing or empty filename"
+    if "/" in filename or "\\" in filename or Path(filename).name != filename or filename in {".", ".."}:
+        return None, f"{context}: unsafe non-basename filename '{filename}'"
+    base_resolved = pdfs_dir.resolve()
+    candidate = (pdfs_dir / filename).resolve()
+    if not candidate.is_relative_to(base_resolved) or candidate == base_resolved:
+        return None, f"{context}: filename '{filename}' escapes {pdfs_dir.name}/"
+    return candidate, None
+
+
 def _build_registry_entries(
     repo_root: Path,
     registry: LicenseRegistry,
@@ -53,7 +73,7 @@ def _build_registry_entries(
     for rec in registry.records:
         ver = ver_by_id.get(rec.dataset_id, {})
         is_public_upstream = rec.source_url.startswith("https://")
-        provenance_category = "public" if is_public_upstream else "synthetic"
+        provenance_category = "upstream_public" if is_public_upstream else "project_synthetic"
 
         manifest_rel = rec.manifest_path
         manifest_sha256: Optional[str] = None
@@ -159,7 +179,7 @@ def _build_gold_suite_entry(repo_root: Path) -> Dict[str, Any]:
             "dataset_id": "gold_standard_pdf_suite_DATA-04",
             "function_id": "DATA-04",
             "status": "missing",
-            "provenance_category": "synthetic",
+            "provenance_category": "project_synthetic",
             "is_synthetic": True,
             "contains_real_pii": False,
             "license": "CC-BY-4.0",
@@ -181,22 +201,54 @@ def _build_gold_suite_entry(repo_root: Path) -> Dict[str, Any]:
     errors: List[str] = []
     pdf_checksums: Dict[str, str] = {}
 
+    contains_real_pii = bool(manifest.get("contains_real_pii", False))
+    if contains_real_pii:
+        errors.append("Security violation: DATA-04 manifest declares contains_real_pii=true")
+
+    is_synthetic = bool(manifest.get("synthetic_only", True))
+    if not is_synthetic:
+        errors.append("Security violation: DATA-04 manifest declares synthetic_only=false")
+
     documents = manifest.get("documents", [])
+    if not isinstance(documents, list):
+        errors.append("DATA-04 manifest 'documents' field must be a list")
+        documents = []
+
     for doc_meta in documents:
+        doc_id = str(doc_meta.get("doc_id", "unknown"))
+        if doc_meta.get("contains_real_pii", False):
+            contains_real_pii = True
+            errors.append(f"Security violation: DATA-04 document '{doc_id}' declares contains_real_pii=true")
+
         filename = doc_meta.get("filename")
-        if not filename:
-            errors.append(f"Gold suite document entry missing filename: {doc_meta.get('doc_id')}")
+        pdf_path, path_err = _safe_pdf_path(pdfs_dir, filename, f"DATA-04 ({doc_id})")
+        if path_err is not None or pdf_path is None:
+            errors.append(path_err or f"DATA-04 ({doc_id}): invalid filename")
             continue
-        pdf_path = pdfs_dir / filename
+
+        expected_sha = doc_meta.get("sha256")
+        if not isinstance(expected_sha, str) or not expected_sha.strip():
+            errors.append(f"DATA-04 ({doc_id}): missing anchored sha256 digest in manifest")
+            continue
+
         if not pdf_path.exists():
             errors.append(f"Missing gold suite PDF: evaluation/gold_suite/pdfs/{filename}")
             continue
-        pdf_checksums[f"evaluation/gold_suite/pdfs/{filename}"] = _raw_sha256(pdf_path)
+
+        ok, actual_sha = _match_file_sha256(pdf_path, expected_sha)
+        if not ok:
+            errors.append(
+                f"SHA-256 mismatch for evaluation/gold_suite/pdfs/{filename}: "
+                f"{actual_sha} != {expected_sha}"
+            )
+            continue
+
+        pdf_checksums[f"evaluation/gold_suite/pdfs/{filename}"] = actual_sha
 
     expected_docs = int(manifest.get("total_documents", len(documents)))
     if len(pdf_checksums) != expected_docs:
         errors.append(
-            f"Gold suite PDF count mismatch: found {len(pdf_checksums)}, expected {expected_docs}"
+            f"Gold suite verified PDF count mismatch: verified {len(pdf_checksums)}, expected {expected_docs}"
         )
 
     bundle_digest = _canonical_json_sha256({"pdfs": pdf_checksums})
@@ -207,22 +259,22 @@ def _build_gold_suite_entry(repo_root: Path) -> Dict[str, Any]:
         "dataset_id": str(manifest.get("suite_name", "gold_standard_pdf_suite_DATA-04")),
         "function_id": "DATA-04",
         "status": "verified" if not errors else "failed",
-        "provenance_category": "synthetic",
-        "is_synthetic": True,
-        "contains_real_pii": False,
+        "provenance_category": "project_synthetic",
+        "is_synthetic": is_synthetic,
+        "contains_real_pii": contains_real_pii,
         "license": "CC-BY-4.0",
         "version_or_revision": str(manifest.get("version", "1.0.0")),
         "source_url": "internal://evaluation/gold_suite",
         "languages": ["vi", "en"],
         "manifest_path": GOLD_SUITE_MANIFEST_REL.as_posix(),
         "manifest_sha256": _lf_normalized_sha256(manifest_abs),
-        "total_documents": expected_docs,
-        "total_pages": int(manifest.get("total_pages", expected_docs)),
+        "total_documents": len(pdf_checksums),
+        "total_pages": int(manifest.get("total_pages", len(pdf_checksums))),
         "total_entities": int(manifest.get("total_ground_truth_entities", sum(label_dist.values()))),
         "doc_type_distribution": doc_types,
         "splits": {
             "gold_pdf_suite": {
-                "num_documents": expected_docs,
+                "num_documents": len(pdf_checksums),
                 "total_entities": int(manifest.get("total_ground_truth_entities", 0)),
                 "pdf_bundle_sha256": bundle_digest,
             }
@@ -240,7 +292,7 @@ def _build_adversarial_suite_entry(repo_root: Path) -> Dict[str, Any]:
             "dataset_id": "adversarial_redaction_security_suite_DATA-05",
             "function_id": "DATA-05",
             "status": "pending_merge",
-            "provenance_category": "synthetic",
+            "provenance_category": "project_synthetic",
             "is_synthetic": True,
             "contains_real_pii": False,
             "license": "MIT",
@@ -267,59 +319,81 @@ def _build_adversarial_suite_entry(repo_root: Path) -> Dict[str, Any]:
     target_type_counts: Counter[str] = Counter()
     total_targets = 0
 
+    contains_real_pii = bool(manifest.get("contains_real_pii", False))
+    if contains_real_pii:
+        errors.append("Security violation: DATA-05 manifest declares contains_real_pii=true")
+
+    is_synthetic = bool(manifest.get("synthetic_only", True))
+    if not is_synthetic:
+        errors.append("Security violation: DATA-05 manifest declares synthetic_only=false")
+
     fixtures = manifest.get("fixtures", [])
+    if not isinstance(fixtures, list):
+        errors.append("DATA-05 manifest 'fixtures' field must be a list")
+        fixtures = []
+
     for fx in fixtures:
-        filename = fx.get("filename")
-        expected_sha = fx.get("sha256")
+        fixture_id = str(fx.get("fixture_id", "unknown"))
+        if fx.get("contains_real_pii", False):
+            contains_real_pii = True
+            errors.append(f"Security violation: DATA-05 fixture '{fixture_id}' declares contains_real_pii=true")
+
         category = fx.get("category", "unknown")
         category_counts[str(category)] += 1
         for tgt in fx.get("targets", []):
             total_targets += 1
             target_type_counts[str(tgt.get("target_type", "unknown"))] += 1
-        if not filename:
-            errors.append(f"Adversarial fixture missing filename: {fx.get('fixture_id')}")
+
+        filename = fx.get("filename")
+        pdf_path, path_err = _safe_pdf_path(pdfs_dir, filename, f"DATA-05 ({fixture_id})")
+        if path_err is not None or pdf_path is None:
+            errors.append(path_err or f"DATA-05 ({fixture_id}): invalid filename")
             continue
-        pdf_path = pdfs_dir / filename
+
+        expected_sha = fx.get("sha256")
+        if not isinstance(expected_sha, str) or not expected_sha.strip():
+            errors.append(f"DATA-05 ({fixture_id}): missing anchored sha256 digest in manifest")
+            continue
+
         if not pdf_path.exists():
             errors.append(f"Missing adversarial PDF: evaluation/adversarial_suite/pdfs/{filename}")
             continue
-        actual_sha = _raw_sha256(pdf_path)
-        if expected_sha and actual_sha != expected_sha:
+
+        ok, actual_sha = _match_file_sha256(pdf_path, expected_sha)
+        if not ok:
             errors.append(
                 f"SHA-256 mismatch for evaluation/adversarial_suite/pdfs/{filename}: "
                 f"{actual_sha} != {expected_sha}"
             )
-        else:
-            pdf_checksums[f"evaluation/adversarial_suite/pdfs/{filename}"] = actual_sha
+            continue
 
-    if manifest.get("contains_real_pii", False):
-        errors.append("Security violation: DATA-05 manifest declares contains_real_pii=true")
+        pdf_checksums[f"evaluation/adversarial_suite/pdfs/{filename}"] = actual_sha
 
     expected_count = int(manifest.get("total_fixtures", len(fixtures)))
-    if len(fixtures) != expected_count:
+    if len(pdf_checksums) != expected_count:
         errors.append(
-            f"Adversarial fixture count mismatch: found {len(fixtures)}, expected {expected_count}"
+            f"Adversarial verified PDF count mismatch: verified {len(pdf_checksums)}, expected {expected_count}"
         )
 
     return {
         "dataset_id": str(manifest.get("suite_name", "adversarial_redaction_security_suite_DATA-05")),
         "function_id": "DATA-05",
         "status": "verified" if not errors else "failed",
-        "provenance_category": "synthetic",
-        "is_synthetic": bool(manifest.get("synthetic_only", True)),
-        "contains_real_pii": bool(manifest.get("contains_real_pii", False)),
+        "provenance_category": "project_synthetic",
+        "is_synthetic": is_synthetic,
+        "contains_real_pii": contains_real_pii,
         "license": "MIT",
         "version_or_revision": str(manifest.get("version", "1.0.0")),
         "source_url": "internal://evaluation/adversarial_suite",
         "languages": ["en"],
         "manifest_path": ADVERSARIAL_SUITE_MANIFEST_REL.as_posix(),
         "manifest_sha256": _lf_normalized_sha256(manifest_abs),
-        "total_documents": expected_count,
+        "total_documents": len(pdf_checksums),
         "total_entities": total_targets,
         "category_distribution": dict(sorted(category_counts.items())),
         "splits": {
             "adversarial_pdf_suite": {
-                "num_documents": expected_count,
+                "num_documents": len(pdf_checksums),
                 "total_targets": total_targets,
                 "pdf_bundle_sha256": _canonical_json_sha256({"pdfs": pdf_checksums}),
             }
@@ -340,20 +414,28 @@ def build_dataset_catalog(repo_root: Optional[Path] = None) -> Dict[str, Any]:
     datasets.append(_build_gold_suite_entry(root))
     datasets.append(_build_adversarial_suite_entry(root))
 
-    public_ids = [d["dataset_id"] for d in datasets if d["provenance_category"] == "public"]
-    synthetic_ids = [d["dataset_id"] for d in datasets if d["provenance_category"] == "synthetic"]
+    upstream_ids = [d["dataset_id"] for d in datasets if d["provenance_category"] == "upstream_public"]
+    synthetic_ids = [d["dataset_id"] for d in datasets if d["provenance_category"] == "project_synthetic"]
 
-    public_docs = sum(
-        int(d["total_documents"]) for d in datasets if d["provenance_category"] == "public"
+    upstream_docs = sum(
+        int(d["total_documents"])
+        for d in datasets
+        if d["provenance_category"] == "upstream_public" and d["status"] == "verified"
     )
     synthetic_docs = sum(
-        int(d["total_documents"]) for d in datasets if d["provenance_category"] == "synthetic"
+        int(d["total_documents"])
+        for d in datasets
+        if d["provenance_category"] == "project_synthetic" and d["status"] == "verified"
     )
-    public_entities = sum(
-        int(d["total_entities"]) for d in datasets if d["provenance_category"] == "public"
+    upstream_entities = sum(
+        int(d["total_entities"])
+        for d in datasets
+        if d["provenance_category"] == "upstream_public" and d["status"] == "verified"
     )
     synthetic_entities = sum(
-        int(d["total_entities"]) for d in datasets if d["provenance_category"] == "synthetic"
+        int(d["total_entities"])
+        for d in datasets
+        if d["provenance_category"] == "project_synthetic" and d["status"] == "verified"
     )
 
     aggregate_class_counts: Counter[str] = Counter()
@@ -377,17 +459,17 @@ def build_dataset_catalog(repo_root: Optional[Path] = None) -> Dict[str, Any]:
         "all_present_datasets_verified": len(integrity_failures) == 0,
         "pending_datasets": pending_datasets,
         "provenance_summary": {
-            "public": {
-                "dataset_ids": public_ids,
-                "dataset_count": len(public_ids),
-                "total_documents": public_docs,
-                "total_entities": public_entities,
+            "upstream_public": {
+                "dataset_ids": upstream_ids,
+                "dataset_count": len(upstream_ids),
+                "total_documents": upstream_docs,
+                "total_entities": upstream_entities,
                 "notes": (
                     "Public HuggingFace benchmark releases with audited licenses "
                     "(synthetic/anonymized upstream corpora; zero real PII)."
                 ),
             },
-            "synthetic": {
+            "project_synthetic": {
                 "dataset_ids": synthetic_ids,
                 "dataset_count": len(synthetic_ids),
                 "total_documents": synthetic_docs,

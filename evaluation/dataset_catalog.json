@@ -1,15 +1,13 @@
 {
-  "catalog_sha256": "5e1fec6a345a9817c1e40c41cdc1ae09120317d1d503f5f10181f5ec1b97b013",
+  "catalog_sha256": "4ac3d660feeea44e4178b2a619726befca5808475539be2b10c6b1fb1afeea80",
   "catalog_name": "pii-masking-dataset-catalog",
   "catalog_version": "1.0.0",
   "function_id": "DATA-06",
   "all_real_pii_free": true,
   "all_present_datasets_verified": true,
-  "pending_datasets": [
-    "adversarial_redaction_security_suite_DATA-05"
-  ],
+  "pending_datasets": [],
   "provenance_summary": {
-    "public": {
+    "upstream_public": {
       "dataset_ids": [
         "ai4privacy/pii-masking-openpii-1.5m",
         "gravitee-io/pii-detection-dataset"
@@ -19,15 +17,15 @@
       "total_entities": 31981,
       "notes": "Public HuggingFace benchmark releases with audited licenses (synthetic/anonymized upstream corpora; zero real PII)."
     },
-    "synthetic": {
+    "project_synthetic": {
       "dataset_ids": [
         "independent_business_holdout_60",
         "gold_standard_pdf_suite_DATA-04",
         "adversarial_redaction_security_suite_DATA-05"
       ],
       "dataset_count": 3,
-      "total_documents": 100,
-      "total_entities": 765,
+      "total_documents": 113,
+      "total_entities": 781,
       "notes": "Project-authored synthetic holdout, gold PDF, and adversarial PDF suites generated exclusively from fictional entities."
     }
   },
@@ -73,7 +71,17 @@
     "US_LICENSE_PLATE": 36,
     "US_PASSPORT": 46,
     "US_SSN": 139,
-    "ZIPCODE": 1260
+    "ZIPCODE": 1260,
+    "fake_overlay": 1,
+    "form_xobject_text": 1,
+    "hidden_data": 1,
+    "incremental_history": 1,
+    "invisible_3tr": 2,
+    "kerning_tj_ligature": 1,
+    "native_text": 5,
+    "raster_image": 2,
+    "smask_image": 1,
+    "vector_outlined_and_signature": 1
   },
   "integrity_failures": [],
   "datasets": [
@@ -81,7 +89,7 @@
       "dataset_id": "ai4privacy/pii-masking-openpii-1.5m",
       "function_id": "DATA-01",
       "status": "verified",
-      "provenance_category": "public",
+      "provenance_category": "upstream_public",
       "is_synthetic": true,
       "contains_real_pii": false,
       "license": "CC-BY-4.0",
@@ -163,7 +171,7 @@
       "dataset_id": "gravitee-io/pii-detection-dataset",
       "function_id": "DATA-01",
       "status": "verified",
-      "provenance_category": "public",
+      "provenance_category": "upstream_public",
       "is_synthetic": true,
       "contains_real_pii": false,
       "license": "Apache-2.0",
@@ -225,7 +233,7 @@
       "dataset_id": "independent_business_holdout_60",
       "function_id": "DATA-03",
       "status": "verified",
-      "provenance_category": "synthetic",
+      "provenance_category": "project_synthetic",
       "is_synthetic": true,
       "contains_real_pii": false,
       "license": "MIT",
@@ -268,7 +276,7 @@
       "dataset_id": "gold_standard_pdf_suite_DATA-04",
       "function_id": "DATA-04",
       "status": "verified",
-      "provenance_category": "synthetic",
+      "provenance_category": "project_synthetic",
       "is_synthetic": true,
       "contains_real_pii": false,
       "license": "CC-BY-4.0",
@@ -370,25 +378,69 @@
     {
       "dataset_id": "adversarial_redaction_security_suite_DATA-05",
       "function_id": "DATA-05",
-      "status": "pending_merge",
-      "provenance_category": "synthetic",
+      "status": "verified",
+      "provenance_category": "project_synthetic",
       "is_synthetic": true,
       "contains_real_pii": false,
       "license": "MIT",
-      "version_or_revision": "pending_merge",
+      "version_or_revision": "1.0.0",
       "source_url": "internal://evaluation/adversarial_suite",
-      "expected_source_branch": "feat/cs2-data05-adversarial-suite",
-      "owner": "CS2",
       "languages": [
         "en"
       ],
       "manifest_path": "evaluation/adversarial_suite/manifest.json",
-      "manifest_sha256": null,
-      "total_documents": 0,
-      "total_entities": 0,
-      "splits": {},
-      "class_counts": {},
-      "artifact_checksums": {},
+      "manifest_sha256": "e957241319f15ea11a30901f9be2f3dd8133d8f919471e14c3ee0a08f2f39a75",
+      "total_documents": 13,
+      "total_entities": 16,
+      "category_distribution": {
+        "cropbox_and_rotation": 1,
+        "fake_overlay": 1,
+        "hidden_data_payload": 1,
+        "incremental_history": 1,
+        "invisible_ocr_layer": 1,
+        "ligatures_and_kerning": 1,
+        "nested_shared_form_xobject": 1,
+        "shared_resources_dict": 1,
+        "smask_sharing": 1,
+        "tight_line_spacing": 1,
+        "vector_outlined_and_signature": 1,
+        "xobject_same_page_reuse": 1,
+        "xobject_sharing": 1
+      },
+      "splits": {
+        "adversarial_pdf_suite": {
+          "num_documents": 13,
+          "total_targets": 16,
+          "pdf_bundle_sha256": "15a8d0e6ae1df6d8dfd904a6121336abd902bfa8273b363a732760866ec3b442"
+        }
+      },
+      "class_counts": {
+        "fake_overlay": 1,
+        "form_xobject_text": 1,
+        "hidden_data": 1,
+        "incremental_history": 1,
+        "invisible_3tr": 2,
+        "kerning_tj_ligature": 1,
+        "native_text": 5,
+        "raster_image": 2,
+        "smask_image": 1,
+        "vector_outlined_and_signature": 1
+      },
+      "artifact_checksums": {
+        "evaluation/adversarial_suite/pdfs/ADV-01-shared-image-xobject.pdf": "ec307e4aca1f9968dffac85cb839e17b0136765916032c36d26e2803b4a7db10",
+        "evaluation/adversarial_suite/pdfs/ADV-02-shared-smask-png.pdf": "30e4c472d49fe787f62bbd9049c5539b46b91f430359a2c04caabed6f5ece5ab",
+        "evaluation/adversarial_suite/pdfs/ADV-03-same-page-dual-image.pdf": "1b37989121c51ad7fa6f07565997455fc51792b2d938a838bb66e5ca2a4608b8",
+        "evaluation/adversarial_suite/pdfs/ADV-04-shared-resources-dict.pdf": "9aebe66b33bdf410fe5acc76acf6eeec81c72357aedcd0386838e451b55d9920",
+        "evaluation/adversarial_suite/pdfs/ADV-05-nested-shared-form-xobject.pdf": "d83da9c8d65a6fab8c69727fa0410d8b20c7ec734a0341fda10795841c617723",
+        "evaluation/adversarial_suite/pdfs/ADV-06-invisible-3tr-ocr-layer.pdf": "53bc6bb6dbd17cb480e9ab27f8912ed2ff22e4b9b5a3b247457684c9b12bb0e1",
+        "evaluation/adversarial_suite/pdfs/ADV-07-ligatures-kerning-tj.pdf": "f69d5233e2ecaf3aa764010637a53564ca79b8592f85f8824b2030802958b407",
+        "evaluation/adversarial_suite/pdfs/ADV-08-tight-line-spacing.pdf": "e53fb11617b59eea03e6bccbccc1bbe91b29f957c44cb4e8afc25542763971ad",
+        "evaluation/adversarial_suite/pdfs/ADV-09-cropbox-rotated-multipage.pdf": "42b8add2205f3c36edcfb2cabb299f4103ff7cf2769b3fb1e9f37cae77c2e4f8",
+        "evaluation/adversarial_suite/pdfs/ADV-10-full-hidden-data-payload.pdf": "0233d0468de410a249f294c0bf0650ad82d878f621c33c749070714c1d134a50",
+        "evaluation/adversarial_suite/pdfs/ADV-11-incremental-eof-history.pdf": "5fa073157b79a2ee4e72bcc54affd7b1126605bea523b0ec8e62bcf6b574e12f",
+        "evaluation/adversarial_suite/pdfs/ADV-12-fake-black-overlay.pdf": "db93282eab0b4dad03722f260c68702f5e25b5575f7e900439d039c77787ecdf",
+        "evaluation/adversarial_suite/pdfs/ADV-13-vector-outlined-text-and-signature.pdf": "98f50c42ef254c3d424904f6a0dd3119322c25d634d237db6bd756336dc68e90"
+      },
       "integrity_errors": []
     }
   ]
