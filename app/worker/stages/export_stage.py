@@ -20,7 +20,6 @@ Architecture invariants:
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import re
@@ -240,6 +239,11 @@ def _load_export_snapshot(
                 cleaned_rects.append([float(v) for v in raw_rect])
 
         if not cleaned_rects:
+            if reg_status in _ACTIVE_REDACT_STATUSES:
+                raise TerminalJobError(
+                    "EXPORT_INVALID_REGION_GEOMETRY",
+                    "Active redaction region has no valid visual_rects.",
+                )
             continue
 
         reg_prov = str(reg.provenance or "auto").strip().lower()
@@ -305,6 +309,9 @@ def _load_export_snapshot(
     )
 
 
+_REDACTION_ENGINE_PATH = Path(__file__).resolve().parents[2] / "redaction" / "engine.py"
+
+
 def _default_redaction_cmd(
     input_pdf: Path,
     output_pdf: Path,
@@ -312,7 +319,7 @@ def _default_redaction_cmd(
     report_json: Path,
     document_id: str,
 ) -> Sequence[str]:
-    if importlib.util.find_spec("app.redaction.engine") is None:
+    if not _REDACTION_ENGINE_PATH.is_file():
         raise TerminalJobError(
             "REDACTION_ENGINE_UNAVAILABLE",
             "Destructive redaction engine module (app.redaction.engine) is not installed.",

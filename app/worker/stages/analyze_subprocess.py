@@ -239,6 +239,11 @@ def _extract_native_fallback(
     tokens: List[TokenIR] = []
     parts: List[str] = []
     cursor = 0
+    rot = int(cls_res.rotation_deg) % 360
+    if rot not in (0, 90, 180, 270):
+        rot = 0
+    scaled_unrot_w = cls_res.visual_height if rot in (90, 270) else cls_res.visual_width
+    scaled_unrot_h = cls_res.visual_width if rot in (90, 270) else cls_res.visual_height
 
     for x0, y0, x1, y1, word_str in raw_words:
         raw_text = word_str.strip()
@@ -250,9 +255,9 @@ def _extract_native_fallback(
         uy0, uy1 = sorted((y0, y1))
         vis = unrot_to_visual_rect(
             (ux0, uy0, ux1, uy1),
-            unrot_width=cls_res.unrot_width,
-            unrot_height=cls_res.unrot_height,
-            rotation_deg=cls_res.rotation_deg,
+            unrot_width=scaled_unrot_w,
+            unrot_height=scaled_unrot_h,
+            rotation_deg=rot,
         )
         clamped = clamp_and_pad_rect(
             vis,
