@@ -913,6 +913,141 @@ class TestDeepPdfIntakeValidator(unittest.TestCase):
             finally:
                 engine.dispose()
 
+    def test_ascii85_and_asciihex_flate_two_page_pdfs_accepted_and_bombs_rejected(self) -> None:
+        import base64
+
+        def _write_two_page_chained_pdf(
+            dest: Path,
+            *,
+            filter_expr: str,
+            raw_stream: bytes,
+        ) -> bytes:
+            doc = fitz.open()
+            try:
+                for pno in (1, 2):
+                    page = doc.new_page(width=595, height=842)
+                    page.insert_text((72, 72), f"Synthetic ASCII+Flate test page {pno}")
+                xref = doc.get_new_xref()
+                doc.update_object(xref, "<< >>")
+                doc.update_stream(xref, raw_stream, compress=False)
+                doc.xref_set_key(xref, "Filter", filter_expr)
+                doc.save(str(dest), garbage=0, deflate=False)
+            finally:
+                doc.close()
+            return dest.read_bytes()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            compressed_sample = zlib.compress(b"BT /F1 12 Tf 72 720 Td (SYNTHETIC-OK) Tj ET")
+
+            # 1. Valid 2-page [/ASCII85Decode /FlateDecode] and [/A85 /Fl] promote cleanly (Issue #59)
+            a85_payload = base64.a85encode(compressed_sample, adobe=False) + b"~>\n"
+            a85_pdf = root / "valid_a85_flate.pdf"
+            a85_bytes = _write_two_page_chained_pdf(
+                a85_pdf,
+                filter_expr="[/ASCII85Decode /FlateDecode]",
+                raw_stream=a85_payload,
+            )
+            a85_res = validate_pdf_file(a85_pdf)
+            self.assertTrue(a85_res["ok"], f"Expected valid ASCII85+Flate PDF, got {a85_res}")
+            self.assertEqual(a85_res["page_count"], 2)
+
+            a85_short_pdf = root / "valid_a85_short.pdf"
+            _write_two_page_chained_pdf(
+                a85_short_pdf,
+                filter_expr="[/A85 /Fl]",
+                raw_stream=a85_payload,
+            )
+            self.assertTrue(validate_pdf_file(a85_short_pdf)["ok"])
+
+            # Verify full worker intake promotion succeeds on the 2-page ASCII85+Flate fixture
+            _, engine, sf, store, runner = _setup_worker_env(tmp_dir)
+            try:
+                _seed_document_and_job(
+                    sf,
+                    store,
+                    doc_id="doc-a85-flate",
+                    job_id="job-a85-flate",
+                    pdf_bytes=a85_bytes,
+                )
+                with sf() as db:
+                    claimed = runner.claim_next_job(db)
+                assert claimed is not None
+                promoted = runner.run_intake_and_promote(job=claimed)
+                self.assertTrue(promoted.ok)
+                self.assertEqual(promoted.page_count, 2)
+            finally:
+                engine.dispose()
+
+            # 2. Valid 2-page [/ASCIIHexDecode /FlateDecode] passes bounded validation
+            hex_payload = compressed_sample.hex().encode("ascii") + b">\n"
+            hex_pdf = root / "valid_hex_flate.pdf"
+            _write_two_page_chained_pdf(
+                hex_pdf,
+                filter_expr="[/ASCIIHexDecode /FlateDecode]",
+                raw_stream=hex_payload,
+            )
+            self.assertTrue(validate_pdf_file(hex_pdf)["ok"])
+
+            # 3. Malformed ASCII85 (missing EOD, invalid chars, or non-whitespace after ~>) -> PDF_CORRUPTED
+            for idx, bad_raw in enumerate(
+                (
+                    base64.a85encode(compressed_sample, adobe=False),  # missing ~>
+                    b"~~~invalid_ascii85~~~>",
+                    a85_payload + b"SMUGGLED",
+                )
+            ):
+                bad_pdf = root / f"bad_a85_{idx}.pdf"
+                _write_two_page_chained_pdf(
+                    bad_pdf,
+                    filter_expr="[/ASCII85Decode /FlateDecode]",
+                    raw_stream=bad_raw,
+                )
+                bad_res = validate_pdf_file(bad_pdf)
+                self.assertFalse(bad_res["ok"])
+                self.assertEqual(bad_res["error_code"], "PDF_CORRUPTED")
+
+            # 4. Flate inflation bomb wrapped inside ASCII85 -> PDF_BOMB_DETECTED
+            bomb_flate = zlib.compress(b"\x00" * (12 * 1024 * 1024))
+            bomb_a85_pdf = root / "bomb_a85_flate.pdf"
+            _write_two_page_chained_pdf(
+                bomb_a85_pdf,
+                filter_expr="[/ASCII85Decode /FlateDecode]",
+                raw_stream=base64.a85encode(bomb_flate, adobe=False) + b"~>",
+            )
+            bomb_a85_res = validate_pdf_file(bomb_a85_pdf)
+            self.assertFalse(bomb_a85_res["ok"])
+            self.assertEqual(bomb_a85_res["error_code"], "PDF_BOMB_DETECTED")
+
+            # 5. Single-filter /ASCII85Decode 'z'-run expansion exceeding budget -> PDF_BOMB_DETECTED
+            z_bomb_pdf = root / "z_run_a85_bomb.pdf"
+            _write_two_page_chained_pdf(
+                z_bomb_pdf,
+                filter_expr="/ASCII85Decode",
+                raw_stream=(b"z" * (600 * 1024)) + b"~>",
+            )
+            z_bomb_res = validate_pdf_file(z_bomb_pdf, max_uncompressed_mb=1.0)
+            self.assertFalse(z_bomb_res["ok"])
+            self.assertEqual(z_bomb_res["error_code"], "PDF_BOMB_DETECTED")
+
+            # 6. Disallowed filter order or 3-filter chains stay rejected with PDF_BOMB_DETECTED
+            for idx, disallowed in enumerate(
+                (
+                    "[/FlateDecode /ASCII85Decode]",
+                    "[/ASCII85Decode /FlateDecode /FlateDecode]",
+                    "[/ASCII85Decode /LZWDecode]",
+                )
+            ):
+                dis_pdf = root / f"disallowed_chain_{idx}.pdf"
+                _write_two_page_chained_pdf(
+                    dis_pdf,
+                    filter_expr=disallowed,
+                    raw_stream=a85_payload,
+                )
+                dis_res = validate_pdf_file(dis_pdf)
+                self.assertFalse(dis_res["ok"])
+                self.assertEqual(dis_res["error_code"], "PDF_BOMB_DETECTED")
+
     def test_file_substitution_sha256_mismatch_and_symlink_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             _, engine, sf, store, runner = _setup_worker_env(tmp_dir)

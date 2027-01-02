@@ -42,7 +42,6 @@ from app.db.models import (
     DocumentPageORM,
     ExportArtifactORM,
     ReviewRegionORM,
-    ReviewRevisionORM,
     VerificationReportORM,
 )
 from app.security.audit import record_audit_event
@@ -61,9 +60,9 @@ from app.worker.runner import (
     StageContext,
     TerminalJobError,
     _cas_update_owned_job,
-    check_attempt_state,
 )
 from app.worker.sandbox import SandboxExecutionError, run_isolated_subprocess
+from app.worker.stages._common import ensure_attempt_active, load_latest_revision
 from app.worker.stages.analyze_stage import (
     MlClientFactory,
     _default_ml_client_factory,
@@ -121,25 +120,7 @@ def parse_export_revision_no(
 
 
 def _ensure_attempt_active(ctx: StageContext) -> None:
-    state = check_attempt_state(
-        ctx.session_factory,
-        ctx.job.id,
-        ctx.document_id,
-        ctx.job.attempt,
-    )
-    if state == "TOMBSTONED":
-        raise DocumentTombstonedError("Document tombstoned during EXPORT stage.")
-    if state == "LEASE_LOST":
-        raise LeaseLostError("Lease lost during EXPORT stage.")
-
-
-def _load_latest_revision(db: Session, document_id: str) -> Optional[ReviewRevisionORM]:
-    return db.execute(
-        select(ReviewRevisionORM)
-        .where(ReviewRevisionORM.document_id == document_id)
-        .order_by(ReviewRevisionORM.revision_no.desc())
-        .limit(1)
-    ).scalar_one_or_none()
+    ensure_attempt_active(ctx, stage_name="EXPORT")
 
 
 def _load_export_snapshot(
@@ -150,7 +131,7 @@ def _load_export_snapshot(
     default_model_version: str,
 ) -> _ExportSnapshot:
     """Load and validate the target LOCKED revision, regions, and page geometry contracts."""
-    latest_rev = _load_latest_revision(db, document_id)
+    latest_rev = load_latest_revision(db, document_id)
     if (
         latest_rev is None
         or int(latest_rev.revision_no) != target_rev_no
@@ -729,7 +710,7 @@ def handle_export(
                     "error_message": None,
                 },
             )
-            latest_rev_locked = _load_latest_revision(db, ctx.document_id)
+            latest_rev_locked = load_latest_revision(db, ctx.document_id)
             if (
                 latest_rev_locked is None
                 or str(latest_rev_locked.id) != snapshot.revision_id

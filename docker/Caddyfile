@@ -16,8 +16,14 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
 		-Server
 	}
+
+	@spa_shell {
+		not path /assets/* *.js *.css *.svg *.png *.jpg *.jpeg *.webp *.ico *.woff *.woff2
+	}
+	header @spa_shell Cache-Control "no-store"
 
 	reverse_proxy api:8000 {
 		header_up X-Forwarded-Proto {scheme}

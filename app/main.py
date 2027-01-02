@@ -46,6 +46,28 @@ from config.logger import configure_global_logging, get_logger, scrub_log_text
 from config.system_config import SystemConfig, get_config
 
 _SPA_RESERVED_PREFIXES = ("api/", "api", "health", "ready", "metrics")
+_SPA_CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+_SPA_BASE_SECURITY_HEADERS: Dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
+_SPA_HTML_SECURITY_HEADERS: Dict[str, str] = {
+    **_SPA_BASE_SECURITY_HEADERS,
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": _SPA_CSP_POLICY,
+}
 _MULTIPART_FRAMING_OVERHEAD_BYTES = 1024 * 1024  # 1 MiB headroom for multipart headers/boundaries
 _DEFAULT_API_BODY_LIMIT_BYTES = 4 * 1024 * 1024  # 4 MiB hard ceiling for non-upload JSON APIs
 
@@ -424,6 +446,10 @@ def create_app(
     index_html = dist_dir / "index.html"
     if index_html.is_file():
 
+        def _spa_file_response(file_path: Path, *, is_html: bool) -> FileResponse:
+            headers = _SPA_HTML_SECURITY_HEADERS if is_html else _SPA_BASE_SECURITY_HEADERS
+            return FileResponse(file_path, headers=headers)
+
         @application.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str) -> Response:
             normalized = full_path.lstrip("/")
@@ -442,12 +468,15 @@ def create_app(
                         message="Resource not found.",
                     )
                 if candidate.is_file():
-                    return FileResponse(candidate)
+                    return _spa_file_response(
+                        candidate,
+                        is_html=candidate.suffix.lower() in (".html", ".htm"),
+                    )
                 if candidate.is_dir():
                     nested_index = (candidate / "index.html").resolve()
                     if nested_index.is_relative_to(dist_dir) and nested_index.is_file():
-                        return FileResponse(nested_index)
-            return FileResponse(index_html)
+                        return _spa_file_response(nested_index, is_html=True)
+            return _spa_file_response(index_html, is_html=True)
 
     return application
 

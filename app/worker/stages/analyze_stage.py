@@ -15,7 +15,6 @@ Architecture invariants:
 
 from __future__ import annotations
 
-import importlib
 import json
 import re
 import sys
@@ -28,7 +27,6 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.contracts.document_ir import CanonicalEntity, RegionPayload, TokenIR
-from app.contracts.geometry import VisualRect, clamp_and_pad_rect, merge_line_rects
 from app.contracts.ml_service import (
     MAX_CHARS_PER_BLOCK,
     MAX_DETECT_BLOCKS,
@@ -48,18 +46,17 @@ from app.ml_service.client import (
     MlServiceUnavailableError,
     MlServiceValidationError,
 )
+from app.ocr.region_mapper import map_entities_to_regions
 from app.security.audit import record_audit_event
 from app.verification.models import sha256_text
 from app.verification.pii_rescan import normalize_span_text
 from app.worker.runner import (
-    DocumentTombstonedError,
-    LeaseLostError,
     StageContext,
     TerminalJobError,
     _cas_update_owned_job,
-    check_attempt_state,
 )
 from app.worker.sandbox import run_isolated_subprocess
+from app.worker.stages._common import ensure_attempt_active, load_latest_revision
 from config.system_config import SystemConfig
 
 _PAGE_RETRY_KEY_RE = re.compile(
@@ -67,7 +64,6 @@ _PAGE_RETRY_KEY_RE = re.compile(
 )
 _DEFAULT_ANALYZE_MAX_RSS_MB = 1024.0
 _DEFAULT_PREVIEW_DPI = 150
-_DEFAULT_REGION_PADDING_PT = 1.5
 _CHUNK_OVERLAP_CHARS = 512
 
 MlClientFactory = Callable[[SystemConfig], Any]
@@ -330,26 +326,20 @@ def _pack_ml_batches(
     return batches
 
 
-def _try_import_se3_region_mapper() -> Any:
-    try:
-        mod = importlib.import_module("app.ocr.region_mapper")
-    except ImportError:
-        return None
-    return getattr(mod, "map_entities_to_regions", None)
-
-
 def _map_page_entities_to_regions(
     *,
     page_data: Mapping[str, Any],
     entities: Sequence[_EntityRecord],
 ) -> List[RegionPayload]:
-    """Map offset-only detected entities to visual CropBox regions via token offsets only."""
+    """Map offset-only detected entities to visual CropBox regions via ML-08 `map_entities_to_regions`."""
     if not entities:
         return []
 
     visual_width = float(page_data["visual_width"])
     visual_height = float(page_data["visual_height"])
     page_number = int(page_data["page_number"])
+    raw_rot = int(page_data.get("rotation_deg", 0)) % 360
+    reading_rot = raw_rot if raw_rot in (0, 90, 180, 270) else None
     raw_tokens = page_data.get("tokens") or []
 
     token_irs: List[TokenIR] = []
@@ -373,84 +363,43 @@ def _map_page_entities_to_regions(
             )
         )
 
-    se3_mapper = _try_import_se3_region_mapper()
-    if callable(se3_mapper) and token_irs:
-        canonical_entities = [
-            CanonicalEntity(
-                entity_id=ent.id,
-                raw_label=ent.raw_label,
-                canonical_group=ent.canonical_group,
-                text="",
-                char_start=ent.char_start,
-                char_end=ent.char_end,
-                score=ent.confidence_score,
-                source=ent.source,
-                model_version=ent.model_version,
-                page_number=page_number,
-            )
-            for ent in entities
-        ]
-        mapping_res = se3_mapper(
-            canonical_entities,
-            token_irs,
+    if not token_irs:
+        return []
+
+    canonical_entities = [
+        CanonicalEntity(
+            entity_id=ent.id,
+            raw_label=ent.raw_label,
+            canonical_group=ent.canonical_group,
+            text="",
+            char_start=ent.char_start,
+            char_end=ent.char_end,
+            score=ent.confidence_score,
+            source=ent.source,
+            model_version=ent.model_version,
             page_number=page_number,
-            visual_width=visual_width,
-            visual_height=visual_height,
         )
-        regions_out = list(getattr(mapping_res, "regions", []) or [])
-        return [
-            RegionPayload(
-                region_id=str(uuid.uuid4()),
-                entity_id=r.entity_id,
-                canonical_group=r.canonical_group,
-                visual_rects=r.visual_rects,
-                status=r.status,
-                provenance=r.provenance,
-            )
-            for r in regions_out
-        ]
-
-    # Deterministic offset-overlap fallback mapper using shared CORE-02 merge_line_rects.
-    mapped: List[RegionPayload] = []
-    for ent in entities:
-        matched_rects: List[VisualRect] = []
-        for tok in token_irs:
-            if tok.char_start < ent.char_end and tok.char_end > ent.char_start:
-                x0, y0, x1, y1 = tok.visual_bbox
-                if x1 > x0 and y1 > y0:
-                    matched_rects.append(VisualRect(x0=x0, y0=y0, x1=x1, y1=y1))
-
-        visual_rects: List[List[float]] = []
-        for line_rect in merge_line_rects(matched_rects):
-            padded = clamp_and_pad_rect(
-                line_rect,
-                max_width=visual_width,
-                max_height=visual_height,
-                padding=_DEFAULT_REGION_PADDING_PT,
-            )
-            if padded.x1 > padded.x0 and padded.y1 > padded.y0:
-                visual_rects.append(
-                    [
-                        round(padded.x0, 3),
-                        round(padded.y0, 3),
-                        round(padded.x1, 3),
-                        round(padded.y1, 3),
-                    ]
-                )
-
-        if not visual_rects:
-            continue
-        mapped.append(
-            RegionPayload(
-                region_id=str(uuid.uuid4()),
-                entity_id=ent.id,
-                canonical_group=ent.canonical_group,
-                visual_rects=visual_rects,
-                status="PROPOSED",
-                provenance="auto",
-            )
+        for ent in entities
+    ]
+    mapping_res = map_entities_to_regions(
+        canonical_entities,
+        token_irs,
+        page_number=page_number,
+        visual_width=visual_width,
+        visual_height=visual_height,
+        reading_rotation_deg=reading_rot,
+    )
+    return [
+        RegionPayload(
+            region_id=str(uuid.uuid4()),
+            entity_id=r.entity_id,
+            canonical_group=r.canonical_group,
+            visual_rects=r.visual_rects,
+            status=r.status,
+            provenance=r.provenance,
         )
-    return mapped
+        for r in mapping_res.regions
+    ]
 
 
 def _default_ml_client_factory(config: SystemConfig) -> MlServiceClient:
@@ -463,30 +412,12 @@ def _default_ml_client_factory(config: SystemConfig) -> MlServiceClient:
 
 def _ensure_attempt_active(ctx: StageContext) -> None:
     """Check tombstone / lease ownership and raise the exact runner exception."""
-    state = check_attempt_state(
-        ctx.session_factory,
-        ctx.job.id,
-        ctx.document_id,
-        ctx.job.attempt,
-    )
-    if state == "TOMBSTONED":
-        raise DocumentTombstonedError("Document tombstoned during ANALYZE stage.")
-    if state == "LEASE_LOST":
-        raise LeaseLostError("Lease lost during ANALYZE stage.")
-
-
-def _load_latest_revision(db: Session, document_id: str) -> Optional[ReviewRevisionORM]:
-    return db.execute(
-        select(ReviewRevisionORM)
-        .where(ReviewRevisionORM.document_id == document_id)
-        .order_by(ReviewRevisionORM.revision_no.desc())
-        .limit(1)
-    ).scalar_one_or_none()
+    ensure_attempt_active(ctx, stage_name="ANALYZE")
 
 
 def _assert_full_analyze_allowed(db: Session, document_id: str) -> Optional[ReviewRevisionORM]:
     """Return existing revision 1 DRAFT if present, or fail terminally if reviewer work exists."""
-    latest_rev = _load_latest_revision(db, document_id)
+    latest_rev = load_latest_revision(db, document_id)
     if latest_rev is None:
         return None
     if int(latest_rev.revision_no) > 1 or str(latest_rev.status).upper() != "DRAFT":
@@ -569,7 +500,7 @@ def handle_analyze(
                 f"PAGE_RETRY target page {target_page_no} exceeds document page count {ctx.page_count}.",
             )
         with ctx.session_factory() as db:
-            latest_rev = _load_latest_revision(db, ctx.document_id)
+            latest_rev = load_latest_revision(db, ctx.document_id)
             if (
                 latest_rev is None
                 or int(latest_rev.revision_no) != target_rev_no
@@ -778,7 +709,7 @@ def handle_analyze(
 
         if retry_target is not None:
             target_page_no, target_rev_no = retry_target
-            latest_rev = _load_latest_revision(db, ctx.document_id)
+            latest_rev = load_latest_revision(db, ctx.document_id)
             if (
                 latest_rev is None
                 or int(latest_rev.revision_no) != target_rev_no

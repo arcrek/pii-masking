@@ -911,6 +911,8 @@ class TestLifecycleExportsAndOps(unittest.TestCase):
         self.assertIn("X-Forwarded-Proto", caddyfile)
         self.assertIn("X-Forwarded-For", caddyfile)
         self.assertIn("Strict-Transport-Security", caddyfile)
+        self.assertIn("Content-Security-Policy", caddyfile)
+        self.assertIn('Cache-Control "no-store"', caddyfile)
         self.assertIn("respond @metrics 403", caddyfile)
 
         compose_data = yaml.safe_load(
