@@ -25,6 +25,7 @@ from app.contracts.geometry import VisualRect, unrot_to_visual_rect
 
 SUITE_NAME = "adversarial_redaction_security_suite_DATA-05"
 SUITE_VERSION = "1.0.0"
+SYNTHETIC_PDF_TIMESTAMP = "D:20260101000000Z"
 
 LETTER_MEDIABOX: tuple[float, float, float, float] = (0.0, 0.0, 612.0, 792.0)
 NONZERO_CROPBOX: tuple[float, float, float, float] = (50.0, 50.0, 562.0, 742.0)
@@ -245,8 +246,16 @@ def _build_pikepdf_single_page(
 
 def _save_clean_pikepdf(pdf: pikepdf.Pdf, out_path: Path, *, keep_docinfo: bool = False) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    if not keep_docinfo and "/Info" in pdf.trailer:
-        del pdf.trailer["/Info"]
+    if "/ID" in pdf.trailer:
+        del pdf.trailer["/ID"]
+    if not keep_docinfo:
+        if "/Info" in pdf.trailer:
+            del pdf.trailer["/Info"]
+    elif "/Info" in pdf.trailer:
+        info = pdf.trailer["/Info"]
+        for date_key in ("/CreationDate", "/ModDate"):
+            if date_key in info and str(info[date_key]) != SYNTHETIC_PDF_TIMESTAMP:
+                del info[date_key]
     pdf.save(
         str(out_path),
         linearize=False,
@@ -1172,6 +1181,32 @@ def _build_adv_10_full_hidden_data_payload(pdf_path: Path) -> AdversarialFixture
         else:
             pg.obj["/Contents"] = pikepdf.Array([contents, inline_mc])
 
+        # Pin deterministic synthetic timestamps on /Info, embedded file /Params, and any dated annotations.
+        if "/Info" not in pdf.trailer:
+            pdf.trailer["/Info"] = pdf.make_indirect(pikepdf.Dictionary())
+        pdf.trailer["/Info"]["/CreationDate"] = pikepdf.String(SYNTHETIC_PDF_TIMESTAMP)
+        pdf.trailer["/Info"]["/ModDate"] = pikepdf.String(SYNTHETIC_PDF_TIMESTAMP)
+
+        if "/Names" in cat and "/EmbeddedFiles" in cat["/Names"]:
+            ef_names = cat["/Names"]["/EmbeddedFiles"].get("/Names", pikepdf.Array())
+            for item in ef_names:
+                if isinstance(item, pikepdf.Dictionary) and "/EF" in item:
+                    ef_dict = item["/EF"]
+                    for ef_key in list(ef_dict.keys()):
+                        ef_stream = ef_dict[ef_key]
+                        if "/Params" not in ef_stream:
+                            ef_stream["/Params"] = pikepdf.Dictionary()
+                        ef_stream["/Params"]["/CreationDate"] = pikepdf.String(
+                            SYNTHETIC_PDF_TIMESTAMP
+                        )
+                        ef_stream["/Params"]["/ModDate"] = pikepdf.String(SYNTHETIC_PDF_TIMESTAMP)
+
+        if "/Annots" in pg.obj:
+            for annot in pg.obj["/Annots"]:
+                for annot_date_key in ("/CreationDate", "/M"):
+                    if annot_date_key in annot:
+                        annot[annot_date_key] = pikepdf.String(SYNTHETIC_PDF_TIMESTAMP)
+
         _save_clean_pikepdf(pdf, pdf_path, keep_docinfo=True)
 
     return AdversarialFixtureMetadata(
@@ -1228,6 +1263,7 @@ def _build_adv_11_incremental_eof_history(pdf_path: Path) -> AdversarialFixtureM
         + _draw_text_op(rev1_token, iso_x=72.0, iso_y=_visual_to_iso_y(198.0))
     )
     _save_clean_pikepdf(pdf, pdf_path, keep_docinfo=False)
+    rev1_len = pdf_path.stat().st_size
 
     # Append a genuine incremental revision using PyMuPDF saveIncr() that hides Rev 1 visually
     # while leaving the Revision 1 content stream + first %%EOF marker intact in raw bytes.
@@ -1240,6 +1276,25 @@ def _build_adv_11_incremental_eof_history(pdf_path: Path) -> AdversarialFixtureM
     pg.insert_text((72, 200), "SYNTHETIC-ADV11-REV2-COVER-NOTE", fontsize=10)
     doc_incr.saveIncr()
     doc_incr.close()
+
+    raw_incr = pdf_path.read_bytes()
+    rev1_bytes = raw_incr[:rev1_len]
+    incr_tail = raw_incr[rev1_len:]
+    pinned_rev2_id = hashlib.sha256(rev1_bytes + b":ADV-11-REV2").hexdigest().upper().encode("ascii")
+
+    def _pin_incr_id(match: re.Match[bytes]) -> bytes:
+        prefix, id1, suffix = match.group(1), match.group(2), match.group(3)
+        return prefix + pinned_rev2_id[: len(id1)] + suffix
+
+    normalized_tail, replaced = re.subn(
+        rb"(/ID\s*\[\s*<[0-9A-Fa-f]+>\s*<)([0-9A-Fa-f]+)(>\s*\])",
+        _pin_incr_id,
+        incr_tail,
+        count=1,
+    )
+    if replaced != 1:
+        raise RuntimeError("Expected trailer /ID array in ADV-11 incremental revision")
+    pdf_path.write_bytes(rev1_bytes + normalized_tail)
 
     assert pdf_path.read_bytes().count(b"%%EOF") >= 2
 

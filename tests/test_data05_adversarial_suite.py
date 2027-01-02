@@ -21,13 +21,20 @@ import pytest
 
 from app.contracts.geometry import VisualRect
 from app.verification import RedactionTarget, verify_pdf_structure, verify_text_redaction
-from engine.data.adversarial_suite_builder import create_deep_nested_form_xobject_pdf
+from engine.data.adversarial_suite_builder import (
+    build_adversarial_suite,
+    create_deep_nested_form_xobject_pdf,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ADV_SUITE_DIR = REPO_ROOT / "evaluation" / "adversarial_suite"
 MANIFEST_PATH = ADV_SUITE_DIR / "manifest.json"
 PDF_DIR = ADV_SUITE_DIR / "pdfs"
 ANNOT_DIR = ADV_SUITE_DIR / "annotations"
+
+
+def _pikepdf_dict_values(d: pikepdf.Dictionary) -> list[pikepdf.Object]:
+    return [d[k] for k in d.keys()]
 
 
 def _load_manifest() -> dict:
@@ -107,16 +114,16 @@ class TestData05AdversarialSuite:
         # ADV-01: Shared RGB Image XObject across Page 1 and Page 2.
         fx01 = _fixture_by_id(manifest, "ADV-01")
         with pikepdf.open(str(PDF_DIR / fx01["filename"])) as pdf:
-            im_p1 = list(pdf.pages[0].obj["/Resources"]["/XObject"].values())[0]
-            im_p2 = list(pdf.pages[1].obj["/Resources"]["/XObject"].values())[0]
+            im_p1 = _pikepdf_dict_values(pdf.pages[0].obj["/Resources"]["/XObject"])[0]
+            im_p2 = _pikepdf_dict_values(pdf.pages[1].obj["/Resources"]["/XObject"])[0]
             assert im_p1.objgen == im_p2.objgen
             assert "/SMask" not in im_p1
 
         # ADV-02: Shared RGBA Image XObject + shared indirect /SMask across Page 1 and Page 2.
         fx02 = _fixture_by_id(manifest, "ADV-02")
         with pikepdf.open(str(PDF_DIR / fx02["filename"])) as pdf:
-            im_p1 = list(pdf.pages[0].obj["/Resources"]["/XObject"].values())[0]
-            im_p2 = list(pdf.pages[1].obj["/Resources"]["/XObject"].values())[0]
+            im_p1 = _pikepdf_dict_values(pdf.pages[0].obj["/Resources"]["/XObject"])[0]
+            im_p2 = _pikepdf_dict_values(pdf.pages[1].obj["/Resources"]["/XObject"])[0]
             assert im_p1.objgen == im_p2.objgen
             assert "/SMask" in im_p1
             assert im_p1["/SMask"].objgen == im_p2["/SMask"].objgen
@@ -125,7 +132,7 @@ class TestData05AdversarialSuite:
         fx03 = _fixture_by_id(manifest, "ADV-03")
         with pikepdf.open(str(PDF_DIR / fx03["filename"])) as pdf:
             xobjs = pdf.pages[0].obj["/Resources"]["/XObject"]
-            assert len({v.objgen for v in xobjs.values()}) == 1
+            assert len({v.objgen for v in _pikepdf_dict_values(xobjs)}) == 1
             pdf.pages[0].contents_coalesce()
             stream_bytes = pdf.pages[0].obj["/Contents"].read_bytes()
             assert stream_bytes.count(b" Do") == 2
@@ -266,12 +273,30 @@ class TestData05AdversarialSuite:
             cur = pdf.pages[0].obj["/Resources"]["/XObject"]["/FmTop"]
             depth_seen = 1
             while "/Resources" in cur and "/XObject" in cur["/Resources"]:
-                xobjs = list(cur["/Resources"]["/XObject"].values())
+                xobjs = _pikepdf_dict_values(cur["/Resources"]["/XObject"])
                 if not xobjs:
                     break
                 cur = xobjs[0]
                 depth_seen += 1
             assert depth_seen == 12
+
+    def test_09_rebuild_into_tmp_path_matches_manifest_sha256(self, tmp_path: Path) -> None:
+        expected_manifest = _load_manifest()
+        rebuilt_manifest = build_adversarial_suite(tmp_path)
+
+        expected_by_id = {fx["fixture_id"]: fx["sha256"] for fx in expected_manifest["fixtures"]}
+        rebuilt_by_id = {fx.fixture_id: fx.sha256 for fx in rebuilt_manifest.fixtures}
+        assert rebuilt_by_id == expected_by_id
+
+        for fx in rebuilt_manifest.fixtures:
+            rebuilt_pdf_bytes = (tmp_path / "pdfs" / fx.filename).read_bytes()
+            assert hashlib.sha256(rebuilt_pdf_bytes).hexdigest() == expected_by_id[fx.fixture_id]
+            annot_name = fx.filename.replace(".pdf", ".json")
+            assert (tmp_path / "annotations" / annot_name).read_bytes() == (
+                ANNOT_DIR / annot_name
+            ).read_bytes()
+
+        assert (tmp_path / "manifest.json").read_bytes() == MANIFEST_PATH.read_bytes()
 
 
 @pytest.mark.parametrize("fixture_id", [f"ADV-{i:02d}" for i in range(1, 14)])
