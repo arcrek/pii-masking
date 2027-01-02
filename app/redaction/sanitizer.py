@@ -16,9 +16,11 @@ from app.redaction._stream_tokens import (
     StreamToken,
     decode_pdf_name,
     find_do_invocations,
-    read_subdict_keys,
+    read_subdict_entries,
     serialize_pdf_obj,
+    strip_pdf_name_slash,
     tokenize_content_stream,
+    write_pdf_dict_object,
 )
 from app.redaction.validator import UnsupportedPdfStructureError
 
@@ -121,6 +123,22 @@ def _parse_xref_ref_val(key_type: str, key_val: str) -> Optional[int]:
     return xref if xref > 0 else None
 
 
+def _extract_ocg_xrefs_from_array(arr: PdfArrayObj) -> List[int]:
+    """Extract indirect OCG/Config references from a parsed PDF array, failing closed on inline dicts."""
+    out: List[int] = []
+    for item in arr.items:
+        if isinstance(item, PdfRawAtom):
+            m = _XREF_REF_RE.match(item.text)
+            if m:
+                out.append(int(m.group(1)))
+                continue
+        raise UnsupportedPdfStructureError(
+            "UNSUPPORTED_OCG_STRUCTURE",
+            "Inline dictionary or non-reference entry in OCG array is unsupported.",
+        )
+    return out
+
+
 def _parse_xref_refs_from_container(
     doc: pymupdf.Document,
     val_type: str,
@@ -128,23 +146,23 @@ def _parse_xref_refs_from_container(
     *,
     max_pdf_object_depth: int,
 ) -> List[int]:
-    """Extract indirect xrefs from an xref, inline array, or indirect array."""
+    """Extract indirect xrefs from an xref, inline array, or indirect array (failing closed)."""
     if val_type == "xref":
         ref = _parse_xref_ref_val(val_type, val_str)
         if ref is None:
-            return []
+            raise UnsupportedPdfStructureError(
+                "UNSUPPORTED_OCG_STRUCTURE",
+                "Malformed indirect reference in OCG container.",
+            )
         target_src = doc.xref_object(ref, compressed=False).strip()
         if target_src.startswith("["):
             parsed = PdfObjectParser(target_src, max_depth=max_pdf_object_depth).parse_value()
-            if isinstance(parsed, PdfArrayObj):
-                out: List[int] = []
-                for item in parsed.items:
-                    if isinstance(item, PdfRawAtom):
-                        m = _XREF_REF_RE.match(item.text)
-                        if m:
-                            out.append(int(m.group(1)))
-                return out
-            return []
+            if not isinstance(parsed, PdfArrayObj):
+                raise UnsupportedPdfStructureError(
+                    "UNSUPPORTED_OCG_STRUCTURE",
+                    "Malformed indirect OCG array structure.",
+                )
+            return _extract_ocg_xrefs_from_array(parsed)
         return [ref]
     if val_type == "array":
         parsed = PdfObjectParser(val_str, max_depth=max_pdf_object_depth).parse_value()
@@ -153,14 +171,11 @@ def _parse_xref_refs_from_container(
                 "UNSUPPORTED_OCG_STRUCTURE",
                 "Malformed OCG array structure.",
             )
-        out = []
-        for item in parsed.items:
-            if isinstance(item, PdfRawAtom):
-                m = _XREF_REF_RE.match(item.text)
-                if m:
-                    out.append(int(m.group(1)))
-        return out
-    return []
+        return _extract_ocg_xrefs_from_array(parsed)
+    raise UnsupportedPdfStructureError(
+        "UNSUPPORTED_OCG_STRUCTURE",
+        f"Unsupported OCG container type {val_type!r}.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +235,7 @@ def _resolve_hidden_ocg_xrefs(
         cfg_refs = _parse_xref_refs_from_container(
             doc, cfg_type, cfg_val, max_pdf_object_depth=max_pdf_object_depth
         )
-        if cfg_refs or cfg_type == "xref":
+        if cfg_refs:
             raise UnsupportedPdfStructureError(
                 "UNSUPPORTED_OCG_STRUCTURE",
                 "PDF contains /OCProperties/Configs alternative layer configurations.",
@@ -406,8 +421,9 @@ def _delete_xobject_entry_from_owner(
     raw_src = doc.xref_object(target_owner, compressed=False).strip()
     if not raw_src.startswith("<<"):
         return
+    old_parsed = PdfObjectParser(raw_src, max_depth=max_pdf_object_depth).parse_value()
     parsed = PdfObjectParser(raw_src, max_depth=max_pdf_object_depth).parse_value()
-    if not isinstance(parsed, PdfDictObj):
+    if not isinstance(old_parsed, PdfDictObj) or not isinstance(parsed, PdfDictObj):
         return
 
     if xobj_xref is not None:
@@ -431,11 +447,11 @@ def _delete_xobject_entry_from_owner(
     new_entries = [
         (k, v)
         for k, v in dict_to_edit.entries
-        if decode_pdf_name(k).lstrip("/") != target_res_name
+        if strip_pdf_name_slash(decode_pdf_name(k)) != target_res_name
     ]
     if len(new_entries) != len(dict_to_edit.entries):
         dict_to_edit.entries = new_entries
-        doc.update_object(target_owner, serialize_pdf_obj(parsed))
+        write_pdf_dict_object(doc, target_owner, old_parsed, parsed)
 
 
 def _remove_ocg_props_from_owner(
@@ -459,8 +475,9 @@ def _remove_ocg_props_from_owner(
     raw_src = doc.xref_object(target_owner, compressed=False).strip()
     if not raw_src.startswith("<<"):
         return
+    old_parsed = PdfObjectParser(raw_src, max_depth=max_pdf_object_depth).parse_value()
     parsed = PdfObjectParser(raw_src, max_depth=max_pdf_object_depth).parse_value()
-    if not isinstance(parsed, PdfDictObj):
+    if not isinstance(old_parsed, PdfDictObj) or not isinstance(parsed, PdfDictObj):
         return
 
     if props_xref is not None:
@@ -484,11 +501,11 @@ def _remove_ocg_props_from_owner(
     kept = [
         (k, v)
         for k, v in dict_to_edit.entries
-        if decode_pdf_name(k).lstrip("/") not in ocg_prop_names
+        if strip_pdf_name_slash(decode_pdf_name(k)) not in ocg_prop_names
     ]
     if len(kept) != len(dict_to_edit.entries):
         dict_to_edit.entries = kept
-        doc.update_object(target_owner, serialize_pdf_obj(parsed))
+        write_pdf_dict_object(doc, target_owner, old_parsed, parsed)
 
 
 def _strip_ocg_across_stream_sequence(
@@ -547,11 +564,11 @@ def _strip_ocg_across_stream_sequence(
             prop_name: Optional[str] = None
 
             if prop_tok.kind == "name":
-                prop_name = prop_tok.decoded_name.lstrip("/")
+                prop_name = strip_pdf_name_slash(prop_tok.decoded_name)
                 if flat_sig[f_pos - 2][2].kind == "name":
                     tag_f_pos = f_pos - 2
             elif prop_tok.kind == "delim" and prop_tok.raw == b">>":
-                # Walk backwards inside flat_sig to matching <<
+                # Walk backwards inside flat_sig to matching << (even across consecutive streams)
                 depth = 0
                 scan = f_pos - 1
                 while scan >= 0:
@@ -570,6 +587,29 @@ def _strip_ocg_across_stream_sequence(
                         inline_dict_src = b"".join(
                             tk.raw for tk in tokenized[d_start_s][d_start_t : prop_t + 1]
                         ).decode("latin-1")
+                    elif d_start_s < prop_s:
+                        dict_chunks = [
+                            b"".join(tk.raw for tk in tokenized[d_start_s][d_start_t:])
+                        ]
+                        for mid_s in range(d_start_s + 1, prop_s):
+                            dict_chunks.append(
+                                b"".join(tk.raw for tk in tokenized[mid_s])
+                            )
+                        dict_chunks.append(
+                            b"".join(tk.raw for tk in tokenized[prop_s][: prop_t + 1])
+                        )
+                        inline_dict_src = b" ".join(dict_chunks).decode("latin-1")
+                elif depth != 0:
+                    raise UnsupportedPdfStructureError(
+                        "UNSUPPORTED_OCG_STRUCTURE",
+                        "Malformed or unbalanced inline dictionary before BDC/DP operator.",
+                    )
+            else:
+                if flat_sig[f_pos - 2][2].kind == "name" and flat_sig[f_pos - 2][2].decoded_name == "/OC":
+                    raise UnsupportedPdfStructureError(
+                        "UNSUPPORTED_OCG_STRUCTURE",
+                        "Unsupported /OC marked-content property operand.",
+                    )
 
             mode: Optional[str] = None
             if tag_f_pos is not None and flat_sig[tag_f_pos][2].decoded_name == "/OC":
@@ -588,6 +628,11 @@ def _strip_ocg_across_stream_sequence(
                     )
                     if mode == "visible":
                         mode = "oc_strip"
+                if mode is None:
+                    raise UnsupportedPdfStructureError(
+                        "UNSUPPORTED_OCG_STRUCTURE",
+                        "Unresolved or unsupported /OC marked-content dictionary/property.",
+                    )
 
             tag_s, tag_t, _ = flat_sig[tag_f_pos] if tag_f_pos is not None else (s_idx, t_idx, tok)
             if op_is_dp:
@@ -643,6 +688,13 @@ def _strip_ocg_across_stream_sequence(
     return rebuilt_streams, hidden_blocks_removed, mc_ops_stripped
 
 
+def _is_tiling_pattern_xref(doc: pymupdf.Document, xref: int) -> bool:
+    if not doc.xref_is_stream(xref):
+        return False
+    pt_t, pt_v = doc.xref_get_key(xref, "PatternType")
+    return pt_t == "int" and pt_v.strip() == "1"
+
+
 def _sanitize_ocgs_pre_redaction(
     doc: pymupdf.Document,
     stats: SanitizationStats,
@@ -674,119 +726,140 @@ def _sanitize_ocgs_pre_redaction(
                     visible_xobj_xrefs.add(xref)
                     doc.xref_set_key(xref, "OC", "null")
 
-    # Traverse pages AND Form XObjects inheriting outer Properties & hidden XObject context
+    # Traverse pages, Form XObjects, AND Tiling Pattern (/PatternType 1) streams
     # Format: (page_idx_or_none, owner_xref, inherited_props_maps, inherited_hidden_xobj_names)
     queue: List[Tuple[Optional[int], int, Dict[str, str], Set[str]]] = [
         (i, doc[i].xref, {}, set()) for i in range(doc.page_count)
     ]
     visited_owners: Set[Tuple[int, Tuple[Tuple[str, str], ...], Tuple[str, ...]]] = set()
-    still_referenced_hidden_xrefs: Set[int] = set()
+    visited_owner_xrefs: Set[int] = set()
 
-    while queue:
-        page_idx, owner_xref, inherited_props, inherited_hidden_xobjs = queue.pop(0)
-        ctx_key = (
-            owner_xref,
-            tuple(sorted(inherited_props.items())),
-            tuple(sorted(inherited_hidden_xobjs)),
-        )
-        if ctx_key in visited_owners:
-            continue
-        visited_owners.add(ctx_key)
+    def _drain_owner_queue() -> None:
+        while queue:
+            page_idx, owner_xref, inherited_props, inherited_hidden_xobjs = queue.pop(0)
+            ctx_key = (
+                owner_xref,
+                tuple(sorted(inherited_props.items())),
+                tuple(sorted(inherited_hidden_xobjs)),
+            )
+            if ctx_key in visited_owners:
+                continue
+            visited_owners.add(ctx_key)
+            visited_owner_xrefs.add(owner_xref)
 
-        local_hidden_props: Set[str] = set()
-        local_all_ocg_props: Set[str] = set()
-        local_prop_statuses: Dict[str, str] = {}
+            local_all_ocg_props: Set[str] = set()
+            local_prop_statuses: Dict[str, str] = {}
 
-        pt, _ = doc.xref_get_key(owner_xref, "Resources/Properties")
-        if pt in ("dict", "xref"):
-            for pname in read_subdict_keys(
-                doc, owner_xref, "Resources/Properties", max_depth=max_pdf_object_depth
-            ):
-                vt, vv = doc.xref_get_key(owner_xref, f"Resources/Properties/{pname}")
-                status = _classify_oc_key_value(
+            pt, _ = doc.xref_get_key(owner_xref, "Resources/Properties")
+            if pt in ("dict", "xref"):
+                for pname, vt, vv in read_subdict_entries(
+                    doc, owner_xref, "Resources/Properties", max_depth=max_pdf_object_depth
+                ):
+                    status = _classify_oc_key_value(
+                        doc,
+                        vt,
+                        vv,
+                        hidden_ocgs=hidden_ocgs,
+                        max_pdf_object_depth=max_pdf_object_depth,
+                    )
+                    if status is not None:
+                        local_all_ocg_props.add(pname)
+                        local_prop_statuses[pname] = status
+
+            # Merge inherited properties (local overrides parent)
+            merged_statuses = dict(inherited_props)
+            merged_statuses.update(local_prop_statuses)
+            all_ocg_props = {k for k, v in merged_statuses.items() if v in ("hidden", "visible")}
+            hidden_props = {k for k, v in merged_statuses.items() if v == "hidden"}
+
+            local_hidden_xobj_names: Set[str] = set()
+            child_content_owners: List[int] = []
+            xt, _ = doc.xref_get_key(owner_xref, "Resources/XObject")
+            if xt in ("dict", "xref"):
+                for xname, vt, vv in read_subdict_entries(
+                    doc, owner_xref, "Resources/XObject", max_depth=max_pdf_object_depth
+                ):
+                    xref_num = _parse_xref_ref_val(vt, vv)
+                    if xref_num in hidden_xobj_xrefs:
+                        local_hidden_xobj_names.add(xname)
+                    elif xref_num is not None:
+                        sub_t, sub_v = doc.xref_get_key(xref_num, "Subtype")
+                        if sub_t == "name" and decode_pdf_name(sub_v.strip()) == "/Form":
+                            child_content_owners.append(xref_num)
+
+            pat_t, _ = doc.xref_get_key(owner_xref, "Resources/Pattern")
+            if pat_t in ("dict", "xref"):
+                for _, vt, vv in read_subdict_entries(
+                    doc, owner_xref, "Resources/Pattern", max_depth=max_pdf_object_depth
+                ):
+                    pat_xref = _parse_xref_ref_val(vt, vv)
+                    if pat_xref is not None and _is_tiling_pattern_xref(doc, pat_xref):
+                        child_content_owners.append(pat_xref)
+
+            effective_hidden_xobjs = inherited_hidden_xobjs | local_hidden_xobj_names
+            for child_xref in child_content_owners:
+                queue.append((None, child_xref, merged_statuses, effective_hidden_xobjs))
+
+            stream_xrefs = (
+                [int(x) for x in doc[page_idx].get_contents() if int(x) > 0]
+                if page_idx is not None
+                else ([owner_xref] if doc.xref_is_stream(owner_xref) else [])
+            )
+            stream_pairs: List[Tuple[int, bytes]] = []
+            for sx in stream_xrefs:
+                raw_bytes = doc.xref_stream(sx) or b""
+                stream_pairs.append((sx, raw_bytes))
+
+            if stream_pairs:
+                rebuilt_list, h_cnt, mc_cnt = _strip_ocg_across_stream_sequence(
                     doc,
-                    vt,
-                    vv,
+                    stream_pairs,
+                    hidden_props=hidden_props,
+                    all_ocg_props=all_ocg_props,
+                    hidden_xobj_names=effective_hidden_xobjs,
                     hidden_ocgs=hidden_ocgs,
                     max_pdf_object_depth=max_pdf_object_depth,
                 )
-                if status is not None:
-                    local_all_ocg_props.add(pname)
-                    local_prop_statuses[pname] = status
-                    if status == "hidden":
-                        local_hidden_props.add(pname)
+                stats.stripped_hidden_ocg_blocks += h_cnt
+                stats.stripped_marked_content_ops += mc_cnt
 
-        # Merge inherited properties (local overrides parent)
-        merged_statuses = dict(inherited_props)
-        merged_statuses.update(local_prop_statuses)
-        all_ocg_props = {k for k, v in merged_statuses.items() if v in ("hidden", "visible")}
-        hidden_props = {k for k, v in merged_statuses.items() if v == "hidden"}
+                for (sx, orig_b), new_b in zip(stream_pairs, rebuilt_list):
+                    if new_b != orig_b:
+                        doc.update_stream(sx, new_b, new=False)
+                        stats.sanitized_streams += 1
 
-        local_hidden_xobj_names: Set[str] = set()
-        child_forms: List[int] = []
-        xt, _ = doc.xref_get_key(owner_xref, "Resources/XObject")
-        if xt in ("dict", "xref"):
-            for xname in read_subdict_keys(
-                doc, owner_xref, "Resources/XObject", max_depth=max_pdf_object_depth
-            ):
-                vt, vv = doc.xref_get_key(owner_xref, f"Resources/XObject/{xname}")
-                xref_num = _parse_xref_ref_val(vt, vv)
-                if xref_num in hidden_xobj_xrefs:
-                    local_hidden_xobj_names.add(xname)
-                elif xref_num is not None:
-                    sub_t, sub_v = doc.xref_get_key(xref_num, "Subtype")
-                    if sub_t == "name" and decode_pdf_name(sub_v.strip()) == "/Form":
-                        child_forms.append(xref_num)
+            for hname in local_hidden_xobj_names:
+                _delete_xobject_entry_from_owner(
+                    doc, owner_xref, hname, max_pdf_object_depth=max_pdf_object_depth
+                )
+                stats.removed_hidden_xobjects += 1
 
-        effective_hidden_xobjs = inherited_hidden_xobjs | local_hidden_xobj_names
-        for cf_xref in child_forms:
-            queue.append((None, cf_xref, merged_statuses, effective_hidden_xobjs))
+            if local_all_ocg_props:
+                _remove_ocg_props_from_owner(
+                    doc,
+                    owner_xref,
+                    local_all_ocg_props,
+                    max_pdf_object_depth=max_pdf_object_depth,
+                )
 
-        stream_xrefs = (
-            [int(x) for x in doc[page_idx].get_contents() if int(x) > 0]
-            if page_idx is not None
-            else ([owner_xref] if doc.xref_is_stream(owner_xref) else [])
-        )
-        stream_pairs: List[Tuple[int, bytes]] = []
-        for sx in stream_xrefs:
-            raw_bytes = doc.xref_stream(sx) or b""
-            stream_pairs.append((sx, raw_bytes))
+    _drain_owner_queue()
 
-        if stream_pairs:
-            rebuilt_list, h_cnt, mc_cnt = _strip_ocg_across_stream_sequence(
-                doc,
-                stream_pairs,
-                hidden_props=hidden_props,
-                all_ocg_props=all_ocg_props,
-                hidden_xobj_names=effective_hidden_xobjs,
-                hidden_ocgs=hidden_ocgs,
-                max_pdf_object_depth=max_pdf_object_depth,
-            )
-            stats.stripped_hidden_ocg_blocks += h_cnt
-            stats.stripped_marked_content_ops += mc_cnt
-
-            for (sx, orig_b), new_b in zip(stream_pairs, rebuilt_list):
-                if new_b != orig_b:
-                    doc.update_stream(sx, new_b, new=False)
-                    stats.sanitized_streams += 1
-
-        for hname in local_hidden_xobj_names:
-            _delete_xobject_entry_from_owner(
-                doc, owner_xref, hname, max_pdf_object_depth=max_pdf_object_depth
-            )
-            stats.removed_hidden_xobjects += 1
-
-        if local_all_ocg_props:
-            _remove_ocg_props_from_owner(
-                doc,
-                owner_xref,
-                local_all_ocg_props,
-                max_pdf_object_depth=max_pdf_object_depth,
-            )
+    # Also sanitize any unvisited Form XObjects or Tiling Pattern streams (e.g. indirect/orphan)
+    for xref in range(1, doc.xref_length()):
+        if xref in visited_owner_xrefs or (xref in hidden_xobj_xrefs and xref not in visible_xobj_xrefs):
+            continue
+        if not doc.xref_is_stream(xref):
+            continue
+        sub_t, sub_v = doc.xref_get_key(xref, "Subtype")
+        is_form = sub_t == "name" and decode_pdf_name(sub_v.strip()) == "/Form"
+        if is_form or _is_tiling_pattern_xref(doc, xref):
+            queue.append((None, xref, {}, set()))
+    if queue:
+        _drain_owner_queue()
 
     # Clear stream & dict payload of removed hidden Image/Form XObjects
     for hx in hidden_xobj_xrefs:
-        if hx not in visible_xobj_xrefs and hx not in still_referenced_hidden_xrefs:
+        if hx not in visible_xobj_xrefs:
             if doc.xref_is_stream(hx):
                 doc.update_stream(hx, b"", new=False)
             doc.update_object(hx, "<< >>")
@@ -798,8 +871,9 @@ def _sanitize_ocgs_pre_redaction(
     if ocp_t != "null":
         doc.xref_set_key(cat, "OCProperties", "null")
     for ocg_x in all_ocgs:
-        if not doc.xref_is_stream(ocg_x):
-            doc.update_object(ocg_x, "<< >>")
+        if doc.xref_is_stream(ocg_x):
+            doc.update_stream(ocg_x, b"", new=False)
+        doc.update_object(ocg_x, "<< >>")
 
 
 def sanitize_pre_redaction(
@@ -944,22 +1018,12 @@ def _scrub_ast_value(
     role: str = "generic",
     is_catalog_names: bool = False,
 ) -> Tuple[Any, bool]:
-    """Role-aware recursive key stripping (`generic` vs `resource_map`/`charprocs_map`/`properties_map`)."""
+    """Role-aware recursive key stripping (`generic`, `resources_dict`, `resource_map`, `properties_map`, `charprocs_map`)."""
     if isinstance(val, PdfDictObj):
         changed = False
         new_entries: List[Tuple[str, Any]] = []
 
-        if role in ("resource_map", "charprocs_map"):
-            for raw_k, child_v in val.entries:
-                dec_k = decode_pdf_name(raw_k)
-                next_role = "properties_map" if dec_k == "/Properties" else "generic"
-                cleaned_v, v_changed = _scrub_ast_value(child_v, role=next_role)
-                if v_changed:
-                    changed = True
-                new_entries.append((raw_k, cleaned_v))
-            return PdfDictObj(new_entries), changed
-
-        if role == "properties_map":
+        if role in ("resource_map", "properties_map", "charprocs_map"):
             for raw_k, child_v in val.entries:
                 cleaned_v, v_changed = _scrub_ast_value(child_v, role="generic")
                 if v_changed:
@@ -967,7 +1031,7 @@ def _scrub_ast_value(
                 new_entries.append((raw_k, cleaned_v))
             return PdfDictObj(new_entries), changed
 
-        # Generic PDF dictionary: strip forbidden keys (with #XX decoding)
+        # `generic` or `resources_dict`: strip forbidden keys (with #XX decoding)
         type_atom = next(
             (v for k, v in val.entries if decode_pdf_name(k) == "/Type" and isinstance(v, PdfRawAtom)),
             None,
@@ -982,11 +1046,11 @@ def _scrub_ast_value(
             if dec_k in _FORBIDDEN_GENERIC_KEYS:
                 changed = True
                 continue
-            if dec_k == "/Properties":
-                cleaned_v, v_changed = _scrub_ast_value(child_v, role="properties_map")
+            if dec_k == "/Resources":
+                cleaned_v, v_changed = _scrub_ast_value(child_v, role="resources_dict")
             elif dec_k == "/CharProcs":
                 cleaned_v, v_changed = _scrub_ast_value(child_v, role="charprocs_map")
-            elif dec_k in _RESOURCE_MAP_CATEGORIES:
+            elif role == "resources_dict" and dec_k in _RESOURCE_MAP_CATEGORIES:
                 child_role = "properties_map" if dec_k == "/Properties" else "resource_map"
                 cleaned_v, v_changed = _scrub_ast_value(child_v, role=child_role)
             else:
@@ -1020,23 +1084,28 @@ def _collect_special_indirect_roles(
     doc: pymupdf.Document,
     *,
     max_pdf_object_depth: int,
-) -> Tuple[Optional[int], Set[int], Set[int], Set[int]]:
-    """Identify Catalog `/Names` xref plus indirect `resource_map`, `properties_map`, `charprocs_map` xrefs."""
+) -> Tuple[Optional[int], Set[int], Set[int], Set[int], Set[int]]:
+    """Identify Catalog `/Names`, `resources_dict`, `resource_map`, `properties_map`, and `charprocs_map` xrefs."""
     cat = doc.pdf_catalog()
     nt, nv = doc.xref_get_key(cat, "Names")
     catalog_names_xref = _parse_xref_ref_val(nt, nv)
 
+    resources_dict_xrefs: Set[int] = set()
     resource_map_xrefs: Set[int] = set()
     properties_map_xrefs: Set[int] = set()
     charprocs_map_xrefs: Set[int] = set()
 
     def _inspect_resources_holder(holder_xref: int) -> None:
         rt, rv = doc.xref_get_key(holder_xref, "Resources")
+        if rt == "null":
+            return
         res_xref = _parse_xref_ref_val(rt, rv)
+        if res_xref is not None:
+            resources_dict_xrefs.add(res_xref)
         res_target = res_xref if res_xref is not None else holder_xref
         prefix = "" if res_xref is not None else "Resources/"
         for cat_key in _RESOURCE_MAP_CATEGORIES:
-            cat_name = cat_key.lstrip("/")
+            cat_name = strip_pdf_name_slash(cat_key)
             vt, vv = doc.xref_get_key(res_target, f"{prefix}{cat_name}")
             ref = _parse_xref_ref_val(vt, vv)
             if ref is not None:
@@ -1055,7 +1124,13 @@ def _collect_special_indirect_roles(
         if cp_ref is not None:
             charprocs_map_xrefs.add(cp_ref)
 
-    return catalog_names_xref, resource_map_xrefs, properties_map_xrefs, charprocs_map_xrefs
+    return (
+        catalog_names_xref,
+        resources_dict_xrefs,
+        resource_map_xrefs,
+        properties_map_xrefs,
+        charprocs_map_xrefs,
+    )
 
 
 def _is_forbidden_indirect_object(parsed: PdfDictObj) -> bool:
@@ -1097,15 +1172,13 @@ def _sanitize_all_content_bearing_streams(doc: pymupdf.Document, stats: Sanitiza
 
     # 2. Form XObjects, Tiling Patterns (/PatternType 1), and Type 3 /CharProcs glyph streams
     for xref in range(1, doc.xref_length()):
+        cpt, _ = doc.xref_get_key(xref, "CharProcs")
+        if cpt in ("dict", "xref"):
+            for _, gt, gv in read_subdict_entries(doc, xref, "CharProcs"):
+                gref = _parse_xref_ref_val(gt, gv)
+                if gref is not None and doc.xref_is_stream(gref):
+                    seen_streams.add(gref)
         if not doc.xref_is_stream(xref):
-            # Also collect referenced CharProcs glyph streams from Font dicts
-            cpt, _ = doc.xref_get_key(xref, "CharProcs")
-            if cpt in ("dict", "xref"):
-                for gname in read_subdict_keys(doc, xref, "CharProcs"):
-                    gt, gv = doc.xref_get_key(xref, f"CharProcs/{gname}")
-                    gref = _parse_xref_ref_val(gt, gv)
-                    if gref is not None and doc.xref_is_stream(gref):
-                        seen_streams.add(gref)
             continue
 
         sub_t, sub_v = doc.xref_get_key(xref, "Subtype")
@@ -1185,6 +1258,7 @@ def sanitize_hidden_data(
     # 6. Collect role hints before role-aware indirect-object & array sweep
     (
         catalog_names_xref,
+        resources_dict_xrefs,
         resource_map_xrefs,
         properties_map_xrefs,
         charprocs_map_xrefs,
@@ -1222,7 +1296,9 @@ def sanitize_hidden_data(
             stats.sanitized_indirect_objects += 1
             continue
 
-        if xref in charprocs_map_xrefs:
+        if xref in resources_dict_xrefs:
+            role = "resources_dict"
+        elif xref in charprocs_map_xrefs:
             role = "charprocs_map"
         elif xref in properties_map_xrefs:
             role = "properties_map"
@@ -1237,7 +1313,7 @@ def sanitize_hidden_data(
             is_catalog_names=(catalog_names_xref is not None and xref == catalog_names_xref),
         )
         if changed:
-            doc.update_object(xref, serialize_pdf_obj(cleaned))
+            write_pdf_dict_object(doc, xref, parsed, cleaned)
             stats.sanitized_indirect_objects += 1
 
     # If indirect /Catalog/Names became empty << >>, detach it cleanly from Catalog

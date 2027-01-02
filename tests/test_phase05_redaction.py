@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from typing import Dict, List
 from unittest import mock
@@ -17,12 +18,13 @@ import pdfplumber
 import pikepdf
 import pymupdf
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 from pydantic import ValidationError
 
 from app.contracts.api import LockedRevisionDTO, ReviewPageDTO, ReviewRegionDTO
 from app.contracts.geometry import VisualRect
 from app.redaction import (
+    DecouplingStats,
     PageDimensionContract,
     RedactionRegionInput,
     RedactionRequest,
@@ -35,6 +37,9 @@ from app.redaction import (
     redact_pdf,
     validate_redaction_plan,
 )
+from app.redaction.engine import _redact_page_image_masks, _stream_hash_and_check_clean_eof
+from app.redaction.xobject_decoupler import _CloneBudget
+from app.verification.image_check import verify_image_redaction
 from app.verification.models import RedactionTarget
 from app.verification.structure_check import verify_pdf_structure
 from app.verification.text_check import (
@@ -1304,3 +1309,799 @@ def test_nested_shared_form_xobject_inline_resources_preserves_unredacted_page(t
         assert "NESTED-FORM-SECRET-999" in p2_text
     finally:
         doc.close()
+
+
+class TestPr48ReviewBlockingRegressions:
+    """Targeted regression suite for all PR #48 blocking & important review findings."""
+
+    def test_stream_objects_with_forbidden_keys_preserve_streams_after_sanitization(
+        self, tmp_path: Path
+    ):
+        """Image, Form, Pattern, and Font/ToUnicode streams with forbidden keys keep stream bytes intact."""
+        in_pdf = tmp_path / "streams_forbidden_keys.pdf"
+        out_pdf = tmp_path / "streams_forbidden_keys_out.pdf"
+
+        rgb_arr = np.full((40, 80, 3), (210, 65, 35), dtype=np.uint8)
+        tounicode_cmap = (
+            b"/CIDInit /ProcSet findresource begin\n"
+            b"12 dict begin\nbegincmap\n"
+            b"/CMapName /Custom-UTF16 def\n/CMapType 2 def\n"
+            b"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+            b"1 beginbfchar\n<41> <0041>\nendbfchar\n"
+            b"endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+        )
+
+        with pikepdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(500, 500))
+            xmp_meta = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    b"<x:xmpmeta>STREAM_METADATA_SECRET</x:xmpmeta>",
+                    Type=pikepdf.Name("/Metadata"),
+                    Subtype=pikepdf.Name("/XML"),
+                )
+            )
+
+            # 1. Image XObject stream carrying /Metadata, /PieceInfo, /Alternates, /StructParents, and #2F key
+            alt_img = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    zlib.compress(np.zeros((10, 10, 3), dtype=np.uint8).tobytes()),
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Image"),
+                    Width=10,
+                    Height=10,
+                    ColorSpace=pikepdf.Name("/DeviceRGB"),
+                    BitsPerComponent=8,
+                    Filter=pikepdf.Name("/FlateDecode"),
+                )
+            )
+            img_stream = pikepdf.Stream(
+                pdf,
+                zlib.compress(rgb_arr.tobytes()),
+                Type=pikepdf.Name("/XObject"),
+                Subtype=pikepdf.Name("/Image"),
+                Width=80,
+                Height=40,
+                ColorSpace=pikepdf.Name("/DeviceRGB"),
+                BitsPerComponent=8,
+                Filter=pikepdf.Name("/FlateDecode"),
+                Metadata=xmp_meta,
+                PieceInfo=pikepdf.Dictionary(Private="IMG_PIECEINFO_SECRET"),
+                Alternates=pikepdf.Array([pikepdf.Dictionary(Image=alt_img)]),
+                StructParents=4,
+            )
+            img_stream.stream_dict[pikepdf.Name("/Custom/Slash")] = pikepdf.Dictionary(
+                JS="app.alert('IMG_SLASH_SECRET')"
+            )
+            img_ind = pdf.make_indirect(img_stream)
+
+            # 2. Font with /ToUnicode stream carrying /Metadata & /PieceInfo
+            cmap_stream = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    tounicode_cmap,
+                    Metadata=xmp_meta,
+                    PieceInfo=pikepdf.Dictionary(Private="FONT_CMAP_SECRET"),
+                )
+            )
+            font = pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name("/Font"),
+                    Subtype=pikepdf.Name("/Type1"),
+                    BaseFont=pikepdf.Name("/Helvetica"),
+                    ToUnicode=cmap_stream,
+                )
+            )
+
+            # 3. Form XObject stream carrying /Metadata, /PieceInfo, /StructParents, and inline /Resources hazard
+            form_ind = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    b"BT /F1 12 Tf 20 350 Td (FORM_STREAM_SURVIVED_OK) Tj ET\n",
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Form"),
+                    BBox=pikepdf.Array([0, 0, 400, 450]),
+                    Metadata=xmp_meta,
+                    PieceInfo=pikepdf.Dictionary(Private="FORM_PIECEINFO_SECRET"),
+                    StructParents=7,
+                    Resources=pikepdf.Dictionary(
+                        Font=pikepdf.Dictionary(F1=font),
+                        PieceInfo=pikepdf.Dictionary(Private="INLINE_RES_SECRET"),
+                    ),
+                )
+            )
+
+            # 4. Tiling Pattern (/PatternType 1) stream carrying /Metadata, /PieceInfo, and inline /Resources hazard
+            pat_ind = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    b"0.1 0.7 0.2 rg 0 0 10 10 re f\n",
+                    Type=pikepdf.Name("/Pattern"),
+                    PatternType=1,
+                    PaintType=1,
+                    TilingType=1,
+                    BBox=pikepdf.Array([0, 0, 10, 10]),
+                    XStep=10,
+                    YStep=10,
+                    Metadata=xmp_meta,
+                    PieceInfo=pikepdf.Dictionary(Private="PAT_PIECEINFO_SECRET"),
+                    Resources=pikepdf.Dictionary(
+                        PieceInfo=pikepdf.Dictionary(Private="PAT_RES_SECRET"),
+                    ),
+                )
+            )
+
+            page.obj["/Resources"] = pikepdf.Dictionary(
+                Font=pikepdf.Dictionary(F1=font),
+                XObject=pikepdf.Dictionary(Im0=img_ind, Fm0=form_ind),
+                Pattern=pikepdf.Dictionary(Pat0=pat_ind),
+            )
+            page.obj["/Contents"] = pdf.make_stream(
+                b"q 80 0 0 40 40 400 cm /Im0 Do Q\n"
+                b"/Fm0 Do\n"
+                b"/Pattern cs /Pat0 scn 40 200 50 50 re f\n"
+                b"BT /F1 12 Tf 40 120 Td (A) Tj ET\n"
+            )
+            pdf.save(str(in_pdf))
+
+        redact_pdf(
+            input_pdf=in_pdf,
+            output_pdf=out_pdf,
+            request=RedactionRequest(
+                document_id="doc-stream-preserve",
+                revision_id="rev-1",
+                revision_no=1,
+                revision_status="LOCKED",
+                regions=[],
+            ),
+        )
+
+        _assert_passes_ver01_and_ver03(out_pdf, [])
+        raw_out = out_pdf.read_bytes()
+        assert b"IMG_PIECEINFO_SECRET" not in raw_out
+        assert b"FORM_PIECEINFO_SECRET" not in raw_out
+        assert b"PAT_PIECEINFO_SECRET" not in raw_out
+        assert b"FONT_CMAP_SECRET" not in raw_out
+        assert b"IMG_SLASH_SECRET" not in raw_out
+
+        # Verify Image, Form, Pattern, and Font ToUnicode streams are ALL intact streams
+        d_out = pymupdf.open(str(out_pdf))
+        try:
+            assert "FORM_STREAM_SURVIVED_OK" in d_out[0].get_text("text")
+            imgs = d_out[0].get_images(full=True)
+            assert len(imgs) == 1
+            pix = pymupdf.Pixmap(d_out, imgs[0][0])
+            arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+            assert (pix.width, pix.height) == (80, 40)
+            assert np.all(arr[:, :, 0] == 210) and np.all(arr[:, :, 1] == 65)
+        finally:
+            d_out.close()
+
+        with pikepdf.open(str(out_pdf)) as p_out:
+            p0_res = p_out.pages[0].obj["/Resources"]
+            pat_obj = p0_res["/Pattern"]["/Pat0"]
+            assert isinstance(pat_obj, pikepdf.Stream)
+            assert b"re f" in bytes(pat_obj.read_bytes())
+            assert "/PieceInfo" not in pat_obj.stream_dict
+            assert "/Metadata" not in pat_obj.stream_dict
+            cmap_obj = p0_res["/Font"]["/F1"]["/ToUnicode"]
+            assert isinstance(cmap_obj, pikepdf.Stream)
+            assert b"beginbfchar" in bytes(cmap_obj.read_bytes())
+
+    def test_shared_form_xobject_inheriting_resources_with_per_page_ocg_visibility(
+        self, tmp_path: Path
+    ):
+        """Shared Form XObject omitting /Resources keeps Page 1 visible OCG and strips Page 2 hidden OCG."""
+        in_pdf = tmp_path / "shared_form_ocg_inherit.pdf"
+        out_pdf = tmp_path / "shared_form_ocg_inherit_out.pdf"
+
+        with pikepdf.new() as pdf:
+            ocg_on = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name("/OCG"), Name="VisLayer"))
+            ocg_off = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name("/OCG"), Name="HidLayer"))
+            pdf.Root["/OCProperties"] = pikepdf.Dictionary(
+                OCGs=pikepdf.Array([ocg_on, ocg_off]),
+                D=pikepdf.Dictionary(
+                    BaseState=pikepdf.Name("/ON"),
+                    ON=pikepdf.Array([ocg_on]),
+                    OFF=pikepdf.Array([ocg_off]),
+                ),
+            )
+            font = pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name("/Font"),
+                    Subtype=pikepdf.Name("/Type1"),
+                    BaseFont=pikepdf.Name("/Helvetica"),
+                )
+            )
+            # Nested child Form ALSO omitting /Resources (inherits /P1 & /F1 two levels up from Page!)
+            nested_child_form = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    b"/OC /P1 BDC BT /F1 12 Tf 40 300 Td (NESTED_INHERITED_OCG_TOKEN) Tj ET EMC\n",
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Form"),
+                    BBox=pikepdf.Array([0, 0, 400, 400]),
+                )
+            )
+            # Outer shared Form omitting /Resources completely (inherits /P1, /F1, and /FmChild from Page!)
+            shared_form = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    b"/OC /P1 BDC BT /F1 12 Tf 40 360 Td (SHARED_FORM_OCG_TOKEN) Tj ET EMC\n"
+                    b"/FmChild Do\n",
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Form"),
+                    BBox=pikepdf.Array([0, 0, 400, 400]),
+                )
+            )
+
+            p1 = pdf.add_blank_page(page_size=(500, 500))
+            p1.obj["/Resources"] = pikepdf.Dictionary(
+                Font=pikepdf.Dictionary(F1=font),
+                Properties=pikepdf.Dictionary(P1=ocg_on),
+                XObject=pikepdf.Dictionary(FmShared=shared_form, FmChild=nested_child_form),
+            )
+            p1.obj["/Contents"] = pdf.make_stream(
+                b"BT /F1 12 Tf 40 440 Td (P1_REDACT_ME) Tj ET\n/FmShared Do\n"
+            )
+
+            p2 = pdf.add_blank_page(page_size=(500, 500))
+            p2.obj["/Resources"] = pikepdf.Dictionary(
+                Font=pikepdf.Dictionary(F1=font),
+                Properties=pikepdf.Dictionary(P1=ocg_off),
+                XObject=pikepdf.Dictionary(FmShared=shared_form, FmChild=nested_child_form),
+            )
+            p2.obj["/Contents"] = pdf.make_stream(
+                b"BT /F1 12 Tf 40 440 Td (P2_SAFE_HEADER) Tj ET\n/FmShared Do\n"
+            )
+            pdf.save(str(in_pdf))
+
+        d_in = pymupdf.open(str(in_pdf))
+        r_p1 = d_in[0].search_for("P1_REDACT_ME")[0]
+        d_in.close()
+
+        target_rect = VisualRect(r_p1.x0, r_p1.y0, r_p1.x1, r_p1.y1)
+        redact_pdf(
+            input_pdf=in_pdf,
+            output_pdf=out_pdf,
+            request=RedactionRequest(
+                document_id="doc-shared-form-ocg",
+                revision_id="rev-1",
+                revision_no=1,
+                revision_status="LOCKED",
+                regions=[
+                    RedactionRegionInput(
+                        region_id="reg-p1",
+                        page_number=1,
+                        visual_rects=[list(target_rect.as_tuple())],
+                        status="ACCEPTED",
+                    )
+                ],
+            ),
+        )
+
+        d_out = pymupdf.open(str(out_pdf))
+        try:
+            p1_txt = d_out[0].get_text("text")
+            p2_txt = d_out[1].get_text("text")
+            assert "P1_REDACT_ME" not in p1_txt
+            assert "SHARED_FORM_OCG_TOKEN" in p1_txt
+            assert "NESTED_INHERITED_OCG_TOKEN" in p1_txt
+            assert "P2_SAFE_HEADER" in p2_txt
+            assert "SHARED_FORM_OCG_TOKEN" not in p2_txt
+            assert "NESTED_INHERITED_OCG_TOKEN" not in p2_txt
+        finally:
+            d_out.close()
+
+        _assert_passes_ver01_and_ver03(
+            out_pdf,
+            [RedactionTarget(region_id="reg-p1", page_number=1, rect=target_rect)],
+        )
+
+    def test_smask_and_explicit_mask_redacted_and_verified_by_ver02(self, tmp_path: Path):
+        """Redacting images with /SMask and explicit /Mask wipes target mask pixels (VER-02 == PASS)."""
+        # Part 1: Full end-to-end redact_pdf on shared multi-page PDF with /SMask AND explicit 1-bit /Mask
+        in_pdf = tmp_path / "smask_and_mask.pdf"
+        out_pdf = tmp_path / "smask_and_mask_out.pdf"
+
+        rgb = Image.new("RGB", (400, 200), color=(25, 130, 215))
+        smask_img = Image.new("L", (400, 200), color=255)
+        sdraw = ImageDraw.Draw(smask_img)
+        sdraw.rectangle([8, 8, 35, 35], fill=110)  # Preserved outside region
+        for x in range(60, 240, 10):
+            sdraw.line([(x, 80), (x, 140)], fill=15, width=3)  # Target alpha silhouette
+
+        mask_img = Image.new("1", (400, 200), color=1)
+        mdraw = ImageDraw.Draw(mask_img)
+        mdraw.rectangle([8, 8, 35, 35], fill=0)  # Preserved outside region
+        for x in range(60, 240, 10):
+            mdraw.line([(x, 80), (x, 140)], fill=0, width=3)  # Target 1-bit mask silhouette
+
+        with pikepdf.new() as pdf:
+            sm_stream = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    zlib.compress(smask_img.tobytes()),
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Image"),
+                    Width=400,
+                    Height=200,
+                    ColorSpace=pikepdf.Name("/DeviceGray"),
+                    BitsPerComponent=8,
+                    Filter=pikepdf.Name("/FlateDecode"),
+                )
+            )
+            im_smask = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    zlib.compress(rgb.tobytes()),
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Image"),
+                    Width=400,
+                    Height=200,
+                    ColorSpace=pikepdf.Name("/DeviceRGB"),
+                    BitsPerComponent=8,
+                    Filter=pikepdf.Name("/FlateDecode"),
+                    SMask=sm_stream,
+                )
+            )
+            mk_stream = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    zlib.compress(mask_img.tobytes()),
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Image"),
+                    Width=400,
+                    Height=200,
+                    ImageMask=True,
+                    BitsPerComponent=1,
+                    Filter=pikepdf.Name("/FlateDecode"),
+                )
+            )
+            im_mask = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    zlib.compress(rgb.tobytes()),
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Image"),
+                    Width=400,
+                    Height=200,
+                    ColorSpace=pikepdf.Name("/DeviceRGB"),
+                    BitsPerComponent=8,
+                    Filter=pikepdf.Name("/FlateDecode"),
+                    Mask=mk_stream,
+                )
+            )
+
+            for _ in range(2):
+                pg = pdf.add_blank_page(page_size=(612.0, 792.0))
+                pg.obj["/Resources"] = pikepdf.Dictionary(
+                    XObject=pikepdf.Dictionary(ImSm=im_smask, ImMk=im_mask)
+                )
+                pg.obj["/Contents"] = pdf.make_stream(
+                    b"q 400 0 0 200 50 450 cm /ImSm Do Q\n"
+                    b"q 400 0 0 200 50 150 cm /ImMk Do Q\n"
+                )
+            pdf.save(str(in_pdf))
+
+        t_smask = RedactionTarget(
+            region_id="r-smask",
+            page_number=1,
+            rect=VisualRect(100.0, 212.0, 300.0, 292.0),
+        )
+        t_mask = RedactionTarget(
+            region_id="r-mask",
+            page_number=1,
+            rect=VisualRect(100.0, 512.0, 300.0, 592.0),
+        )
+        redact_pdf(
+            input_pdf=in_pdf,
+            output_pdf=out_pdf,
+            request=RedactionRequest(
+                document_id="doc-masks-e2e",
+                revision_id="rev-1",
+                revision_no=1,
+                revision_status="LOCKED",
+                regions=[
+                    RedactionRegionInput(
+                        region_id="r-smask",
+                        page_number=1,
+                        visual_rects=[list(t_smask.rect.as_tuple())],
+                        status="ACCEPTED",
+                    ),
+                    RedactionRegionInput(
+                        region_id="r-mask",
+                        page_number=1,
+                        visual_rects=[list(t_mask.rect.as_tuple())],
+                        status="ACCEPTED",
+                    ),
+                ],
+            ),
+        )
+
+        ver02_e2e = verify_image_redaction(out_pdf, [t_smask, t_mask])
+        assert ver02_e2e.status == "PASS", f"VER-02 failed: {ver02_e2e.findings}"
+        _assert_passes_ver01_and_ver03(out_pdf, [t_smask, t_mask])
+
+        # Unredacted Page 2 must still fail VER-02 on those exact coordinates (proving decoupling!)
+        ver02_p2 = verify_image_redaction(
+            out_pdf,
+            [
+                RedactionTarget(region_id="p2-sm", page_number=2, rect=t_smask.rect),
+                RedactionTarget(region_id="p2-mk", page_number=2, rect=t_mask.rect),
+            ],
+        )
+        assert ver02_p2.status == "FAIL"
+
+        # Part 2: Direct mask-projection test when base RGB was already uniform (0,0,0) and
+        # attached /SMask + explicit 1-bit /Mask remain dirty (exercising _redact_page_image_masks directly)
+        dirty_pdf = tmp_path / "dirty_both_masks.pdf"
+        clean_pdf = tmp_path / "clean_both_masks.pdf"
+        black_rgb = Image.new("RGB", (400, 200), color=(0, 0, 0))
+        with pikepdf.new() as pdf2:
+            pg = pdf2.add_blank_page(page_size=(612.0, 792.0))
+            sm2 = pdf2.make_indirect(
+                pikepdf.Stream(
+                    pdf2,
+                    zlib.compress(smask_img.tobytes()),
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Image"),
+                    Width=400,
+                    Height=200,
+                    ColorSpace=pikepdf.Name("/DeviceGray"),
+                    BitsPerComponent=8,
+                    Filter=pikepdf.Name("/FlateDecode"),
+                )
+            )
+            mk2 = pdf2.make_indirect(
+                pikepdf.Stream(
+                    pdf2,
+                    zlib.compress(mask_img.tobytes()),
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Image"),
+                    Width=400,
+                    Height=200,
+                    ImageMask=True,
+                    BitsPerComponent=1,
+                    Filter=pikepdf.Name("/FlateDecode"),
+                )
+            )
+            im_sm2 = pdf2.make_indirect(
+                pikepdf.Stream(
+                    pdf2,
+                    zlib.compress(black_rgb.tobytes()),
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Image"),
+                    Width=400,
+                    Height=200,
+                    ColorSpace=pikepdf.Name("/DeviceRGB"),
+                    BitsPerComponent=8,
+                    Filter=pikepdf.Name("/FlateDecode"),
+                    SMask=sm2,
+                )
+            )
+            im_mk2 = pdf2.make_indirect(
+                pikepdf.Stream(
+                    pdf2,
+                    zlib.compress(black_rgb.tobytes()),
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Image"),
+                    Width=400,
+                    Height=200,
+                    ColorSpace=pikepdf.Name("/DeviceRGB"),
+                    BitsPerComponent=8,
+                    Filter=pikepdf.Name("/FlateDecode"),
+                    Mask=mk2,
+                )
+            )
+            pg.obj["/Resources"] = pikepdf.Dictionary(
+                XObject=pikepdf.Dictionary(ImSm=im_sm2, ImMk=im_mk2)
+            )
+            pg.obj["/Contents"] = pdf2.make_stream(
+                b"q 400 0 0 200 50 450 cm /ImSm Do Q\n"
+                b"q 0 0 0 rg 100 500 200 80 re f Q\n"
+                b"q 400 0 0 200 50 150 cm /ImMk Do Q\n"
+                b"q 0 0 0 rg 100 200 200 80 re f Q\n"
+            )
+            pdf2.save(str(dirty_pdf))
+
+        pre_res = verify_image_redaction(dirty_pdf, [t_smask, t_mask])
+        assert pre_res.status == "FAIL"
+        pre_cats = {f.category for f in pre_res.findings}
+        assert "SMASK_UNREDACTED_PIXELS" in pre_cats
+        assert "MASK_UNREDACTED_PIXELS" in pre_cats
+
+        d_fix = pymupdf.open(str(dirty_pdf))
+        try:
+            _redact_page_image_masks(
+                d_fix,
+                d_fix[0],
+                boxes=[
+                    ValidatedRedactionBox(1, t_smask.rect, ("r-smask",), "auto", False),
+                    ValidatedRedactionBox(1, t_mask.rect, ("r-mask",), "auto", False),
+                ],
+                rotation_deg=0,
+                user_unit=1.0,
+                protected_masks=set(),
+                claimed_mask_owners={},
+                budget=_CloneBudget(32),
+                stats=DecouplingStats(),
+                max_form_depth=10,
+                max_pdf_object_depth=64,
+            )
+            d_fix.save(str(clean_pdf), garbage=4, deflate=True, clean=True)
+        finally:
+            d_fix.close()
+
+        post_res = verify_image_redaction(clean_pdf, [t_smask, t_mask])
+        assert post_res.status == "PASS", f"Direct mask wipe failed VER-02: {post_res.findings}"
+        assert post_res.metadata["smasks_checked"] >= 1
+        assert post_res.metadata["masks_checked"] >= 1
+
+    def test_catalog_font_and_non_resources_maps_scrubbed_strictly_passing_ver03(
+        self, tmp_path: Path
+    ):
+        """/Catalog/Font << /ActualText (LEAK) /JS (...) >> is scrubbed while /Resources/Font stays intact."""
+        in_pdf = tmp_path / "catalog_font_leak.pdf"
+        out_pdf = tmp_path / "catalog_font_leak_out.pdf"
+
+        with pikepdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(400, 400))
+            real_font = pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name("/Font"),
+                    Subtype=pikepdf.Name("/Type1"),
+                    BaseFont=pikepdf.Name("/Helvetica"),
+                )
+            )
+            # Legitimate indirect /Resources with /Font keyed by /E and /AP
+            page.obj["/Resources"] = pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Font=pikepdf.Dictionary(E=real_font, AP=real_font),
+                )
+            )
+            page.obj["/Contents"] = pdf.make_stream(
+                b"BT /E 12 Tf 40 300 Td (SAFE_TEXT_IN_FONT_E) Tj ET\n"
+            )
+
+            # Adversarial non-/Resources /Font, /XObject, and /Properties under /Catalog and /Page
+            pdf.Root["/Font"] = pikepdf.Dictionary(
+                ActualText="CATALOG_FONT_ACTUALTEXT_LEAK",
+                JS="app.alert(1)",
+            )
+            pdf.Root["/Properties"] = pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Alt="CATALOG_PROPS_ALT_LEAK",
+                    OpenAction=pikepdf.Dictionary(S=pikepdf.Name("/JavaScript"), JS="evil()"),
+                )
+            )
+            page.obj["/XObject"] = pikepdf.Dictionary(
+                URI="https://evil.invalid/exfil",
+                PieceInfo=pikepdf.Dictionary(Private="PAGE_XOBJ_LEAK"),
+            )
+            pdf.save(str(in_pdf))
+
+        # Pre-redaction VER-03 must detect the Catalog/Font & Page/XObject leaks
+        pre_ver03 = verify_pdf_structure(in_pdf)
+        assert pre_ver03.status == "FAIL"
+
+        redact_pdf(
+            input_pdf=in_pdf,
+            output_pdf=out_pdf,
+            request=RedactionRequest(
+                document_id="doc-cat-font",
+                revision_id="rev-1",
+                revision_no=1,
+                revision_status="LOCKED",
+                regions=[],
+            ),
+        )
+
+        _assert_passes_ver01_and_ver03(out_pdf, [])
+        raw_out = out_pdf.read_bytes()
+        assert b"CATALOG_FONT_ACTUALTEXT_LEAK" not in raw_out
+        assert b"CATALOG_PROPS_ALT_LEAK" not in raw_out
+        assert b"PAGE_XOBJ_LEAK" not in raw_out
+
+        d_out = pymupdf.open(str(out_pdf))
+        try:
+            assert "SAFE_TEXT_IN_FONT_E" in d_out[0].get_text("text")
+        finally:
+            d_out.close()
+
+    def test_tiling_pattern_ocg_inline_configs_split_inline_oc_and_slash_escaped_names(
+        self, tmp_path: Path
+    ):
+        """Closes Tiling Pattern OCG, inline /Configs, split inline /OC BDC, and #2F resource bypasses."""
+        # 1. Inline dictionary inside /OCProperties/Configs fails closed with UNSUPPORTED_OCG_STRUCTURE
+        in_cfg = tmp_path / "inline_configs.pdf"
+        with pikepdf.new() as p_cfg:
+            p_cfg.add_blank_page(page_size=(300, 300))
+            ocg1 = p_cfg.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name("/OCG"), Name="L1"))
+            p_cfg.Root["/OCProperties"] = pikepdf.Dictionary(
+                OCGs=pikepdf.Array([ocg1]),
+                D=pikepdf.Dictionary(ON=pikepdf.Array([ocg1])),
+                Configs=pikepdf.Array([pikepdf.Dictionary(Name="AltConfig", ON=pikepdf.Array([ocg1]))]),
+            )
+            p_cfg.save(str(in_cfg))
+
+        with pytest.raises(UnsupportedPdfStructureError) as exc_cfg:
+            redact_pdf(
+                input_pdf=in_cfg,
+                output_pdf=tmp_path / "inline_configs_out.pdf",
+                request=RedactionRequest(
+                    document_id="doc-cfg",
+                    revision_id="rev-1",
+                    revision_no=1,
+                    revision_status="LOCKED",
+                    regions=[],
+                ),
+            )
+        assert exc_cfg.value.error_code == "UNSUPPORTED_OCG_STRUCTURE"
+
+        # 2. Tiling Pattern OCG + split-stream inline `/OC << ... >> BDC` + `#2F`-escaped resource names
+        in_all = tmp_path / "pattern_split_slash.pdf"
+        out_all = tmp_path / "pattern_split_slash_out.pdf"
+        with pikepdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(500, 500))
+            ocg_on = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name("/OCG"), Name="On"))
+            ocg_off = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name("/OCG"), Name="Off"))
+            pdf.Root["/OCProperties"] = pikepdf.Dictionary(
+                OCGs=pikepdf.Array([ocg_on, ocg_off]),
+                D=pikepdf.Dictionary(
+                    BaseState=pikepdf.Name("/ON"),
+                    ON=pikepdf.Array([ocg_on]),
+                    OFF=pikepdf.Array([ocg_off]),
+                ),
+            )
+            font = pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name("/Font"),
+                    Subtype=pikepdf.Name("/Type1"),
+                    BaseFont=pikepdf.Name("/Helvetica"),
+                )
+            )
+
+            # Tiling pattern with hidden OCG block + visible OCG block + #2F property name
+            pat_props = pikepdf.Dictionary()
+            pat_props[pikepdf.Name("/P/Hid")] = ocg_off
+            pat_props[pikepdf.Name("/P/Vis")] = ocg_on
+            tiling = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    b"/OC /P#2FHid BDC BT /F1 10 Tf 2 2 Td (PATTERN_OCG_HIDDEN_LEAK) Tj ET EMC\n"
+                    b"/OC /P#2FVis BDC 0 0 8 8 re f EMC\n",
+                    Type=pikepdf.Name("/Pattern"),
+                    PatternType=1,
+                    PaintType=1,
+                    TilingType=1,
+                    BBox=pikepdf.Array([0, 0, 20, 20]),
+                    XStep=20,
+                    YStep=20,
+                    Resources=pikepdf.Dictionary(
+                        Font=pikepdf.Dictionary(F1=font),
+                        Properties=pat_props,
+                    ),
+                )
+            )
+
+            # Form XObject referenced via `#2F`-escaped name `/Fm#2F1` invoked twice on same page!
+            slash_form = pdf.make_indirect(
+                pikepdf.Stream(
+                    pdf,
+                    b"BT /F1 12 Tf 4 10 Td (SLASH_FORM_CONTENT) Tj ET\n",
+                    Type=pikepdf.Name("/XObject"),
+                    Subtype=pikepdf.Name("/Form"),
+                    BBox=pikepdf.Array([0, 0, 250, 30]),
+                    Resources=pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=font)),
+                )
+            )
+            xobj_dict = pikepdf.Dictionary()
+            xobj_dict[pikepdf.Name("/Fm/1")] = slash_form
+
+            page.obj["/Resources"] = pikepdf.Dictionary(
+                Font=pikepdf.Dictionary(F1=font),
+                XObject=xobj_dict,
+                Pattern=pikepdf.Dictionary(Pat1=tiling),
+            )
+
+            # Split inline `/OC << /Type /OCMD /OCGs [ X 0 R ] >> BDC ... EMC` across two /Contents streams!
+            off_objnum = ocg_off.objgen[0]
+            s0 = pdf.make_stream(
+                b"/Pattern cs /Pat1 scn 10 10 40 40 re f\n"
+                b"q 1 0 0 1 40 420 cm /Fm#2F1 Do Q\n"
+                b"q 1 0 0 1 40 320 cm /Fm#2F1 Do Q\n"
+                + f"/OC << /Type /OCMD /OCGs [ {off_objnum} 0 R ] ".encode("latin-1")
+            )
+            s1 = pdf.make_stream(
+                b">> BDC BT /F1 12 Tf 40 220 Td (SPLIT_INLINE_OC_HIDDEN_SECRET) Tj ET EMC\n"
+            )
+            page.obj["/Contents"] = pikepdf.Array([s0, s1])
+            pdf.save(str(in_all))
+
+        # First /Fm#2F1 placement is at PDF y=[420..450] on 500pt page -> visual top-left y=[50..80]
+        target = VisualRect(40.0, 50.0, 240.0, 80.0)
+        redact_pdf(
+            input_pdf=in_all,
+            output_pdf=out_all,
+            request=RedactionRequest(
+                document_id="doc-pat-split-slash",
+                revision_id="rev-1",
+                revision_no=1,
+                revision_status="LOCKED",
+                regions=[
+                    RedactionRegionInput(
+                        region_id="r-slash",
+                        page_number=1,
+                        visual_rects=[list(target.as_tuple())],
+                        status="ACCEPTED",
+                    )
+                ],
+            ),
+        )
+
+        _assert_passes_ver01_and_ver03(
+            out_all,
+            [RedactionTarget(region_id="r-slash", page_number=1, rect=target)],
+        )
+        raw_out = out_all.read_bytes()
+        assert b"PATTERN_OCG_HIDDEN_LEAK" not in raw_out
+        assert b"SPLIT_INLINE_OC_HIDDEN_SECRET" not in raw_out
+
+        d_out = pymupdf.open(str(out_all))
+        try:
+            # First invocation of `/Fm#2F1` was redacted; second invocation survived via `#XX`-escaped clone!
+            assert "SLASH_FORM_CONTENT" in d_out[0].get_text("text")
+        finally:
+            d_out.close()
+
+    def test_basefont_bitstream_passes_clean_eof_check(self, tmp_path: Path):
+        """Tokens like `/BaseFont /Bitstream` must never latch `in_stream` during EOF verification."""
+        in_pdf = tmp_path / "bitstream_font.pdf"
+        out_pdf = tmp_path / "bitstream_font_out.pdf"
+
+        with pikepdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(400, 300))
+            bitstream_font = pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name("/Font"),
+                    Subtype=pikepdf.Name("/Type1"),
+                    BaseFont=pikepdf.Name("/Bitstream"),
+                )
+            )
+            page.obj["/Resources"] = pikepdf.Dictionary(
+                Font=pikepdf.Dictionary(F1=bitstream_font)
+            )
+            page.obj["/Contents"] = pdf.make_stream(
+                b"BT /F1 12 Tf 40 200 Td (BITSTREAM_SAFE_LINE) Tj ET\n"
+            )
+            pdf.save(str(in_pdf))
+
+        # Also test direct _stream_hash_and_check_clean_eof on raw uncompressed `/BaseFont /Bitstream\n` line
+        raw_probe = tmp_path / "raw_bitstream_probe.pdf"
+        raw_bytes = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<<\n  /Type /Font\n  /Subtype /Type1\n  /BaseFont /Bitstream\n>>\nendobj\n"
+            b"2 0 obj\n<< /Note (>>\nstream\n%%EOF\n) >>\nendobj\n"
+            b"trailer\n<< /Size 3 >>\nstartxref\n9\n%%EOF\n"
+        )
+        raw_probe.write_bytes(raw_bytes)
+        sha_hex, sz, eofs = _stream_hash_and_check_clean_eof(raw_probe)
+        assert eofs == 1
+        assert sz == len(raw_bytes)
+        assert sha_hex == hashlib.sha256(raw_bytes).hexdigest()
+
+        rep = redact_pdf(
+            input_pdf=in_pdf,
+            output_pdf=out_pdf,
+            request=RedactionRequest(
+                document_id="doc-bitstream",
+                revision_id="rev-1",
+                revision_no=1,
+                revision_status="LOCKED",
+                regions=[],
+            ),
+        )
+        assert rep.eof_count == 1
+        _assert_passes_ver01_and_ver03(out_pdf, [])

@@ -14,6 +14,10 @@ _WHITESPACE = frozenset(b"\x00\x09\x0a\x0c\x0d\x20")
 _DELIMITERS = frozenset(b"()<>[]{}/%")
 _STOP_BYTES = _WHITESPACE | _DELIMITERS
 _XREF_REF_RE = re.compile(r"^\s*(\d+)\s+\d+\s+R\s*$")
+_SAFE_XREF_SET_KEY_RE = re.compile(r"^[A-Za-z0-9_.:+-]+$")
+_STREAM_FRAMING_KEYS = frozenset(
+    {"Length", "Filter", "DecodeParms", "F", "FFilter", "FDecodeParms", "DL"}
+)
 
 
 def decode_pdf_name(raw_name: str) -> str:
@@ -35,6 +39,23 @@ def decode_pdf_name(raw_name: str) -> str:
         decoded_bytes.extend(body[idx].encode("latin-1", "replace"))
         idx += 1
     return prefix + decoded_bytes.decode("latin-1")
+
+
+def strip_pdf_name_slash(name: str) -> str:
+    """Strip strictly one leading syntactic `/` without mangling `#2F`-decoded leading slashes."""
+    return name[1:] if name.startswith("/") else name
+
+
+def encode_pdf_name(name_body: str, *, has_leading_slash: bool = False) -> str:
+    """Serialize a decoded PDF name into an ISO 32000-1 `#XX`-escaped `/Name` token."""
+    body = strip_pdf_name_slash(name_body) if has_leading_slash else name_body
+    out = ["/"]
+    for b in body.encode("latin-1"):
+        if b < 0x21 or b > 0x7E or b == 0x23 or b in _DELIMITERS:
+            out.append(f"#{b:02X}")
+        else:
+            out.append(chr(b))
+    return "".join(out)
 
 
 @dataclass
@@ -216,17 +237,44 @@ def serialize_pdf_obj(obj: Any) -> str:
     return str(obj)
 
 
-def read_subdict_keys(
+def _classify_ast_entry_value(val: Any) -> Tuple[str, str]:
+    """Convert a parsed AST value into `(val_type, serialized_str)` matching `xref_get_key`."""
+    if isinstance(val, PdfDictObj):
+        return ("dict", serialize_pdf_obj(val))
+    if isinstance(val, PdfArrayObj):
+        return ("array", serialize_pdf_obj(val))
+    if isinstance(val, PdfRawAtom):
+        txt = val.text
+        if txt == "null":
+            return ("null", "null")
+        if txt in ("true", "false"):
+            return ("bool", txt)
+        if _XREF_REF_RE.match(txt):
+            return ("xref", txt)
+        if txt.startswith("/"):
+            return ("name", txt)
+        if txt.startswith("(") or txt.startswith("<"):
+            return ("string", txt)
+        if re.fullmatch(r"[+-]?\d+", txt):
+            return ("int", txt)
+        if re.fullmatch(r"[+-]?(?:\d+\.\d*|\.\d+)", txt):
+            return ("real", txt)
+        return ("raw", txt)
+    return ("raw", str(val))
+
+
+def read_subdict_entries(
     doc: pymupdf.Document,
     owner_xref: int,
     subpath: str,
     *,
     max_depth: int = 64,
-) -> List[str]:
-    """Return unprefixed entry keys under `subpath`, failing closed on malformed subdicts."""
+) -> List[Tuple[str, str, str]]:
+    """Return `(decoded_key_body, val_type, val_str)` entries under `subpath` without path-traversal traps."""
     vt, vv = doc.xref_get_key(owner_xref, subpath)
     if vt == "null":
         return []
+    raw_dict_src: str
     if vt == "xref":
         m = _XREF_REF_RE.match(vv)
         if not m:
@@ -234,19 +282,97 @@ def read_subdict_keys(
                 "UNSUPPORTED_PDF_STRUCTURE",
                 f"Malformed indirect reference at {subpath!r}.",
             )
-        return list(doc.xref_get_keys(int(m.group(1))))
-    if vt == "dict":
-        parsed = PdfObjectParser(vv, max_depth=max_depth).parse_value()
-        if not isinstance(parsed, PdfDictObj):
-            raise UnsupportedPdfStructureError(
-                "UNSUPPORTED_PDF_STRUCTURE",
-                f"Expected PDF dict at {subpath!r}.",
-            )
-        return [decode_pdf_name(k).lstrip("/") for k, _ in parsed.entries]
-    raise UnsupportedPdfStructureError(
-        "UNSUPPORTED_PDF_STRUCTURE",
-        f"Unexpected PDF type {vt!r} at {subpath!r}.",
-    )
+        raw_dict_src = doc.xref_object(int(m.group(1)), compressed=False).strip()
+    elif vt == "dict":
+        raw_dict_src = vv.strip()
+    else:
+        raise UnsupportedPdfStructureError(
+            "UNSUPPORTED_PDF_STRUCTURE",
+            f"Unexpected PDF type {vt!r} at {subpath!r}.",
+        )
+
+    parsed = PdfObjectParser(raw_dict_src, max_depth=max_depth).parse_value()
+    if not isinstance(parsed, PdfDictObj):
+        raise UnsupportedPdfStructureError(
+            "UNSUPPORTED_PDF_STRUCTURE",
+            f"Expected PDF dict at {subpath!r}.",
+        )
+    entries: List[Tuple[str, str, str]] = []
+    for raw_k, raw_v in parsed.entries:
+        dec_key = strip_pdf_name_slash(decode_pdf_name(raw_k))
+        entry_t, entry_v = _classify_ast_entry_value(raw_v)
+        entries.append((dec_key, entry_t, entry_v))
+    return entries
+
+
+def read_subdict_keys(
+    doc: pymupdf.Document,
+    owner_xref: int,
+    subpath: str,
+    *,
+    max_depth: int = 64,
+) -> List[str]:
+    """Return unprefixed decoded entry keys under `subpath`, failing closed on malformed subdicts."""
+    return [
+        k for k, _, _ in read_subdict_entries(doc, owner_xref, subpath, max_depth=max_depth)
+    ]
+
+
+def write_pdf_dict_object(
+    doc: pymupdf.Document,
+    xref: int,
+    old_dict: PdfDictObj,
+    new_dict: PdfDictObj,
+) -> None:
+    """Update a PDF dictionary xref while strictly preserving attached stream bytes & filters."""
+    if not doc.xref_is_stream(xref):
+        doc.update_object(xref, serialize_pdf_obj(new_dict))
+        return
+
+    old_map = {
+        strip_pdf_name_slash(decode_pdf_name(rk)): serialize_pdf_obj(rv)
+        for rk, rv in old_dict.entries
+    }
+    new_map = {
+        strip_pdf_name_slash(decode_pdf_name(rk)): serialize_pdf_obj(rv)
+        for rk, rv in new_dict.entries
+    }
+
+    removed_keys = [
+        k for k in old_map if k not in new_map and k not in _STREAM_FRAMING_KEYS
+    ]
+    updated_keys = [
+        k
+        for k, nv in new_map.items()
+        if k not in _STREAM_FRAMING_KEYS and old_map.get(k) != nv
+    ]
+
+    if not removed_keys and not updated_keys:
+        return
+
+    if all(_SAFE_XREF_SET_KEY_RE.match(k) for k in (*removed_keys, *updated_keys)):
+        for k in removed_keys:
+            doc.xref_set_key(xref, k, "null")
+        for k in updated_keys:
+            doc.xref_set_key(xref, k, new_map[k])
+        return
+
+    # Fallback when a changed/removed top-level key contains `/` or special characters
+    # that `xref_set_key` would misinterpret as a nested path separator.
+    ft, fv = doc.xref_get_key(xref, "Filter")
+    dpt, dpv = doc.xref_get_key(xref, "DecodeParms")
+    raw_stream = doc.xref_stream_raw(xref)
+    kept_entries = [
+        (rk, rv)
+        for rk, rv in new_dict.entries
+        if strip_pdf_name_slash(decode_pdf_name(rk)) not in _STREAM_FRAMING_KEYS
+    ]
+    doc.update_object(xref, serialize_pdf_obj(PdfDictObj(kept_entries)))
+    doc.update_stream(xref, raw_stream, new=True, compress=False)
+    if ft != "null":
+        doc.xref_set_key(xref, "Filter", fv)
+    if dpt != "null":
+        doc.xref_set_key(xref, "DecodeParms", dpv)
 
 
 @dataclass(frozen=True)
@@ -402,7 +528,7 @@ def find_do_invocations(tokens: Sequence[StreamToken]) -> List[Tuple[int, str]]:
         if tok.kind == "word" and tok.raw == b"Do" and prev_sig_idx is not None:
             prev_tok = tokens[prev_sig_idx]
             if prev_tok.kind == "name":
-                hits.append((prev_sig_idx, prev_tok.decoded_name.lstrip("/")))
+                hits.append((prev_sig_idx, strip_pdf_name_slash(prev_tok.decoded_name)))
         prev_sig_idx = idx
     return hits
 
@@ -414,8 +540,12 @@ __all__ = [
     "PdfRawAtom",
     "StreamToken",
     "decode_pdf_name",
+    "encode_pdf_name",
     "find_do_invocations",
+    "read_subdict_entries",
     "read_subdict_keys",
     "serialize_pdf_obj",
+    "strip_pdf_name_slash",
     "tokenize_content_stream",
+    "write_pdf_dict_object",
 ]
