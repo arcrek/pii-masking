@@ -112,7 +112,7 @@ PY
 
 ### Regenerating `use-case-specifications.docx`
 
-Convert [`use-case-specifications.md`](use-case-specifications.md) deterministically into `use-case-specifications.docx` using `python-docx` (preserving the Summary Matrix and all 10 ten-row specification tables with `<br>` converted to clean line breaks inside each cell):
+Convert [`use-case-specifications.md`](use-case-specifications.md) deterministically into `use-case-specifications.docx` using `python-docx` (preserving the Summary Matrix and all 10 nine-field specification tables with `<br>` converted to clean line breaks inside each cell):
 
 ```bash
 python3 - <<'PY'
@@ -123,6 +123,14 @@ from docx.shared import Inches, Pt
 md_path = pathlib.Path("docs/uml/use-case-specifications.md")
 docx_path = pathlib.Path("docs/uml/use-case-specifications.docx")
 doc = Document()
+
+
+def clean_md(text: str) -> str:
+    text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
+    text = re.sub(r"\*([^*]+)\*", r"\1", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    return text.replace("&nbsp;", " ")
+
 
 for section in doc.sections:
     section.top_margin = section.bottom_margin = Inches(0.75)
@@ -136,10 +144,10 @@ while i < len(lines):
         i += 1
         continue
     if line.startswith("# "):
-        doc.add_heading(line[2:].strip(), level=0)
+        doc.add_heading(clean_md(line[2:].strip()), level=0)
         i += 1
     elif line.startswith("## "):
-        doc.add_heading(line[3:].strip(), level=1)
+        doc.add_heading(clean_md(line[3:].strip()), level=1)
         i += 1
     elif line.startswith("|"):
         rows = []
@@ -155,14 +163,7 @@ while i < len(lines):
             for r_idx, row in enumerate(rows):
                 for c_idx, val in enumerate(row):
                     cell = tbl.cell(r_idx, c_idx)
-                    parts = [
-                        re.sub(r"`([^`]+)`", r"\1",
-                            re.sub(r"\*([^*]+)\*", r"\1",
-                                re.sub(r"\*\*(.*?)\*\*", r"\1", p)
-                            )
-                        ).replace("&nbsp;", " ")
-                        for p in val.split("<br>")
-                    ]
+                    parts = [clean_md(p) for p in val.split("<br>")]
                     cell.text = "\n".join(parts)
                     if r_idx == 0:
                         for p in cell.paragraphs:
@@ -170,7 +171,7 @@ while i < len(lines):
                                 run.bold = True
             doc.add_paragraph("")
     else:
-        p = doc.add_paragraph(re.sub(r"\*\*(.*?)\*\*", r"\1", line))
+        p = doc.add_paragraph(clean_md(line))
         p.paragraph_format.space_after = Pt(6)
         i += 1
 
