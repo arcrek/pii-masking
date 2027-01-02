@@ -8,6 +8,7 @@ import hashlib
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -45,6 +46,8 @@ from app.db.session import create_db_engine, create_session_factory
 from app.ml_service.client import MlServiceUnavailableError
 from app.security.errors import ApiException
 from app.storage.local_store import LocalDocumentStore
+from app.verification.models import sha256_text
+from app.verification.pii_rescan import normalize_span_text
 from app.worker.runner import StageContext, WorkerRunner
 from app.worker.stages.analyze_stage import (
     _default_ml_client_factory,
@@ -934,7 +937,9 @@ class TestBe06WorkerPipelineE2E(unittest.TestCase):
                     self.assertEqual(reports[0].details["checks"]["VER-06"]["status"], "FAIL")
                     self.assertEqual(reports[0].details["checks"]["VER-06"]["leak_count"], 1)
                     self.assertEqual(
-                        reports[0].details["checks"]["VER-06"]["metadata"]["skipped_rejected_spans"],
+                        reports[0].details["checks"]["VER-06"]["metadata"][
+                            "suppressed_rejected_count"
+                        ],
                         1,
                     )
 
@@ -1060,9 +1065,18 @@ class TestBe06WorkerPipelineE2E(unittest.TestCase):
                         )
                     ).scalar_one()
                     self.assertEqual(pass_report.overall_status, "PASS")
-                    self.assertEqual(pass_report.details["checks"]["VER-01"]["status"], "PASS")
-                    self.assertEqual(pass_report.details["checks"]["VER-03"]["status"], "PASS")
-                    self.assertEqual(pass_report.details["checks"]["VER-06"]["status"], "PASS")
+                    for req_check in ("VER-01", "VER-02", "VER-03", "VER-04", "VER-06"):
+                        self.assertIn(req_check, pass_report.details["checks"])
+                        self.assertEqual(
+                            pass_report.details["checks"][req_check]["status"],
+                            "PASS",
+                        )
+                    self.assertEqual(
+                        pass_report.details["checks"]["VER-06"]["metadata"][
+                            "suppressed_rejected_count"
+                        ],
+                        1,
+                    )
 
                     audit_rows = list(db.execute(select(AuditLogORM)).scalars().all())
                     audit_by_action = {row.action: row for row in audit_rows}
@@ -1324,6 +1338,1175 @@ class TestBe06WorkerPipelineE2E(unittest.TestCase):
                     )
             finally:
                 engine.dispose()
+
+    def test_export_ver04_blocks_page_count_dimension_rotation_and_userunit_drift(self) -> None:
+        """VER-04 runs during EXPORT and blocks page truncation, dimension drift, /Rotate, and /UserUnit tampering."""
+        with tempfile.TemporaryDirectory() as td:
+            root, cfg, store, engine, sf = self._build_env(td)
+            qpdf_bin = _ensure_qpdf_binary(root)
+            clean_redactor = _create_test_redactor_script(root)
+
+            tampering_redactor = root / "tampering_redactor.py"
+            tampering_redactor.write_text(
+                """import argparse
+import json
+from pathlib import Path
+import pikepdf
+import pymupdf
+from app.contracts.geometry import visual_to_unrot_rect
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--input", required=True)
+parser.add_argument("--output", required=True)
+parser.add_argument("--plan", required=True)
+parser.add_argument("--mode", required=True)
+args = parser.parse_args()
+
+plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+doc = pymupdf.open(args.input)
+for reg in plan.get("regions", []):
+    if reg.get("status") not in ("ACCEPTED", "MANUAL"):
+        continue
+    pno = int(reg["page_number"])
+    page = doc[pno - 1]
+    crop = page.cropbox
+    rot = int(page.rotation) % 360
+    for rect in reg.get("visual_rects", []):
+        unrot = visual_to_unrot_rect(
+            tuple(rect),
+            unrot_width=float(crop.width),
+            unrot_height=float(crop.height),
+            rotation_deg=rot,
+        )
+        page.add_redact_annot(pymupdf.Rect(*unrot.as_tuple()), fill=(0, 0, 0))
+
+for page in doc:
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+
+if args.mode == "truncate_page":
+    doc.delete_page(1)
+elif args.mode == "dimension_drift":
+    doc[0].set_mediabox(pymupdf.Rect(0, 0, 700, 792))
+    doc[0].set_cropbox(pymupdf.Rect(0, 0, 700, 792))
+elif args.mode == "rotate_tamper":
+    doc[0].set_rotation(90)
+
+doc.set_metadata({})
+tmp_out = str(args.output) + ".pre"
+doc.save(tmp_out, garbage=4, deflate=True, clean=True)
+doc.close()
+
+if args.mode == "userunit_tamper":
+    with pikepdf.open(tmp_out) as pdf:
+        pdf.pages[0].obj["/UserUnit"] = 2.0
+        pdf.save(args.output)
+    Path(tmp_out).unlink(missing_ok=True)
+else:
+    Path(tmp_out).replace(args.output)
+""",
+                encoding="utf-8",
+            )
+
+            try:
+                _, doc_id, _ = _seed_user_and_doc(
+                    sf,
+                    store,
+                    page_lines=[
+                        ["Page one secret alice@example.com."],
+                        ["Page two clean statement."],
+                    ],
+                )
+                ml = _FakeMlClient(patterns=[("alice@example.com", "EMAIL", "EMAIL")])
+                runner = WorkerRunner(
+                    config=cfg,
+                    session_factory=sf,
+                    store=store,
+                    handlers={
+                        "ANALYZE": lambda ctx: handle_analyze(
+                            ctx, ml_client_factory=lambda _c: ml
+                        ),
+                    },
+                )
+                self.assertEqual(runner.run_once(), "SUCCEEDED")
+
+                with sf() as db:
+                    rev1 = db.execute(
+                        select(ReviewRevisionORM).where(
+                            ReviewRevisionORM.document_id == doc_id,
+                            ReviewRevisionORM.revision_no == 1,
+                        )
+                    ).scalar_one()
+                    for reg in (
+                        db.execute(
+                            select(ReviewRegionORM).where(ReviewRegionORM.revision_id == rev1.id)
+                        )
+                        .scalars()
+                        .all()
+                    ):
+                        reg.status = "ACCEPTED"
+                    rev1.status = "LOCKED"
+                    rev1.locked_at = _utc_now()
+                    db.commit()
+
+                expected_ver04_categories = (
+                    ("truncate_page", "PAGE_COUNT_MISMATCH"),
+                    ("dimension_drift", "PAGE_DIMENSIONS_MISMATCH"),
+                    ("rotate_tamper", "PAGE_ROTATION_MISMATCH"),
+                    ("userunit_tamper", "PAGE_USER_UNIT_MISMATCH"),
+                )
+
+                for mode, expected_cat in expected_ver04_categories:
+                    runner.register_handler(
+                        "EXPORT",
+                        lambda ctx, m=mode: handle_export(
+                            ctx,
+                            ml_client_factory=lambda _c: ml,
+                            redaction_cmd_builder=lambda inp, out, plan, _rep, _did, mm=m: [
+                                sys.executable,
+                                str(tampering_redactor),
+                                "--input",
+                                str(inp),
+                                "--output",
+                                str(out),
+                                "--plan",
+                                str(plan),
+                                "--mode",
+                                mm,
+                            ],
+                            qpdf_binary=qpdf_bin,
+                        ),
+                    )
+                    jid = str(uuid.uuid4())
+                    with sf() as db:
+                        db.add(
+                            JobORM(
+                                id=jid,
+                                document_id=doc_id,
+                                job_type="EXPORT",
+                                status="QUEUED",
+                                attempt=0,
+                                max_attempts=3,
+                                available_at=_utc_now(),
+                                idempotency_key=f"export:{doc_id}:r1:{mode}",
+                            )
+                        )
+                        db.commit()
+
+                    self.assertEqual(runner.run_once(), "FAILED")
+                    with sf() as db:
+                        job_row = db.get(JobORM, jid)
+                        assert job_row is not None
+                        self.assertEqual(job_row.status, "FAILED")
+                        self.assertEqual(job_row.error_message, "VERIFICATION_FAILED")
+                        self.assertEqual(
+                            len(
+                                db.execute(
+                                    select(ExportArtifactORM).where(
+                                        ExportArtifactORM.document_id == doc_id
+                                    )
+                                )
+                                .scalars()
+                                .all()
+                            ),
+                            0,
+                        )
+                        latest_report = db.execute(
+                            select(VerificationReportORM)
+                            .where(VerificationReportORM.document_id == doc_id)
+                            .order_by(VerificationReportORM.created_at.desc())
+                            .limit(1)
+                        ).scalar_one()
+                        self.assertIsNone(latest_report.export_id)
+                        ver04 = latest_report.details["checks"]["VER-04"]
+                        self.assertEqual(ver04["status"], "FAIL")
+                        cats = {f["category"] for f in ver04["findings"]}
+                        self.assertIn(expected_cat, cats)
+
+                # Clean redaction preserving 2 pages & geometry passes all required checks including VER-04.
+                runner.register_handler(
+                    "EXPORT",
+                    lambda ctx: handle_export(
+                        ctx,
+                        ml_client_factory=lambda _c: ml,
+                        redaction_cmd_builder=lambda inp, out, plan, rep, did: [
+                            sys.executable,
+                            str(clean_redactor),
+                            "--input",
+                            str(inp),
+                            "--output",
+                            str(out),
+                            "--plan",
+                            str(plan),
+                            "--report",
+                            str(rep),
+                            "--expected-document-id",
+                            did,
+                        ],
+                        qpdf_binary=qpdf_bin,
+                    ),
+                )
+                clean_jid = str(uuid.uuid4())
+                with sf() as db:
+                    db.add(
+                        JobORM(
+                            id=clean_jid,
+                            document_id=doc_id,
+                            job_type="EXPORT",
+                            status="QUEUED",
+                            attempt=0,
+                            max_attempts=3,
+                            available_at=_utc_now(),
+                            idempotency_key=f"export:{doc_id}:r1:cleanver04",
+                        )
+                    )
+                    db.commit()
+
+                self.assertEqual(runner.run_once(), "SUCCEEDED")
+                with sf() as db:
+                    art = db.execute(
+                        select(ExportArtifactORM).where(ExportArtifactORM.document_id == doc_id)
+                    ).scalar_one()
+                    rep = db.execute(
+                        select(VerificationReportORM).where(
+                            VerificationReportORM.export_id == art.id
+                        )
+                    ).scalar_one()
+                    for req_code in ("VER-01", "VER-02", "VER-03", "VER-04", "VER-06"):
+                        self.assertEqual(rep.details["checks"][req_code]["status"], "PASS")
+                    self.assertEqual(
+                        rep.details["checks"]["VER-04"]["metadata"]["expected_page_count"],
+                        2,
+                    )
+                    self.assertEqual(
+                        rep.details["checks"]["VER-04"]["metadata"]["actual_page_count"],
+                        2,
+                    )
+            finally:
+                engine.dispose()
+
+    def test_ver06_1to1_rejected_suppression_and_degraded_fail_closed(self) -> None:
+        """VER-06 suppresses strictly 1 occurrence per REJECTED region and fails closed on degraded ML."""
+        with tempfile.TemporaryDirectory() as td:
+            root, cfg, store, engine, sf = self._build_env(td)
+            cfg.allow_rule_only_fallback = True
+            qpdf_bin = _ensure_qpdf_binary(root)
+            clean_redactor = _create_test_redactor_script(root)
+
+            try:
+                # Two occurrences of BETA99 on page 1 + one email.
+                # ANALYZE initially sees only the first BETA99 + email (e.g. via one-shot ML stub),
+                # while VER-06 scans ALL occurrences of BETA99 on page 1.
+                _, doc_id, _ = _seed_user_and_doc(
+                    sf,
+                    store,
+                    page_lines=[
+                        ["Primary tag BETA99, email alice@example.com, second tag BETA99."],
+                    ],
+                )
+
+                class _FirstBetaOnlyAnalyzeMl(_FakeMlClient):
+                    def detect_blocks(
+                        self,
+                        blocks: Sequence[Any],
+                        request_id: Optional[str] = None,
+                    ) -> DetectResponse:
+                        resp = super().detect_blocks(blocks, request_id=request_id)
+                        for res in resp.results:
+                            seen_beta = False
+                            kept: List[DetectedSpanDTO] = []
+                            for sp in res.spans:
+                                if sp.canonical_group == "ID_NUMBER":
+                                    if seen_beta:
+                                        continue
+                                    seen_beta = True
+                                kept.append(sp)
+                            res.spans = kept
+                        return resp
+
+                analyze_ml = _FirstBetaOnlyAnalyzeMl(
+                    patterns=[
+                        ("alice@example.com", "EMAIL", "EMAIL"),
+                        ("BETA99", "ID_NUMBER", "ID_NUMBER"),
+                    ]
+                )
+                runner = WorkerRunner(
+                    config=cfg,
+                    session_factory=sf,
+                    store=store,
+                    handlers={
+                        "ANALYZE": lambda ctx: handle_analyze(
+                            ctx, ml_client_factory=lambda _c: analyze_ml
+                        ),
+                    },
+                )
+                self.assertEqual(runner.run_once(), "SUCCEEDED")
+
+                # Reviewer marks the single auto-detected BETA99 region REJECTED and email ACCEPTED.
+                with sf() as db:
+                    ent_beta = db.execute(
+                        select(DetectedEntityORM).where(
+                            DetectedEntityORM.document_id == doc_id,
+                            DetectedEntityORM.canonical_group == "ID_NUMBER",
+                        )
+                    ).scalar_one()
+                    self.assertEqual(
+                        ent_beta.text_hash,
+                        sha256_text(normalize_span_text("BETA99")),
+                    )
+
+                    rev1 = db.execute(
+                        select(ReviewRevisionORM).where(
+                            ReviewRevisionORM.document_id == doc_id,
+                            ReviewRevisionORM.revision_no == 1,
+                        )
+                    ).scalar_one()
+                    for reg in (
+                        db.execute(
+                            select(ReviewRegionORM).where(ReviewRegionORM.revision_id == rev1.id)
+                        )
+                        .scalars()
+                        .all()
+                    ):
+                        reg.status = (
+                            "ACCEPTED" if reg.canonical_group == "EMAIL" else "REJECTED"
+                        )
+                    rev1.status = "LOCKED"
+                    rev1.locked_at = _utc_now()
+                    db.commit()
+
+                def _clean_cmd(
+                    inp: Path, out: Path, plan: Path, rep: Path, did: str
+                ) -> Sequence[str]:
+                    return [
+                        sys.executable,
+                        str(clean_redactor),
+                        "--input",
+                        str(inp),
+                        "--output",
+                        str(out),
+                        "--plan",
+                        str(plan),
+                        "--report",
+                        str(rep),
+                        "--expected-document-id",
+                        did,
+                    ]
+
+                # 1. Second unrejected occurrence of BETA99 on the same page MUST trigger FAIL
+                # (strict 1-to-1 suppression: 1 suppressed, 1 leak).
+                rescan_all_ml = _FakeMlClient(
+                    patterns=[
+                        ("alice@example.com", "EMAIL", "EMAIL"),
+                        ("BETA99", "ID_NUMBER", "ID_NUMBER"),
+                    ]
+                )
+                runner.register_handler(
+                    "EXPORT",
+                    lambda ctx: handle_export(
+                        ctx,
+                        ml_client_factory=lambda _c: rescan_all_ml,
+                        redaction_cmd_builder=_clean_cmd,
+                        qpdf_binary=qpdf_bin,
+                    ),
+                )
+                dup_job_id = str(uuid.uuid4())
+                with sf() as db:
+                    db.add(
+                        JobORM(
+                            id=dup_job_id,
+                            document_id=doc_id,
+                            job_type="EXPORT",
+                            status="QUEUED",
+                            attempt=0,
+                            max_attempts=3,
+                            available_at=_utc_now(),
+                            idempotency_key=f"export:{doc_id}:r1:dupbeta",
+                        )
+                    )
+                    db.commit()
+
+                self.assertEqual(runner.run_once(), "FAILED")
+                with sf() as db:
+                    dup_job = db.get(JobORM, dup_job_id)
+                    assert dup_job is not None
+                    self.assertEqual(dup_job.error_message, "VERIFICATION_FAILED")
+                    rep_dup = db.execute(
+                        select(VerificationReportORM)
+                        .where(VerificationReportORM.document_id == doc_id)
+                        .order_by(VerificationReportORM.created_at.desc())
+                        .limit(1)
+                    ).scalar_one()
+                    ver06_dup = rep_dup.details["checks"]["VER-06"]
+                    self.assertEqual(ver06_dup["status"], "FAIL")
+                    self.assertEqual(ver06_dup["leak_count"], 1)
+                    self.assertEqual(ver06_dup["metadata"]["suppressed_rejected_count"], 1)
+
+                # 2. Degraded ML response (degraded=True) MUST fail closed (INCONCLUSIVE) even when
+                # cfg.allow_rule_only_fallback=True and the single rejected BETA99 is suppressed!
+                degraded_single_ml = _FirstBetaOnlyAnalyzeMl(
+                    patterns=[("BETA99", "ID_NUMBER", "ID_NUMBER")],
+                    degraded=True,
+                )
+                runner.register_handler(
+                    "EXPORT",
+                    lambda ctx: handle_export(
+                        ctx,
+                        ml_client_factory=lambda _c: degraded_single_ml,
+                        redaction_cmd_builder=_clean_cmd,
+                        qpdf_binary=qpdf_bin,
+                    ),
+                )
+                deg_job_id = str(uuid.uuid4())
+                with sf() as db:
+                    db.add(
+                        JobORM(
+                            id=deg_job_id,
+                            document_id=doc_id,
+                            job_type="EXPORT",
+                            status="QUEUED",
+                            attempt=0,
+                            max_attempts=3,
+                            available_at=_utc_now(),
+                            idempotency_key=f"export:{doc_id}:r1:degraded",
+                        )
+                    )
+                    db.commit()
+
+                self.assertEqual(runner.run_once(), "FAILED")
+                with sf() as db:
+                    deg_job = db.get(JobORM, deg_job_id)
+                    assert deg_job is not None
+                    self.assertEqual(deg_job.error_message, "VERIFICATION_INCONCLUSIVE")
+                    rep_deg = db.execute(
+                        select(VerificationReportORM)
+                        .where(VerificationReportORM.document_id == doc_id)
+                        .order_by(VerificationReportORM.created_at.desc())
+                        .limit(1)
+                    ).scalar_one()
+                    ver06_deg = rep_deg.details["checks"]["VER-06"]
+                    self.assertEqual(ver06_deg["status"], "INCONCLUSIVE")
+                    self.assertTrue(ver06_deg["metadata"]["ml_degraded"])
+                    self.assertIn(
+                        "ML_SERVICE_DEGRADED",
+                        {f["category"] for f in ver06_deg["findings"]},
+                    )
+
+                # 3. Single occurrence matching the single REJECTED region with healthy ML -> PASS.
+                healthy_single_ml = _FirstBetaOnlyAnalyzeMl(
+                    patterns=[("BETA99", "ID_NUMBER", "ID_NUMBER")],
+                    degraded=False,
+                )
+                runner.register_handler(
+                    "EXPORT",
+                    lambda ctx: handle_export(
+                        ctx,
+                        ml_client_factory=lambda _c: healthy_single_ml,
+                        redaction_cmd_builder=_clean_cmd,
+                        qpdf_binary=qpdf_bin,
+                    ),
+                )
+                ok_job_id = str(uuid.uuid4())
+                with sf() as db:
+                    db.add(
+                        JobORM(
+                            id=ok_job_id,
+                            document_id=doc_id,
+                            job_type="EXPORT",
+                            status="QUEUED",
+                            attempt=0,
+                            max_attempts=3,
+                            available_at=_utc_now(),
+                            idempotency_key=f"export:{doc_id}:r1:singleok",
+                        )
+                    )
+                    db.commit()
+
+                self.assertEqual(runner.run_once(), "SUCCEEDED")
+                with sf() as db:
+                    art = db.execute(
+                        select(ExportArtifactORM).where(ExportArtifactORM.document_id == doc_id)
+                    ).scalar_one()
+                    rep_ok = db.execute(
+                        select(VerificationReportORM).where(
+                            VerificationReportORM.export_id == art.id
+                        )
+                    ).scalar_one()
+                    self.assertEqual(rep_ok.details["checks"]["VER-06"]["status"], "PASS")
+                    self.assertEqual(
+                        rep_ok.details["checks"]["VER-06"]["metadata"][
+                            "suppressed_rejected_count"
+                        ],
+                        1,
+                    )
+            finally:
+                engine.dispose()
+
+    def test_analyze_chunk_overlap_boundary_straddling_and_deduplication(self) -> None:
+        """512-char chunk overlap detects entities straddling MAX_CHARS_PER_BLOCK without duplicates."""
+        with tempfile.TemporaryDirectory() as td:
+            _, cfg, store, engine, sf = self._build_env(td)
+            try:
+                overlap_email = "overlap.user@example.com"
+                straddle_person = "Nguyen Van Straddle"
+
+                # Build page lines totaling > MAX_CHARS_PER_BLOCK (50,000 chars) so that:
+                # - `overlap_email` sits inside [MAX_CHARS_PER_BLOCK - 512, MAX_CHARS_PER_BLOCK]
+                #   (present in BOTH chunk 0 and chunk 1), and
+                # - `straddle_person` straddles index MAX_CHARS_PER_BLOCK (split by chunk 0's right
+                #   boundary, intact inside chunk 1's 512-char overlap window).
+                filler = ("fillerword " * 18).strip()  # 197 chars + 1 space = 198 per line
+                pre_count = (MAX_CHARS_PER_BLOCK - 310) // (len(filler) + 1)
+                lines: List[str] = [filler for _ in range(pre_count)]
+                lines.append(f"Contact {overlap_email} here")
+                while len(" ".join(lines)) + 1 + len(filler) < MAX_CHARS_PER_BLOCK - 25:
+                    lines.append(filler)
+                cur_len = len(" ".join(lines))
+                pad_len = max(1, (MAX_CHARS_PER_BLOCK - 8) - (cur_len + 2))
+                lines.append(f"{'p' * pad_len} {straddle_person} endline")
+                for _ in range(15):
+                    lines.append(filler)
+
+                # Render all lines well inside CropBox on a single tall page.
+                uid = str(uuid.uuid4())
+                doc_id = str(uuid.uuid4())
+                job_id = str(uuid.uuid4())
+                store.ensure_dirs()
+                quarantine_path = store.temp_storage_dir / f"quarantine_{doc_id}.pdf"
+                pdf_doc = pymupdf.open()
+                page = pdf_doc.new_page(width=1000, height=2000)
+                y = 16.0
+                for ln in lines:
+                    page.insert_text((16.0, y), ln, fontsize=5)
+                    y += 6.0
+                pdf_doc.save(str(quarantine_path), garbage=4, deflate=True)
+                pdf_doc.close()
+                raw_bytes = quarantine_path.read_bytes()
+                sha_hex = hashlib.sha256(raw_bytes).hexdigest()
+
+                with sf() as db:
+                    db.add(
+                        UserORM(
+                            id=uid,
+                            username=f"user_{uid[:8]}",
+                            password_hash="not-a-real-hash",
+                            role="reviewer",
+                            is_active=True,
+                        )
+                    )
+                    db.flush()
+                    db.add(
+                        DocumentORM(
+                            id=doc_id,
+                            owner_id=uid,
+                            original_filename="long_overlap.pdf",
+                            file_size_bytes=len(raw_bytes),
+                            sha256_checksum=sha_hex,
+                            status="PENDING_INTAKE",
+                            page_count=0,
+                            storage_path=str(quarantine_path),
+                        )
+                    )
+                    db.flush()
+                    db.add(
+                        JobORM(
+                            id=job_id,
+                            document_id=doc_id,
+                            job_type="ANALYZE",
+                            status="QUEUED",
+                            attempt=0,
+                            max_attempts=3,
+                            available_at=_utc_now(),
+                            idempotency_key=f"analyze:{doc_id}:v1",
+                        )
+                    )
+                    db.commit()
+
+                # Also simulate a boundary-sensitive NER model that emits a partial truncated prefix
+                # at chunk 0's artificial right cut AND the full entity in chunk 1.
+                class _BoundaryNerMlClient(_FakeMlClient):
+                    def detect_blocks(
+                        self,
+                        blocks: Sequence[Any],
+                        request_id: Optional[str] = None,
+                    ) -> DetectResponse:
+                        resp = super().detect_blocks(blocks, request_id=request_id)
+                        for blk, res in zip(blocks, resp.results):
+                            txt = blk.text if hasattr(blk, "text") else blk["text"]
+                            if len(txt) == MAX_CHARS_PER_BLOCK and "Nguyen" in txt[-32:]:
+                                cut_idx = txt.rfind("Nguyen")
+                                if cut_idx >= 0 and straddle_person not in txt[cut_idx:]:
+                                    res.spans.append(
+                                        DetectedSpanDTO(
+                                            entity_id=str(uuid.uuid4()),
+                                            start=cut_idx,
+                                            end=len(txt),
+                                            raw_label="PERSON",
+                                            canonical_group="PERSON",
+                                            score=0.75,
+                                            source="model",
+                                            model_version=self.model_version,
+                                        )
+                                    )
+                        return resp
+
+                ml_client = _BoundaryNerMlClient(
+                    patterns=[
+                        (overlap_email, "EMAIL", "EMAIL"),
+                        (straddle_person, "PERSON", "PERSON"),
+                    ]
+                )
+                runner = WorkerRunner(
+                    config=cfg,
+                    session_factory=sf,
+                    store=store,
+                    handlers={
+                        "ANALYZE": lambda ctx: handle_analyze(
+                            ctx, ml_client_factory=lambda _c: ml_client
+                        )
+                    },
+                )
+                self.assertEqual(runner.run_once(), "SUCCEEDED")
+                self.assertGreaterEqual(
+                    sum(call["block_count"] for call in ml_client.calls),
+                    2,
+                )
+
+                with sf() as db:
+                    entities = list(
+                        db.execute(
+                            select(DetectedEntityORM)
+                            .where(DetectedEntityORM.document_id == doc_id)
+                            .order_by(DetectedEntityORM.char_start.asc())
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    self.assertEqual(len(entities), 2)
+                    self.assertEqual(entities[0].canonical_group, "EMAIL")
+                    self.assertEqual(
+                        entities[0].text_hash,
+                        sha256_text(normalize_span_text(overlap_email)),
+                    )
+                    self.assertEqual(entities[1].canonical_group, "PERSON")
+                    self.assertGreater(entities[1].char_end, MAX_CHARS_PER_BLOCK)
+                    self.assertLess(entities[1].char_start, MAX_CHARS_PER_BLOCK)
+                    self.assertEqual(
+                        entities[1].text_hash,
+                        sha256_text(normalize_span_text(straddle_person)),
+                    )
+
+                    rev1 = db.execute(
+                        select(ReviewRevisionORM).where(
+                            ReviewRevisionORM.document_id == doc_id,
+                            ReviewRevisionORM.revision_no == 1,
+                        )
+                    ).scalar_one()
+                    regions = list(
+                        db.execute(
+                            select(ReviewRegionORM).where(ReviewRegionORM.revision_id == rev1.id)
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    self.assertEqual(len(regions), 2)
+                    self.assertEqual(
+                        sorted(r.canonical_group for r in regions),
+                        ["EMAIL", "PERSON"],
+                    )
+            finally:
+                engine.dispose()
+
+    def test_analyze_revision_protection_and_reviewed_pages_reset(self) -> None:
+        """handle_analyze resets reviewed_pages on rev 1 retry and rejects revision_no > 1 / LOCKED."""
+        with tempfile.TemporaryDirectory() as td:
+            _, cfg, store, engine, sf = self._build_env(td)
+            try:
+                _, doc_id, job_id = _seed_user_and_doc(
+                    sf,
+                    store,
+                    page_lines=[
+                        ["Contact alice@example.com."],
+                        ["Phone 0912345678."],
+                    ],
+                )
+                ml = _FakeMlClient(
+                    patterns=[
+                        ("alice@example.com", "EMAIL", "EMAIL"),
+                        ("0912345678", "PHONE", "PHONE"),
+                    ]
+                )
+                runner = WorkerRunner(
+                    config=cfg,
+                    session_factory=sf,
+                    store=store,
+                    handlers={
+                        "ANALYZE": lambda ctx: handle_analyze(
+                            ctx, ml_client_factory=lambda _c: ml
+                        )
+                    },
+                )
+                self.assertEqual(runner.run_once(), "SUCCEEDED")
+
+                # 1. Simulate rev 1 DRAFT having reviewed_pages={"1": True, "2": True} + a manual region,
+                # then re-run full ANALYZE: reviewed_pages MUST reset to {} while preserving manual region.
+                manual_id = str(uuid.uuid4())
+                with sf() as db:
+                    rev1 = db.execute(
+                        select(ReviewRevisionORM).where(
+                            ReviewRevisionORM.document_id == doc_id,
+                            ReviewRevisionORM.revision_no == 1,
+                        )
+                    ).scalar_one()
+                    rev1.reviewed_pages = {"1": True, "2": True}
+                    db.add(
+                        ReviewRegionORM(
+                            id=manual_id,
+                            revision_id=rev1.id,
+                            entity_id=None,
+                            page_number=1,
+                            canonical_group="MANUAL",
+                            visual_rects=[[15.0, 15.0, 50.0, 30.0]],
+                            status="MANUAL",
+                            provenance="manual",
+                        )
+                    )
+                    job_row = db.get(JobORM, job_id)
+                    assert job_row is not None
+                    job_row.status = "QUEUED"
+                    job_row.available_at = _utc_now()
+                    db.commit()
+
+                self.assertEqual(runner.run_once(), "SUCCEEDED")
+                with sf() as db:
+                    rev1 = db.execute(
+                        select(ReviewRevisionORM).where(
+                            ReviewRevisionORM.document_id == doc_id,
+                            ReviewRevisionORM.revision_no == 1,
+                        )
+                    ).scalar_one()
+                    self.assertEqual(rev1.reviewed_pages, {})
+                    regs = list(
+                        db.execute(
+                            select(ReviewRegionORM).where(ReviewRegionORM.revision_id == rev1.id)
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    self.assertEqual(sum(1 for r in regs if r.id == manual_id), 1)
+                    self.assertEqual(
+                        sum(1 for r in regs if r.provenance == "auto" and r.status == "PROPOSED"),
+                        2,
+                    )
+
+                # 2. LOCKED revision 1 -> full ANALYZE MUST fail terminally with ANALYZE_SUPERSEDED.
+                locked_job_id = str(uuid.uuid4())
+                with sf() as db:
+                    rev1 = db.execute(
+                        select(ReviewRevisionORM).where(
+                            ReviewRevisionORM.document_id == doc_id,
+                            ReviewRevisionORM.revision_no == 1,
+                        )
+                    ).scalar_one()
+                    for r in (
+                        db.execute(
+                            select(ReviewRegionORM).where(ReviewRegionORM.revision_id == rev1.id)
+                        )
+                        .scalars()
+                        .all()
+                    ):
+                        if r.status == "PROPOSED":
+                            r.status = "ACCEPTED"
+                    rev1.status = "LOCKED"
+                    rev1.locked_at = _utc_now()
+                    db.add(
+                        JobORM(
+                            id=locked_job_id,
+                            document_id=doc_id,
+                            job_type="ANALYZE",
+                            status="QUEUED",
+                            attempt=0,
+                            max_attempts=3,
+                            available_at=_utc_now(),
+                            idempotency_key=f"analyze:{doc_id}:locked",
+                        )
+                    )
+                    db.commit()
+
+                self.assertEqual(runner.run_once(), "FAILED")
+                with sf() as db:
+                    locked_job = db.get(JobORM, locked_job_id)
+                    assert locked_job is not None
+                    self.assertEqual(locked_job.status, "FAILED")
+                    self.assertEqual(locked_job.attempt, 1)
+                    self.assertEqual(locked_job.error_message, "ANALYZE_SUPERSEDED")
+
+                # 3. Post-save / post-unlock DRAFT revision_no == 2 -> full ANALYZE MUST fail terminally
+                # with ANALYZE_SUPERSEDED without clobbering reviewer decisions or reviewed_pages.
+                rev2_job_id = str(uuid.uuid4())
+                rev2_region_id = str(uuid.uuid4())
+                with sf() as db:
+                    rev1 = db.execute(
+                        select(ReviewRevisionORM).where(
+                            ReviewRevisionORM.document_id == doc_id,
+                            ReviewRevisionORM.revision_no == 1,
+                        )
+                    ).scalar_one()
+                    rev1.status = "SUPERSEDED"
+                    db.flush()
+
+                    rev2 = ReviewRevisionORM(
+                        id=str(uuid.uuid4()),
+                        document_id=doc_id,
+                        revision_no=2,
+                        status="DRAFT",
+                        reviewed_pages={"1": True, "2": True},
+                    )
+                    db.add(rev2)
+                    db.flush()
+                    db.add(
+                        ReviewRegionORM(
+                            id=rev2_region_id,
+                            revision_id=rev2.id,
+                            entity_id=None,
+                            page_number=1,
+                            canonical_group="EMAIL",
+                            visual_rects=[[72.0, 60.0, 200.0, 76.0]],
+                            status="REJECTED",
+                            provenance="auto",
+                        )
+                    )
+                    db.add(
+                        JobORM(
+                            id=rev2_job_id,
+                            document_id=doc_id,
+                            job_type="ANALYZE",
+                            status="QUEUED",
+                            attempt=0,
+                            max_attempts=3,
+                            available_at=_utc_now(),
+                            idempotency_key=f"analyze:{doc_id}:rev2",
+                        )
+                    )
+                    db.commit()
+
+                self.assertEqual(runner.run_once(), "FAILED")
+                with sf() as db:
+                    rev2_job = db.get(JobORM, rev2_job_id)
+                    assert rev2_job is not None
+                    self.assertEqual(rev2_job.status, "FAILED")
+                    self.assertEqual(rev2_job.attempt, 1)
+                    self.assertEqual(rev2_job.error_message, "ANALYZE_SUPERSEDED")
+
+                    rev2_after = db.execute(
+                        select(ReviewRevisionORM).where(
+                            ReviewRevisionORM.document_id == doc_id,
+                            ReviewRevisionORM.revision_no == 2,
+                        )
+                    ).scalar_one()
+                    self.assertEqual(rev2_after.reviewed_pages, {"1": True, "2": True})
+                    rev2_regs = list(
+                        db.execute(
+                            select(ReviewRegionORM).where(
+                                ReviewRegionORM.revision_id == rev2_after.id
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    self.assertEqual(len(rev2_regs), 1)
+                    self.assertEqual(rev2_regs[0].id, rev2_region_id)
+                    self.assertEqual(rev2_regs[0].status, "REJECTED")
+            finally:
+                engine.dispose()
+
+    def test_analyze_subprocess_native_fallback_filters_3tr_and_restores_glyph_heights(
+        self,
+    ) -> None:
+        """_extract_native_fallback restores set_small_glyph_heights and drops invisible 3 Tr / opacity<=0 text."""
+        from app.worker.stages.analyze_subprocess import run_analyze_extraction
+
+        adv06_pdf = (
+            _REPO_ROOT
+            / "evaluation"
+            / "adversarial_suite"
+            / "pdfs"
+            / "ADV-06-invisible-3tr-ocr-layer.pdf"
+        )
+        self.assertTrue(adv06_pdf.is_file())
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for initial_flag in (False, True):
+                pymupdf.TOOLS.set_small_glyph_heights(initial_flag)
+                payload = run_analyze_extraction(
+                    input_pdf=adv06_pdf,
+                    output_json=root / f"adv06_{initial_flag}.json",
+                    previews_dir=root / f"prev_{initial_flag}",
+                )
+                self.assertEqual(bool(pymupdf.TOOLS.set_small_glyph_heights()), initial_flag)
+                page_info = payload["pages"][0]
+                self.assertEqual(page_info["classification"], "MIXED")
+                self.assertTrue(page_info["has_untrusted_ocr_layer"])
+                self.assertEqual(page_info["full_text"], "SYNTHETIC-ADV06-VISIBLE-HEADER")
+                self.assertEqual(
+                    [tok["text"] for tok in page_info["tokens"]],
+                    ["SYNTHETIC-ADV06-VISIBLE-HEADER"],
+                )
+
+            # Also verify zero-opacity text on a MIXED page is excluded while visible text is kept.
+            opacity_pdf = root / "zero_opacity_mixed.pdf"
+            doc = pymupdf.open()
+            page = doc.new_page(width=612, height=792)
+            png_path = root / "bg.png"
+            _make_valid_png(png_path)
+            page.insert_image(pymupdf.Rect(50, 200, 350, 500), filename=str(png_path))
+            page.insert_text((72, 72), "VISIBLE-HEADER", fontsize=12)
+            page.insert_text(
+                (72, 260),
+                "HIDDEN-ZERO-OPACITY-TOKEN",
+                fontsize=12,
+                fill_opacity=0.0,
+                stroke_opacity=0.0,
+            )
+            doc.save(str(opacity_pdf), garbage=4, deflate=True)
+            doc.close()
+
+            pymupdf.TOOLS.set_small_glyph_heights(False)
+            op_payload = run_analyze_extraction(
+                input_pdf=opacity_pdf,
+                output_json=root / "opacity.json",
+                previews_dir=root / "prev_opacity",
+            )
+            self.assertFalse(bool(pymupdf.TOOLS.set_small_glyph_heights()))
+            self.assertEqual(op_payload["pages"][0]["full_text"], "VISIBLE-HEADER")
+            self.assertNotIn("HIDDEN-ZERO-OPACITY-TOKEN", op_payload["pages"][0]["full_text"])
+
+    def test_parent_worker_sys_modules_has_zero_fitz_or_pymupdf_after_analyze_and_export(
+        self,
+    ) -> None:
+        """Execute ANALYZE + EXPORT in a clean parent worker process and verify zero fitz/pymupdf in sys.modules."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sample_pdf = root / "seed_input.pdf"
+            size_bytes, sha_hex = _make_sample_pdf(
+                sample_pdf,
+                [["Parent isolation check alice@example.com."]],
+            )
+            qpdf_bin = _ensure_qpdf_binary(root)
+            redactor_script = _create_test_redactor_script(root)
+
+            parent_worker_script = root / "run_clean_parent_worker.py"
+            parent_worker_script.write_text(
+                """import datetime
+import shutil
+import sys
+import uuid
+from pathlib import Path
+from sqlalchemy import select
+
+assert "fitz" not in sys.modules and "pymupdf" not in sys.modules
+
+from app.contracts.ml_service import DetectBlockResult, DetectedSpanDTO, DetectResponse
+from app.db.models import Base, DocumentORM, JobORM, ReviewRegionORM, ReviewRevisionORM, UserORM
+from app.db.session import create_db_engine, create_session_factory
+from app.storage.local_store import LocalDocumentStore
+from app.worker.runner import WorkerRunner
+from app.worker.stages import handle_analyze, handle_export
+from config.system_config import SystemConfig
+
+root = Path(sys.argv[1])
+seed_pdf = Path(sys.argv[2])
+size_bytes = int(sys.argv[3])
+sha_hex = sys.argv[4]
+qpdf_bin = sys.argv[5]
+redactor_script = Path(sys.argv[6])
+
+
+def _assert_no_pymupdf(stage_label: str) -> None:
+    leaked = [
+        name
+        for name in sys.modules
+        if name in ("fitz", "pymupdf")
+        or name.startswith("fitz.")
+        or name.startswith("pymupdf.")
+    ]
+    assert not leaked, f"Forbidden PyMuPDF modules loaded in parent worker after {stage_label}: {leaked}"
+
+
+_assert_no_pymupdf("imports")
+
+db_url = f"sqlite:///{root / 'clean_parent.db'}"
+cfg = SystemConfig(
+    app_env="test",
+    database_url=db_url,
+    storage_root=root / "private",
+    temp_storage_dir=root / "temp",
+    ml_service_url="http://ml-service.test:8001",
+    ml_service_token="test-ml-token-secret-value-0002",
+    job_timeout_seconds=60,
+)
+store = LocalDocumentStore(storage_root=cfg.storage_root, temp_storage_dir=cfg.temp_storage_dir)
+store.ensure_dirs()
+engine = create_db_engine(db_url)
+Base.metadata.create_all(engine)
+sf = create_session_factory(engine)
+
+
+class _StubMl:
+    def detect_blocks(self, blocks, request_id=None):
+        results = []
+        for blk in blocks:
+            idx = blk.text.find("alice@example.com")
+            spans = []
+            if idx >= 0:
+                spans.append(
+                    DetectedSpanDTO(
+                        entity_id=str(uuid.uuid4()),
+                        start=idx,
+                        end=idx + len("alice@example.com"),
+                        raw_label="EMAIL",
+                        canonical_group="EMAIL",
+                        score=0.99,
+                        source="model",
+                        model_version="test-ner-1.0",
+                    )
+                )
+            results.append(DetectBlockResult(block_id=blk.block_id, detected_lang="en", spans=spans))
+        return DetectResponse(
+            request_id=request_id or "req-1",
+            model_version="test-ner-1.0",
+            degraded=False,
+            results=results,
+        )
+
+    def close(self):
+        return None
+
+
+try:
+    uid = str(uuid.uuid4())
+    did = str(uuid.uuid4())
+    quarantine_pdf = store.temp_storage_dir / f"quarantine_{did}.pdf"
+    shutil.copyfile(seed_pdf, quarantine_pdf)
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    with sf() as db:
+        db.add(UserORM(id=uid, username="clean_worker_u", password_hash="x", role="reviewer", is_active=True))
+        db.flush()
+        db.add(
+            DocumentORM(
+                id=did,
+                owner_id=uid,
+                original_filename="clean.pdf",
+                file_size_bytes=size_bytes,
+                sha256_checksum=sha_hex,
+                status="PENDING_INTAKE",
+                page_count=0,
+                storage_path=str(quarantine_pdf),
+            )
+        )
+        db.flush()
+        db.add(
+            JobORM(
+                id=str(uuid.uuid4()),
+                document_id=did,
+                job_type="ANALYZE",
+                status="QUEUED",
+                attempt=0,
+                max_attempts=3,
+                available_at=now,
+                idempotency_key=f"analyze:{did}:v1",
+            )
+        )
+        db.commit()
+
+    runner = WorkerRunner(
+        config=cfg,
+        session_factory=sf,
+        store=store,
+        handlers={
+            "ANALYZE": lambda ctx: handle_analyze(ctx, ml_client_factory=lambda _c: _StubMl()),
+            "EXPORT": lambda ctx: handle_export(
+                ctx,
+                ml_client_factory=lambda _c: _StubMl(),
+                redaction_cmd_builder=lambda inp, out, plan, rep, doc_id: [
+                    sys.executable,
+                    str(redactor_script),
+                    "--input",
+                    str(inp),
+                    "--output",
+                    str(out),
+                    "--plan",
+                    str(plan),
+                    "--report",
+                    str(rep),
+                    "--expected-document-id",
+                    doc_id,
+                ],
+                qpdf_binary=qpdf_bin,
+            ),
+        },
+    )
+
+    assert runner.run_once() == "SUCCEEDED"
+    _assert_no_pymupdf("ANALYZE")
+
+    with sf() as db:
+        rev1 = db.execute(
+            select(ReviewRevisionORM).where(ReviewRevisionORM.document_id == did)
+        ).scalar_one()
+        for reg in db.execute(
+            select(ReviewRegionORM).where(ReviewRegionORM.revision_id == rev1.id)
+        ).scalars().all():
+            reg.status = "ACCEPTED"
+        rev1.status = "LOCKED"
+        rev1.locked_at = datetime.datetime.now(datetime.timezone.utc)
+        db.add(
+            JobORM(
+                id=str(uuid.uuid4()),
+                document_id=did,
+                job_type="EXPORT",
+                status="QUEUED",
+                attempt=0,
+                max_attempts=3,
+                available_at=datetime.datetime.now(datetime.timezone.utc),
+                idempotency_key=f"export:{did}:r1",
+            )
+        )
+        db.commit()
+
+    assert runner.run_once() == "SUCCEEDED"
+    _assert_no_pymupdf("EXPORT")
+finally:
+    engine.dispose()
+""",
+                encoding="utf-8",
+            )
+
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(_REPO_ROOT)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(parent_worker_script),
+                    str(root),
+                    str(sample_pdf),
+                    str(size_bytes),
+                    sha_hex,
+                    qpdf_bin,
+                    str(redactor_script),
+                ],
+                cwd=str(_REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Clean parent worker failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
 
 
 class TestBe06LivePostgreSQL16(unittest.TestCase):

@@ -12,8 +12,9 @@ import json
 import math
 import sys
 import unicodedata
+from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pymupdf
 
@@ -24,6 +25,8 @@ from app.ocr.classifier import PageClassificationResult, classify_page
 DEFAULT_PREVIEW_DPI = 150
 MIN_PREVIEW_DPI = 72
 MAX_PREVIEW_DPI = 300
+
+_GlyphSig = Tuple[str, float, float, float, float, float, float]
 
 
 def _try_import_attr(module_name: str, attr_name: str) -> Any:
@@ -67,7 +70,9 @@ def _serialize_token(token: Any, fallback_id: int) -> Dict[str, Any]:
         "text": str(getattr(token, "text", "")),
         "char_start": int(getattr(token, "char_start", 0)),
         "char_end": int(getattr(token, "char_end", 0)),
-        "visual_bbox": [float(v) for v in getattr(token, "visual_bbox", [0.0, 0.0, 0.0, 0.0])[:4]],
+        "visual_bbox": [
+            float(v) for v in getattr(token, "visual_bbox", [0.0, 0.0, 0.0, 0.0])[:4]
+        ],
         "source": str(getattr(token, "source", "native")),
         "ocr_confidence": (
             float(token.ocr_confidence)
@@ -100,21 +105,143 @@ def _tokens_to_text_and_dicts(tokens: List[Any]) -> Tuple[str, List[Dict[str, An
     return "".join(parts), serialized
 
 
+def _make_glyph_sig(
+    ch_str: str,
+    origin: Sequence[Any],
+    bbox: Sequence[Any],
+) -> Optional[_GlyphSig]:
+    """Build a rounded geometric + character signature linking get_texttrace() and rawdict."""
+    if len(origin) < 2 or len(bbox) < 4:
+        return None
+    coords = (
+        float(origin[0]),
+        float(origin[1]),
+        float(bbox[0]),
+        float(bbox[1]),
+        float(bbox[2]),
+        float(bbox[3]),
+    )
+    if not all(math.isfinite(v) for v in coords):
+        return None
+    return (
+        ch_str,
+        round(coords[0] + 0.0, 1),
+        round(coords[1] + 0.0, 1),
+        round(coords[2] + 0.0, 1),
+        round(coords[3] + 0.0, 1),
+        round(coords[4] + 0.0, 1),
+        round(coords[5] + 0.0, 1),
+    )
+
+
+def _extract_visible_raw_words(
+    page: pymupdf.Page,
+) -> List[Tuple[float, float, float, float, str]]:
+    """Extract visible native words with tight glyph heights, excluding `3 Tr` / `opacity <= 0`."""
+    prev_small_glyphs = bool(pymupdf.TOOLS.set_small_glyph_heights())
+    pymupdf.TOOLS.set_small_glyph_heights(True)
+    try:
+        invisible_counts: Counter[_GlyphSig] = Counter()
+        for trace in page.get_texttrace():
+            opacity_val = float(trace.get("opacity", 1.0))
+            is_invisible = (
+                trace.get("type") == 3
+                or not math.isfinite(opacity_val)
+                or opacity_val <= 0.0
+            )
+            if not is_invisible:
+                continue
+            for ch in trace.get("chars") or ():
+                if (
+                    len(ch) >= 4
+                    and isinstance(ch[0], int)
+                    and 0 <= ch[0] <= 0x10FFFF
+                ):
+                    sig = _make_glyph_sig(chr(ch[0]), ch[2], ch[3])
+                    if sig is not None:
+                        invisible_counts[sig] += 1
+
+        if not invisible_counts:
+            return [
+                (
+                    float(word[0]),
+                    float(word[1]),
+                    float(word[2]),
+                    float(word[3]),
+                    str(word[4]),
+                )
+                for word in page.get_text("words", sort=True)
+                if len(word) >= 5
+            ]
+
+        rawdict = page.get_text("rawdict", sort=True)
+        visible_words: List[Tuple[float, float, float, float, str]] = []
+
+        for block in rawdict.get("blocks", []):
+            if block.get("type") != 0:
+                continue
+            for line in block.get("lines", []):
+                cur_chars: List[str] = []
+                cur_boxes: List[Tuple[float, float, float, float]] = []
+
+                def _flush_word() -> None:
+                    if not cur_chars:
+                        return
+                    visible_words.append(
+                        (
+                            min(b[0] for b in cur_boxes),
+                            min(b[1] for b in cur_boxes),
+                            max(b[2] for b in cur_boxes),
+                            max(b[3] for b in cur_boxes),
+                            "".join(cur_chars),
+                        )
+                    )
+                    cur_chars.clear()
+                    cur_boxes.clear()
+
+                for span in line.get("spans", []):
+                    for ch in span.get("chars", []):
+                        c_str = str(ch.get("c", ""))
+                        orig = ch.get("origin") or (0.0, 0.0)
+                        bb = ch.get("bbox") or (0.0, 0.0, 0.0, 0.0)
+                        if not ch.get("synthetic", False):
+                            sig = _make_glyph_sig(c_str, orig, bb)
+                            if sig is not None and invisible_counts[sig] > 0:
+                                invisible_counts[sig] -= 1
+                                _flush_word()
+                                continue
+                        if not c_str or c_str.isspace():
+                            _flush_word()
+                            continue
+                        if len(bb) >= 4:
+                            bx0, by0, bx1, by1 = (
+                                float(bb[0]),
+                                float(bb[1]),
+                                float(bb[2]),
+                                float(bb[3]),
+                            )
+                            if all(math.isfinite(v) for v in (bx0, by0, bx1, by1)):
+                                cur_chars.append(c_str)
+                                cur_boxes.append((bx0, by0, bx1, by1))
+                _flush_word()
+
+        return visible_words
+    finally:
+        pymupdf.TOOLS.set_small_glyph_heights(prev_small_glyphs)
+
+
 def _extract_native_fallback(
     page: pymupdf.Page,
     cls_res: PageClassificationResult,
 ) -> Tuple[str, List[Dict[str, Any]], PageQuality, List[str]]:
     """Lightweight PyMuPDF native word extractor aligned with visual CropBox coordinates."""
-    raw_words = page.get_text("words", sort=True)
+    raw_words = _extract_visible_raw_words(page)
     tokens: List[TokenIR] = []
     parts: List[str] = []
     cursor = 0
 
-    for word in raw_words:
-        if len(word) < 5:
-            continue
-        x0, y0, x1, y1 = float(word[0]), float(word[1]), float(word[2]), float(word[3])
-        raw_text = str(word[4]).strip()
+    for x0, y0, x1, y1, word_str in raw_words:
+        raw_text = word_str.strip()
         if not raw_text:
             continue
         if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
@@ -185,7 +312,10 @@ def _extract_page_payload(
     process_page_to_ir = _try_import_attr("app.ocr", "process_page_to_ir")
     if callable(process_page_to_ir):
         page_ir = process_page_to_ir(page, page_number=page_number)
-        ir_tokens = [_serialize_token(t, idx) for idx, t in enumerate(getattr(page_ir, "tokens", []))]
+        ir_tokens = [
+            _serialize_token(t, idx)
+            for idx, t in enumerate(getattr(page_ir, "tokens", []))
+        ]
         ir_text = str(getattr(page_ir, "normalized_text", "") or "")
         if not ir_text and ir_tokens:
             ir_text, ir_tokens = _tokens_to_text_and_dicts(ir_tokens)
@@ -332,10 +462,24 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         description="Isolated PDF page classification, extraction, and preview renderer."
     )
     parser.add_argument("--input", required=True, help="Path to verified staged PDF.")
-    parser.add_argument("--output-json", required=True, help="Path to write extracted JSON payload.")
-    parser.add_argument("--previews-dir", required=True, help="Directory for rendered preview PNGs.")
-    parser.add_argument("--page", type=int, default=None, help="Optional 1-indexed single page to process.")
-    parser.add_argument("--dpi", type=int, default=DEFAULT_PREVIEW_DPI, help="Preview rendering DPI.")
+    parser.add_argument(
+        "--output-json", required=True, help="Path to write extracted JSON payload."
+    )
+    parser.add_argument(
+        "--previews-dir", required=True, help="Directory for rendered preview PNGs."
+    )
+    parser.add_argument(
+        "--page",
+        type=int,
+        default=None,
+        help="Optional 1-indexed single page to process.",
+    )
+    parser.add_argument(
+        "--dpi",
+        type=int,
+        default=DEFAULT_PREVIEW_DPI,
+        help="Preview rendering DPI.",
+    )
     return parser.parse_args(argv)
 
 

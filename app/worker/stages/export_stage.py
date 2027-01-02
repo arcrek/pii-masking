@@ -3,11 +3,13 @@
 Architecture invariants:
 - Strictly zero `fitz` / `pymupdf` imports in the parent worker process.
 - Executes destructive redaction (`app.redaction.engine`) and independent PDF verification
-  (`app.worker.stages.verify_subprocess`) in separate short-lived isolated subprocesses
-  via `run_isolated_subprocess` with zero secrets.
-- Parent worker runs `VER-06` residual PII scanning against `ml-service` using its
-  `ML_SERVICE_TOKEN`, filters out spans explicitly `REJECTED` by the reviewer, deletes
-  the temporary extracted text JSON immediately in `finally`, and aggregates fail-closed.
+  (`VER-01..04` + `VER-06` Step 1 text extraction via `app.verification.cli` with
+  `--require-sandbox-suite` and expected page geometry specs) in separate short-lived
+  isolated subprocesses via `run_isolated_subprocess` with zero secrets.
+- Parent worker delegates `VER-06` Step 2 residual PII scanning directly to
+  `app.verification.pii_rescan.verify_pii_rescan` against `ml-service` using its
+  `ML_SERVICE_TOKEN` and `RejectedRegionSpec` 1-to-1 suppression, unlinks temporary
+  staging files immediately in `finally`, and aggregates fail-closed.
 - On `PASS`: atomically promotes PDF (`0640`, `O_NOFOLLOW`, `fsync`, per-doc flock),
   inserts `ExportArtifactORM` + `VerificationReportORM(export_id=artifact.id)`, updates
   `DocumentORM.status = 'REDACTED'`, and CAS-commits `JobORM.status = 'SUCCEEDED'`.
@@ -27,14 +29,14 @@ import sys
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.contracts.api import VerificationStatus
 from app.contracts.geometry import VisualRect
-from app.contracts.ml_service import DetectResponse
 from app.db.models import (
     DetectedEntityORM,
     DocumentPageORM,
@@ -43,16 +45,16 @@ from app.db.models import (
     ReviewRevisionORM,
     VerificationReportORM,
 )
-from app.ml_service.client import MlServiceError
 from app.security.audit import record_audit_event
 from app.verification.models import (
     VERIFIER_VERSION,
     CheckResult,
+    ExtractedPageText,
     RedactionTarget,
-    VerificationFinding,
+    RejectedRegionSpec,
     combine_statuses,
-    sha256_text,
 )
+from app.verification.pii_rescan import CHECK_CODE_VER06, verify_pii_rescan
 from app.worker.runner import (
     DocumentTombstonedError,
     LeaseLostError,
@@ -65,8 +67,6 @@ from app.worker.sandbox import SandboxExecutionError, run_isolated_subprocess
 from app.worker.stages.analyze_stage import (
     MlClientFactory,
     _default_ml_client_factory,
-    _pack_ml_batches,
-    _split_page_text_chunks,
 )
 
 _EXPORT_KEY_RE = re.compile(
@@ -75,8 +75,8 @@ _EXPORT_KEY_RE = re.compile(
 _PDF_MAGIC = b"%PDF-"
 _DEFAULT_EXPORT_MAX_RSS_MB = 1024.0
 _ACTIVE_REDACT_STATUSES = frozenset({"ACCEPTED", "MANUAL"})
-_VALID_VERIF_STATUSES = frozenset({"PASS", "FAIL", "INCONCLUSIVE"})
-CHECK_CODE_VER06 = "VER-06"
+_REQUIRED_SANDBOX_CHECKS = ("VER-01", "VER-02", "VER-03", "VER-04")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 RedactionCmdBuilder = Callable[
     [Path, Path, Path, Path, str],
@@ -89,9 +89,10 @@ class _ExportSnapshot:
     revision_id: str
     revision_no: int
     model_version: str
+    expected_page_count: int
     redaction_plan: Dict[str, Any]
     verif_targets: List[Dict[str, Any]]
-    rejected_hashes_by_page: Dict[int, Set[str]]
+    rejected_regions: List[RejectedRegionSpec]
 
 
 def parse_export_revision_no(
@@ -187,21 +188,26 @@ def _load_export_snapshot(
     )
 
     entity_ids = [r.entity_id for r in regions if r.entity_id]
-    entity_hash_by_id: Dict[str, str] = {}
+    entity_info_by_id: Dict[str, Tuple[str, str]] = {}
     for idx in range(0, len(entity_ids), 500):
         chunk = entity_ids[idx : idx + 500]
         rows = db.execute(
-            select(DetectedEntityORM.id, DetectedEntityORM.text_hash).where(
-                DetectedEntityORM.id.in_(chunk)
-            )
+            select(
+                DetectedEntityORM.id,
+                DetectedEntityORM.text_hash,
+                DetectedEntityORM.canonical_group,
+            ).where(DetectedEntityORM.id.in_(chunk))
         ).all()
-        for ent_id, ent_hash in rows:
+        for ent_id, ent_hash, ent_group in rows:
             if ent_hash:
-                entity_hash_by_id[str(ent_id)] = str(ent_hash)
+                entity_info_by_id[str(ent_id)] = (
+                    str(ent_hash).strip().lower(),
+                    str(ent_group or "").strip(),
+                )
 
     plan_regions: List[Dict[str, Any]] = []
     verif_targets: List[Dict[str, Any]] = []
-    rejected_hashes_by_page: Dict[int, Set[str]] = {}
+    rejected_regions: List[RejectedRegionSpec] = []
 
     for reg in regions:
         reg_status = str(reg.status).upper()
@@ -210,6 +216,23 @@ def _load_export_snapshot(
                 "EXPORT_UNRESOLVED_REGIONS",
                 "LOCKED revision still contains unresolved PROPOSED regions.",
             )
+
+        ent_info = entity_info_by_id.get(str(reg.entity_id)) if reg.entity_id else None
+        ent_hash = ent_info[0] if ent_info else None
+        ent_group = ent_info[1] if ent_info else None
+
+        if reg_status == "REJECTED":
+            resolved_group = (ent_group or str(reg.canonical_group or "")).strip()
+            if ent_hash and _SHA256_HEX_RE.fullmatch(ent_hash) and resolved_group:
+                rejected_regions.append(
+                    RejectedRegionSpec(
+                        page_number=int(reg.page_number),
+                        text_sha256=ent_hash,
+                        region_id=str(reg.id),
+                        canonical_group=resolved_group[:64],
+                    )
+                )
+
         raw_rects = reg.visual_rects if isinstance(reg.visual_rects, list) else []
         cleaned_rects: List[List[float]] = []
         for raw_rect in raw_rects:
@@ -234,12 +257,8 @@ def _load_export_snapshot(
             }
         )
 
-        ent_hash = entity_hash_by_id.get(str(reg.entity_id)) if reg.entity_id else None
-        if reg_status == "REJECTED":
-            if ent_hash:
-                rejected_hashes_by_page.setdefault(int(reg.page_number), set()).add(ent_hash)
-        elif reg_status in _ACTIVE_REDACT_STATUSES:
-            expected_hashes = [ent_hash] if ent_hash else []
+        if reg_status in _ACTIVE_REDACT_STATUSES:
+            expected_hashes = [ent_hash] if (ent_hash and _SHA256_HEX_RE.fullmatch(ent_hash)) else []
             for rect_vals in cleaned_rects:
                 x0, y0, x1, y1 = rect_vals
                 if x1 <= x0 or y1 <= y0:
@@ -279,9 +298,10 @@ def _load_export_snapshot(
         revision_id=str(latest_rev.id),
         revision_no=int(latest_rev.revision_no),
         model_version=rev_model_version,
+        expected_page_count=len(pages),
         redaction_plan=redaction_plan,
         verif_targets=verif_targets,
-        rejected_hashes_by_page=rejected_hashes_by_page,
+        rejected_regions=rejected_regions,
     )
 
 
@@ -351,172 +371,28 @@ def _normalize_status(raw: Any) -> VerificationStatus:
     return "INCONCLUSIVE"
 
 
-def _run_ver06_parent_scan(
-    ctx: StageContext,
-    *,
+def _load_extracted_pages_payload(
     extract_text_json: Path,
-    rejected_hashes_by_page: Mapping[int, Set[str]],
-    ml_client_factory: Optional[MlClientFactory] = None,
-) -> CheckResult:
-    """Run parent-side VER-06 residual PII check via MlServiceClient (fail-closed)."""
+) -> Tuple[List[ExtractedPageText], Optional[str]]:
+    """Load transient sandbox-extracted page texts for parent-side verify_pii_rescan()."""
     if not extract_text_json.is_file():
-        return CheckResult(
-            check_code=CHECK_CODE_VER06,
-            status="INCONCLUSIVE",
-            leak_count=0,
-            findings=[],
-            metadata={"reason": "EXTRACTED_TEXT_MISSING"},
-        )
-
+        return ([], "FileNotFoundError")
     try:
-        extracted = json.loads(extract_text_json.read_text(encoding="utf-8"))
+        raw = json.loads(extract_text_json.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        return CheckResult(
-            check_code=CHECK_CODE_VER06,
-            status="INCONCLUSIVE",
-            leak_count=0,
-            findings=[],
-            metadata={"reason": "EXTRACTED_TEXT_INVALID", "error_type": type(exc).__name__},
-        )
-
-    if extracted.get("text_extraction_error"):
-        return CheckResult(
-            check_code=CHECK_CODE_VER06,
-            status="INCONCLUSIVE",
-            leak_count=0,
-            findings=[],
-            metadata={
-                "reason": "PDF_TEXT_EXTRACTION_FAILED",
-                "error_type": str(extracted["text_extraction_error"])[:64],
-            },
-        )
-
-    pages = extracted.get("pages")
-    if not isinstance(pages, list):
-        return CheckResult(
-            check_code=CHECK_CODE_VER06,
-            status="INCONCLUSIVE",
-            leak_count=0,
-            findings=[],
-            metadata={"reason": "EXTRACTED_PAGES_INVALID"},
-        )
-
-    page_text_by_no: Dict[int, str] = {}
-    all_chunks = []
-    for item in pages:
-        pno = int(item.get("page_number", 0))
-        text = str(item.get("text") or "")
-        if pno < 1:
-            continue
-        page_text_by_no[pno] = text
-        all_chunks.extend(_split_page_text_chunks(pno, text))
-
-    batches = _pack_ml_batches(all_chunks)
-    if not batches:
-        return CheckResult(
-            check_code=CHECK_CODE_VER06,
-            status="PASS",
-            leak_count=0,
-            findings=[],
-            metadata={"scanned_pages": len(page_text_by_no), "skipped_rejected_spans": 0},
-        )
-
-    findings: List[VerificationFinding] = []
-    skipped_rejected = 0
-    model_version = ctx.config.default_ner_version
-    degraded_seen = False
-
-    client_factory = ml_client_factory or _default_ml_client_factory
-    ml_client = client_factory(ctx.config)
+        return ([], type(exc).__name__)
+    if not isinstance(raw, dict):
+        return ([], "ValueError")
+    if raw.get("text_extraction_error"):
+        return ([], str(raw["text_extraction_error"]))
+    raw_pages = raw.get("pages")
+    if not isinstance(raw_pages, list):
+        return ([], "ValueError")
     try:
-        for batch_idx, batch in enumerate(batches):
-            ctx.on_heartbeat()
-            _ensure_attempt_active(ctx)
-            req_id = f"ver06-{ctx.job.id[:16]}-a{ctx.job.attempt}-b{batch_idx}"
-            chunk_lookup = {item.block.block_id: item for item in batch}
-            try:
-                resp: DetectResponse = ml_client.detect_blocks(
-                    [item.block for item in batch],
-                    request_id=req_id,
-                )
-            except (MlServiceError, OSError, RuntimeError) as exc:
-                return CheckResult(
-                    check_code=CHECK_CODE_VER06,
-                    status="INCONCLUSIVE",
-                    leak_count=0,
-                    findings=[],
-                    metadata={
-                        "reason": "ML_SERVICE_VERIFICATION_UNAVAILABLE",
-                        "error_type": type(exc).__name__,
-                    },
-                )
-
-            if resp.model_version:
-                model_version = str(resp.model_version)[:32]
-            if resp.degraded:
-                degraded_seen = True
-                if not ctx.config.allow_rule_only_fallback:
-                    return CheckResult(
-                        check_code=CHECK_CODE_VER06,
-                        status="INCONCLUSIVE",
-                        leak_count=0,
-                        findings=[],
-                        metadata={
-                            "reason": "ML_SERVICE_DEGRADED",
-                            "model_version": model_version,
-                        },
-                    )
-
-            for block_result in resp.results:
-                chunk = chunk_lookup.get(block_result.block_id)
-                if chunk is None:
-                    continue
-                page_text = page_text_by_no.get(chunk.page_number, "")
-                page_len = len(page_text)
-                allowed_rejected = rejected_hashes_by_page.get(chunk.page_number, set())
-                for span in block_result.spans:
-                    abs_start = chunk.char_offset + int(span.start)
-                    abs_end = chunk.char_offset + int(span.end)
-                    if abs_start < 0 or abs_end <= abs_start or abs_end > page_len:
-                        continue
-                    span_text = page_text[abs_start:abs_end]
-                    span_hash = sha256_text(span_text)
-                    if span_hash in allowed_rejected:
-                        skipped_rejected += 1
-                        continue
-                    findings.append(
-                        VerificationFinding(
-                            check_code=CHECK_CODE_VER06,
-                            category="RESIDUAL_PII_DETECTED",
-                            page_number=chunk.page_number,
-                            region_id=None,
-                            object_path=None,
-                            char_count=abs_end - abs_start,
-                            text_sha256=span_hash,
-                            detail=(
-                                f"Residual {str(span.canonical_group)[:32]} span detected "
-                                "outside explicitly rejected regions."
-                            ),
-                        )
-                    )
-    finally:
-        close_fn = getattr(ml_client, "close", None)
-        if callable(close_fn):
-            close_fn()
-
-    status: VerificationStatus = "FAIL" if findings else "PASS"
-    return CheckResult(
-        check_code=CHECK_CODE_VER06,
-        status=status,
-        leak_count=len(findings),
-        findings=findings,
-        metadata={
-            "scanned_pages": len(page_text_by_no),
-            "skipped_rejected_spans": skipped_rejected,
-            "model_version": model_version,
-            "degraded": degraded_seen,
-        },
-    )
+        pages = [ExtractedPageText.model_validate(item) for item in raw_pages]
+    except (ValidationError, ValueError, TypeError) as exc:
+        return ([], type(exc).__name__)
+    return (pages, None)
 
 
 def handle_export(
@@ -525,6 +401,8 @@ def handle_export(
     ml_client_factory: Optional[MlClientFactory] = None,
     redaction_cmd_builder: Optional[RedactionCmdBuilder] = None,
     qpdf_binary: str = "qpdf",
+    pdftoppm_binary: str = "pdftoppm",
+    tesseract_binary: str = "tesseract",
     subprocess_max_rss_mb: float = _DEFAULT_EXPORT_MAX_RSS_MB,
 ) -> str:
     """Execute EXPORT redaction + VER-01..06 fail-closed gate and CAS-commit outcome atomically."""
@@ -543,6 +421,7 @@ def handle_export(
     redaction_report_path = ctx.staging_dir / "redaction_report.json"
     staged_redacted_pdf = ctx.staging_dir / f"redacted_r{target_rev_no}.pdf"
     verif_targets_path = ctx.staging_dir / "verif_targets.json"
+    expected_pages_path = ctx.staging_dir / "expected_pages.json"
     verif_output_path = ctx.staging_dir / "verif_output.json"
     extract_text_path = ctx.staging_dir / "extract_text.json"
 
@@ -585,7 +464,8 @@ def handle_export(
     ctx.on_heartbeat()
     _ensure_attempt_active(ctx)
 
-    # Execute VER-01..04 + pdfplumber text extraction in isolated zero-secret subprocess.
+    # Execute VER-01..04 (via app.verification.cli --require-sandbox-suite + expected pages)
+    # and VER-06 Step 1 pdfplumber text extraction inside an isolated zero-secret subprocess.
     verif_targets_path.write_text(
         json.dumps(snapshot.verif_targets, ensure_ascii=False),
         encoding="utf-8",
@@ -598,14 +478,23 @@ def handle_export(
         "app.worker.stages.verify_subprocess",
         "--input",
         str(staged_redacted_pdf),
-        "--targets-json",
+        "--original-pdf",
+        str(ctx.pdf_path),
+        "--expected-pages",
+        str(expected_pages_path),
+        "--targets",
         str(verif_targets_path),
-        "--output-json",
+        "--output",
         str(verif_output_path),
-        "--extract-text-json",
+        "--extracted-text-out",
         str(extract_text_path),
+        "--require-sandbox-suite",
         "--qpdf-binary",
         qpdf_binary,
+        "--pdftoppm-binary",
+        pdftoppm_binary,
+        "--tesseract-binary",
+        tesseract_binary,
     ]
 
     checks_dict: Dict[str, Dict[str, Any]] = {}
@@ -644,16 +533,57 @@ def handle_export(
                 },
             ).to_dict()
 
-        ver06_result = _run_ver06_parent_scan(
-            ctx,
-            extract_text_json=extract_text_path,
-            rejected_hashes_by_page=snapshot.rejected_hashes_by_page,
-            ml_client_factory=ml_client_factory,
-        )
+        for req_code in _REQUIRED_SANDBOX_CHECKS:
+            if req_code not in checks_dict:
+                subproc_verif_failed = True
+                checks_dict[req_code] = CheckResult(
+                    check_code=req_code,
+                    status="INCONCLUSIVE",
+                    leak_count=0,
+                    findings=[],
+                    metadata={"reason": "SANDBOX_CHECK_MISSING"},
+                ).to_dict()
+
+        ver04_meta = (checks_dict.get("VER-04") or {}).get("metadata") or {}
+        ver04_expected = ver04_meta.get("expected_page_count")
+        resolved_expected_pages: Optional[int] = None
+        if isinstance(ver04_expected, int) and ver04_expected > 0:
+            resolved_expected_pages = ver04_expected
+        elif snapshot.expected_page_count > 0:
+            resolved_expected_pages = snapshot.expected_page_count
+        elif ctx.page_count > 0:
+            resolved_expected_pages = ctx.page_count
+
+        extracted_pages, extraction_error = _load_extracted_pages_payload(extract_text_path)
+        client_factory = ml_client_factory or _default_ml_client_factory
+        ml_client = client_factory(ctx.config)
+        try:
+            ver06_result = verify_pii_rescan(
+                extracted_pages,
+                ml_client=ml_client,
+                rejected_regions=snapshot.rejected_regions,
+                expected_page_count=resolved_expected_pages,
+                extraction_error=extraction_error,
+                request_id=f"ver06-{ctx.job.id[:16]}-a{ctx.job.attempt}",
+                on_heartbeat=ctx.on_heartbeat,
+                is_cancelled=ctx.is_cancelled,
+            )
+        finally:
+            close_fn = getattr(ml_client, "close", None)
+            if callable(close_fn):
+                close_fn()
         checks_dict[CHECK_CODE_VER06] = ver06_result.to_dict()
     finally:
         # Always scrub temporary extracted page text immediately after VER-06.
         ctx.store.delete_file_quiet(extract_text_path)
+        ctx.store.delete_file_quiet(expected_pages_path)
+
+    # If the document was tombstoned or lease was lost during VER-06, abort before persisting a report.
+    try:
+        _ensure_attempt_active(ctx)
+    except (DocumentTombstonedError, LeaseLostError):
+        ctx.store.delete_file_quiet(staged_redacted_pdf)
+        raise
 
     statuses: List[VerificationStatus] = [
         _normalize_status(payload.get("status")) for payload in checks_dict.values()

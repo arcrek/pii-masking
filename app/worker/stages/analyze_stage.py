@@ -4,8 +4,9 @@ Architecture invariants:
 - Strictly zero `fitz` / `pymupdf` imports in the parent worker process.
 - Untrusted PDF page classification, extraction, and preview PNG rendering execute inside
   `run_isolated_subprocess(python -m app.worker.stages.analyze_subprocess)` with zero secrets.
-- Parent worker batches page texts against `MlServiceClient.detect_blocks()` honoring
-  `MAX_DETECT_BLOCKS`, `MAX_CHARS_PER_BLOCK`, and `MAX_TOTAL_CHARS`.
+- Parent worker batches overlapping page text windows (`_CHUNK_OVERLAP_CHARS = 512`) against
+  `MlServiceClient.detect_blocks()` honoring `MAX_DETECT_BLOCKS`, `MAX_CHARS_PER_BLOCK`, and
+  `MAX_TOTAL_CHARS`, and deduplicates spans cleanly across chunk boundaries.
 - Domain rows (`document_pages`, `detected_entities`, `review_revisions`, `review_regions`,
   `documents.status`) and `JobORM.status = 'SUCCEEDED'` commit atomically inside ONE
   CAS-fenced transaction (`_cas_update_owned_job`) so retries and crash recovery are
@@ -27,7 +28,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.contracts.document_ir import CanonicalEntity, RegionPayload, TokenIR
-from app.contracts.geometry import VisualRect, clamp_and_pad_rect
+from app.contracts.geometry import VisualRect, clamp_and_pad_rect, merge_line_rects
 from app.contracts.ml_service import (
     MAX_CHARS_PER_BLOCK,
     MAX_DETECT_BLOCKS,
@@ -49,6 +50,7 @@ from app.ml_service.client import (
 )
 from app.security.audit import record_audit_event
 from app.verification.models import sha256_text
+from app.verification.pii_rescan import normalize_span_text
 from app.worker.runner import (
     DocumentTombstonedError,
     LeaseLostError,
@@ -60,11 +62,13 @@ from app.worker.runner import (
 from app.worker.sandbox import run_isolated_subprocess
 from config.system_config import SystemConfig
 
-_PAGE_RETRY_KEY_RE = re.compile(r"^retry:([A-Za-z0-9][A-Za-z0-9_-]{0,63}):p([1-9][0-9]*):r([1-9][0-9]*)$")
+_PAGE_RETRY_KEY_RE = re.compile(
+    r"^retry:([A-Za-z0-9][A-Za-z0-9_-]{0,63}):p([1-9][0-9]*):r([1-9][0-9]*)$"
+)
 _DEFAULT_ANALYZE_MAX_RSS_MB = 1024.0
 _DEFAULT_PREVIEW_DPI = 150
 _DEFAULT_REGION_PADDING_PT = 1.5
-_LINE_OVERLAP_RATIO = 0.45
+_CHUNK_OVERLAP_CHARS = 512
 
 MlClientFactory = Callable[[SystemConfig], Any]
 
@@ -74,6 +78,7 @@ class _TextChunk:
     page_number: int
     char_offset: int
     block: DetectBlockInput
+    chunk_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -88,6 +93,16 @@ class _EntityRecord:
     confidence_score: float
     source: str
     model_version: str
+
+
+@dataclass(frozen=True)
+class _ChunkSpanCandidate:
+    entity: _EntityRecord
+    chunk_index: int
+    touches_left_cut: bool
+    touches_right_cut: bool
+    left_cut_pos: int
+    right_cut_pos: int
 
 
 def parse_page_retry_key(
@@ -124,37 +139,168 @@ def _split_page_text_chunks(
     text: str,
     *,
     max_chars_per_block: int = MAX_CHARS_PER_BLOCK,
+    overlap_chars: int = _CHUNK_OVERLAP_CHARS,
 ) -> List[_TextChunk]:
-    """Split oversized page text into offset-tracked blocks within MAX_CHARS_PER_BLOCK."""
+    """Split oversized page text into overlapping offset-tracked blocks within MAX_CHARS_PER_BLOCK."""
     if not text or not text.strip():
         return []
-    chunks: List[_TextChunk] = []
-    pos = 0
     total = len(text)
+    if total <= max_chars_per_block:
+        return [
+            _TextChunk(
+                page_number=page_number,
+                char_offset=0,
+                block=DetectBlockInput(
+                    block_id=f"p{page_number}-c0",
+                    text=text,
+                    lang_hint="auto",
+                ),
+                chunk_index=0,
+            )
+        ]
+
+    safe_overlap = min(max(0, int(overlap_chars)), max(0, max_chars_per_block // 4))
+    step = max(1, max_chars_per_block - safe_overlap)
+    chunks: List[_TextChunk] = []
+    offset = 0
     chunk_idx = 0
-    while pos < total:
-        end = min(total, pos + max_chars_per_block)
-        if end < total:
-            # Prefer splitting on whitespace near the end of the chunk to avoid mid-word cuts.
-            split_at = text.rfind(" ", pos + max(1, max_chars_per_block // 2), end)
-            if split_at > pos:
-                end = split_at + 1
-        segment = text[pos:end]
-        if segment.strip():
+
+    while offset < total:
+        piece = text[offset : offset + max_chars_per_block]
+        if piece.strip():
             chunks.append(
                 _TextChunk(
                     page_number=page_number,
-                    char_offset=pos,
+                    char_offset=offset,
                     block=DetectBlockInput(
                         block_id=f"p{page_number}-c{chunk_idx}",
-                        text=segment,
+                        text=piece,
                         lang_hint="auto",
                     ),
+                    chunk_index=chunk_idx,
                 )
             )
             chunk_idx += 1
-        pos = end
+        if offset + max_chars_per_block >= total:
+            break
+        offset += step
+
     return chunks
+
+
+def _is_mid_token_cut(page_text: str, cut_pos: int) -> bool:
+    """Return True if an artificial chunk cut sliced directly through non-whitespace text."""
+    if cut_pos <= 0 or cut_pos >= len(page_text):
+        return False
+    return not page_text[cut_pos - 1].isspace() and not page_text[cut_pos].isspace()
+
+
+def _deduplicate_page_candidates(
+    candidates: Sequence[_ChunkSpanCandidate],
+    page_text: str,
+) -> List[_EntityRecord]:
+    """Deduplicate overlapping chunk detections and suppress truncated boundary-cut fragments."""
+    if not candidates:
+        return []
+
+    span_windows: Dict[Tuple[int, int, str], set[int]] = {}
+    for cand in candidates:
+        key = (
+            cand.entity.char_start,
+            cand.entity.char_end,
+            cand.entity.canonical_group.upper(),
+        )
+        span_windows.setdefault(key, set()).add(cand.chunk_index)
+
+    adjacent_confirmed = {
+        key for key, idxs in span_windows.items() if any((i + 1) in idxs for i in idxs)
+    }
+
+    # Step 1: Drop truncated fragments touching an artificial chunk cut unless confirmed by
+    # adjacent overlapping windows or untouched by any overlapping non-cut/longer detection.
+    filtered: List[_ChunkSpanCandidate] = []
+    for cand in candidates:
+        touches_cut = cand.touches_left_cut or cand.touches_right_cut
+        if not touches_cut:
+            filtered.append(cand)
+            continue
+
+        key = (
+            cand.entity.char_start,
+            cand.entity.char_end,
+            cand.entity.canonical_group.upper(),
+        )
+        if key in adjacent_confirmed:
+            filtered.append(cand)
+            continue
+
+        cut_mid_token = (
+            cand.touches_left_cut and _is_mid_token_cut(page_text, cand.left_cut_pos)
+        ) or (
+            cand.touches_right_cut and _is_mid_token_cut(page_text, cand.right_cut_pos)
+        )
+        if cut_mid_token:
+            continue
+
+        cand_len = cand.entity.char_end - cand.entity.char_start
+        superseded_by_intact = any(
+            other is not cand
+            and other.entity.char_start < cand.entity.char_end
+            and other.entity.char_end > cand.entity.char_start
+            and (
+                not (other.touches_left_cut or other.touches_right_cut)
+                or (other.entity.char_end - other.entity.char_start) > cand_len
+            )
+            for other in candidates
+        )
+        if not superseded_by_intact:
+            filtered.append(cand)
+
+    # Step 2: Collapse exact duplicate (char_start, char_end, canonical_group) detections across
+    # overlapping windows, preferring non-cut spans and higher confidence scores.
+    best_by_exact: Dict[Tuple[int, int, str], _ChunkSpanCandidate] = {}
+    for cand in filtered:
+        key = (
+            cand.entity.char_start,
+            cand.entity.char_end,
+            cand.entity.canonical_group.upper(),
+        )
+        prev = best_by_exact.get(key)
+        if prev is None:
+            best_by_exact[key] = cand
+            continue
+        prev_cut = prev.touches_left_cut or prev.touches_right_cut
+        curr_cut = cand.touches_left_cut or cand.touches_right_cut
+        if (prev_cut and not curr_cut) or (
+            prev_cut == curr_cut
+            and cand.entity.confidence_score > prev.entity.confidence_score
+        ):
+            best_by_exact[key] = cand
+
+    ordered_unique = sorted(
+        (c.entity for c in best_by_exact.values()),
+        key=lambda e: (
+            e.char_start,
+            -(e.char_end - e.char_start),
+            e.canonical_group,
+            -e.confidence_score,
+        ),
+    )
+
+    # Step 3: Drop strict sub-spans of the same canonical_group (e.g. partial multi-word fragments
+    # at a space boundary inside an overlapping chunk window).
+    deduped: List[_EntityRecord] = []
+    for ent in ordered_unique:
+        is_contained_same_group = any(
+            kept.canonical_group.upper() == ent.canonical_group.upper()
+            and kept.char_start <= ent.char_start
+            and ent.char_end <= kept.char_end
+            for kept in deduped
+        )
+        if not is_contained_same_group:
+            deduped.append(ent)
+
+    return deduped
 
 
 def _pack_ml_batches(
@@ -190,58 +336,6 @@ def _try_import_se3_region_mapper() -> Any:
     except ImportError:
         return None
     return getattr(mod, "map_entities_to_regions", None)
-
-
-def _merge_line_rects(
-    rects: Sequence[VisualRect],
-    *,
-    visual_width: float,
-    visual_height: float,
-    padding_pt: float = _DEFAULT_REGION_PADDING_PT,
-) -> List[List[float]]:
-    """Group overlapping same-line token rectangles into padded, clamped visual rects."""
-    if not rects:
-        return []
-    ordered = sorted(rects, key=lambda r: (round(r.y0, 2), round(r.x0, 2)))
-    lines: List[List[VisualRect]] = []
-
-    for rect in ordered:
-        placed = False
-        for line in lines:
-            ref = line[-1]
-            overlap_y = min(ref.y1, rect.y1) - max(ref.y0, rect.y0)
-            min_h = max(min(ref.height, rect.height), 1e-3)
-            if overlap_y / min_h >= _LINE_OVERLAP_RATIO:
-                line.append(rect)
-                placed = True
-                break
-        if not placed:
-            lines.append([rect])
-
-    merged: List[List[float]] = []
-    for line in lines:
-        raw = VisualRect(
-            x0=min(r.x0 for r in line),
-            y0=min(r.y0 for r in line),
-            x1=max(r.x1 for r in line),
-            y1=max(r.y1 for r in line),
-        )
-        padded = clamp_and_pad_rect(
-            raw,
-            max_width=visual_width,
-            max_height=visual_height,
-            padding=padding_pt,
-        )
-        if padded.x1 > padded.x0 and padded.y1 > padded.y0:
-            merged.append(
-                [
-                    round(padded.x0, 3),
-                    round(padded.y0, 3),
-                    round(padded.x1, 3),
-                    round(padded.y1, 3),
-                ]
-            )
-    return merged
 
 
 def _map_page_entities_to_regions(
@@ -307,7 +401,7 @@ def _map_page_entities_to_regions(
         if regions_out:
             return regions_out
 
-    # Deterministic offset-overlap fallback mapper (strictly by char offsets; never raw text search).
+    # Deterministic offset-overlap fallback mapper using shared CORE-02 merge_line_rects.
     mapped: List[RegionPayload] = []
     for ent in entities:
         matched_rects: List[VisualRect] = []
@@ -316,12 +410,25 @@ def _map_page_entities_to_regions(
                 x0, y0, x1, y1 = tok.visual_bbox
                 if x1 > x0 and y1 > y0:
                     matched_rects.append(VisualRect(x0=x0, y0=y0, x1=x1, y1=y1))
-        visual_rects = _merge_line_rects(
-            matched_rects,
-            visual_width=visual_width,
-            visual_height=visual_height,
-            padding_pt=_DEFAULT_REGION_PADDING_PT,
-        )
+
+        visual_rects: List[List[float]] = []
+        for line_rect in merge_line_rects(matched_rects):
+            padded = clamp_and_pad_rect(
+                line_rect,
+                max_width=visual_width,
+                max_height=visual_height,
+                padding=_DEFAULT_REGION_PADDING_PT,
+            )
+            if padded.x1 > padded.x0 and padded.y1 > padded.y0:
+                visual_rects.append(
+                    [
+                        round(padded.x0, 3),
+                        round(padded.y0, 3),
+                        round(padded.x1, 3),
+                        round(padded.y1, 3),
+                    ]
+                )
+
         if not visual_rects:
             continue
         mapped.append(
@@ -366,6 +473,19 @@ def _load_latest_revision(db: Session, document_id: str) -> Optional[ReviewRevis
         .order_by(ReviewRevisionORM.revision_no.desc())
         .limit(1)
     ).scalar_one_or_none()
+
+
+def _assert_full_analyze_allowed(db: Session, document_id: str) -> Optional[ReviewRevisionORM]:
+    """Return existing revision 1 DRAFT if present, or fail terminally if reviewer work exists."""
+    latest_rev = _load_latest_revision(db, document_id)
+    if latest_rev is None:
+        return None
+    if int(latest_rev.revision_no) > 1 or str(latest_rev.status).upper() != "DRAFT":
+        raise TerminalJobError(
+            "ANALYZE_SUPERSEDED",
+            "Document already has reviewer edits or a non-DRAFT revision.",
+        )
+    return latest_rev
 
 
 def _upsert_document_page(
@@ -431,7 +551,7 @@ def handle_analyze(
     _ensure_attempt_active(ctx)
     retry_target = parse_page_retry_key(ctx.job.idempotency_key, ctx.document_id)
 
-    # Pre-check PAGE_RETRY revision & page bounds before burning subprocess/ML compute.
+    # Pre-check revision & page bounds before burning subprocess/ML compute.
     if retry_target is not None:
         target_page_no, target_rev_no = retry_target
         if ctx.page_count > 0 and target_page_no > ctx.page_count:
@@ -450,6 +570,9 @@ def handle_analyze(
                     "PAGE_RETRY_SUPERSEDED",
                     "Target draft revision for PAGE_RETRY has been superseded or locked.",
                 )
+    else:
+        with ctx.session_factory() as db:
+            _assert_full_analyze_allowed(db, ctx.document_id)
 
     output_json = ctx.staging_dir / "analyze_pages.json"
     previews_staging_dir = ctx.staging_dir / "previews"
@@ -507,7 +630,7 @@ def handle_analyze(
     ctx.on_heartbeat()
     _ensure_attempt_active(ctx)
 
-    # Build offset-tracked ML blocks and invoke ML service in bounded batches.
+    # Build overlapping offset-tracked ML blocks and invoke ML service in bounded batches.
     all_chunks: List[_TextChunk] = []
     page_text_by_no: Dict[int, str] = {}
     for page_data in pages_list:
@@ -517,7 +640,7 @@ def handle_analyze(
         all_chunks.extend(_split_page_text_chunks(page_no, full_text))
 
     batches = _pack_ml_batches(all_chunks)
-    entities_by_page: Dict[int, List[_EntityRecord]] = {
+    candidates_by_page: Dict[int, List[_ChunkSpanCandidate]] = {
         int(p["page_number"]): [] for p in pages_list
     }
     detected_model_version = ctx.config.default_ner_version
@@ -558,12 +681,25 @@ def handle_analyze(
                         continue
                     page_text = page_text_by_no.get(chunk.page_number, "")
                     page_len = len(page_text)
+                    chunk_text_len = len(chunk.block.text)
+                    chunk_start = chunk.char_offset
+                    chunk_end = chunk_start + chunk_text_len
+                    has_left_cut = chunk_start > 0
+                    has_right_cut = chunk_end < page_len
+
                     for span in block_result.spans:
-                        abs_start = chunk.char_offset + int(span.start)
-                        abs_end = chunk.char_offset + int(span.end)
+                        rel_start = int(span.start)
+                        rel_end = int(span.end)
+                        if rel_start < 0 or rel_end <= rel_start or rel_end > chunk_text_len:
+                            continue
+                        abs_start = chunk_start + rel_start
+                        abs_end = chunk_start + rel_end
                         if abs_start < 0 or abs_end <= abs_start or abs_end > page_len:
                             continue
                         span_text = page_text[abs_start:abs_end]
+                        norm_span = normalize_span_text(span_text)
+                        if not norm_span:
+                            continue
                         ent = _EntityRecord(
                             id=str(uuid.uuid4()),
                             page_number=chunk.page_number,
@@ -571,16 +707,33 @@ def handle_analyze(
                             canonical_group=str(span.canonical_group)[:32],
                             char_start=abs_start,
                             char_end=abs_end,
-                            text_hash=sha256_text(span_text),
+                            text_hash=sha256_text(norm_span),
                             confidence_score=float(span.score),
                             source=str(span.source)[:32],
                             model_version=str(span.model_version or detected_model_version)[:32],
                         )
-                        entities_by_page[chunk.page_number].append(ent)
+                        candidates_by_page[chunk.page_number].append(
+                            _ChunkSpanCandidate(
+                                entity=ent,
+                                chunk_index=chunk.chunk_index,
+                                touches_left_cut=has_left_cut and abs_start <= chunk_start,
+                                touches_right_cut=has_right_cut and abs_end >= chunk_end,
+                                left_cut_pos=chunk_start,
+                                right_cut_pos=chunk_end,
+                            )
+                        )
         finally:
             close_fn = getattr(ml_client, "close", None)
             if callable(close_fn):
                 close_fn()
+
+    entities_by_page: Dict[int, List[_EntityRecord]] = {
+        page_no: _deduplicate_page_candidates(
+            cands,
+            page_text_by_no.get(page_no, ""),
+        )
+        for page_no, cands in candidates_by_page.items()
+    }
 
     # Map detected entities to visual CropBox regions via token offsets.
     regions_by_page: Dict[int, List[RegionPayload]] = {}
@@ -726,7 +879,11 @@ def handle_analyze(
                     )
                 )
 
-            reviewed_map = dict(latest_rev.reviewed_pages) if isinstance(latest_rev.reviewed_pages, dict) else {}
+            reviewed_map = (
+                dict(latest_rev.reviewed_pages)
+                if isinstance(latest_rev.reviewed_pages, dict)
+                else {}
+            )
             reviewed_map[str(target_page_no)] = False
             latest_rev.reviewed_pages = reviewed_map
             latest_rev.pipeline_version = ctx.config.pipeline_version[:32]
@@ -770,26 +927,12 @@ def handle_analyze(
             return "SUCCEEDED"
 
         # Full ANALYZE idempotent persistence (safe across retry attempts / crash recovery).
-        # Verify revision state BEFORE publishing preview PNGs to storage_root/previews.
-        existing_draft = db.execute(
-            select(ReviewRevisionORM).where(
-                ReviewRevisionORM.document_id == ctx.document_id,
-                ReviewRevisionORM.status == "DRAFT",
-            )
-        ).scalar_one_or_none()
-        if existing_draft is None:
-            existing_rev1 = db.execute(
-                select(ReviewRevisionORM).where(
-                    ReviewRevisionORM.document_id == ctx.document_id,
-                    ReviewRevisionORM.revision_no == 1,
-                )
-            ).scalar_one_or_none()
-            if existing_rev1 is not None:
-                db.rollback()
-                raise TerminalJobError(
-                    "ANALYZE_SUPERSEDED",
-                    "Revision 1 already exists in a non-DRAFT state.",
-                )
+        # Reject terminally if revision_no > 1 or non-DRAFT exists BEFORE touching previews.
+        try:
+            existing_draft = _assert_full_analyze_allowed(db, ctx.document_id)
+        except TerminalJobError:
+            db.rollback()
+            raise
 
         persisted_previews: Dict[int, str] = {}
         for page_data in pages_list:
@@ -819,11 +962,13 @@ def handle_analyze(
             )
         )
 
-        # Resolve or create initial DRAFT revision without violating uq_doc_revision / uq_one_draft_per_doc.
+        # Resolve or create initial revision 1 DRAFT and reset reviewed_pages on re-run so
+        # pages containing fresh unreviewed PROPOSED regions are never left marked reviewed=True.
         if existing_draft is not None:
             revision = existing_draft
             revision.pipeline_version = ctx.config.pipeline_version[:32]
             revision.model_version = detected_model_version[:32]
+            revision.reviewed_pages = {}
         else:
             revision = ReviewRevisionORM(
                 id=str(uuid.uuid4()),
@@ -838,7 +983,7 @@ def handle_analyze(
             db.add(revision)
             db.flush()
 
-        # Idempotently replace auto regions and detected entities for the document.
+        # Idempotently replace auto regions (preserving any manual regions) and detected entities.
         db.execute(
             delete(ReviewRegionORM).where(
                 ReviewRegionORM.revision_id == revision.id,
