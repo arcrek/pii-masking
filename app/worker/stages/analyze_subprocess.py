@@ -354,12 +354,14 @@ def _extract_page_payload(
 
     extract_native_page = _try_import_attr("app.ocr.native_extractor", "extract_native_page")
     extract_scanned_page = _try_import_attr("app.ocr.scanned_extractor", "extract_scanned_page")
+    normalize_tokens = _try_import_attr("app.ocr.normalizer", "normalize_tokens_to_page_text")
 
-    collected_tokens: List[Any] = []
+    native_tokens: List[Any] = []
+    scanned_tokens: List[Any] = []
     if cls_res.classification in (PageClassification.NATIVE, PageClassification.MIXED):
         if callable(extract_native_page):
             native_res = extract_native_page(page)
-            collected_tokens.extend(getattr(native_res, "tokens", []) or [])
+            native_tokens.extend(getattr(native_res, "tokens", []) or [])
             warnings.extend(getattr(native_res, "warnings", []) or [])
             native_qual = getattr(native_res, "quality", PageQuality.OK)
             if native_qual == PageQuality.FAILED:
@@ -373,12 +375,22 @@ def _extract_page_payload(
         if callable(extract_scanned_page):
             try:
                 scanned_res = extract_scanned_page(page)
-                collected_tokens.extend(getattr(scanned_res, "tokens", []) or [])
-                warnings.extend(getattr(scanned_res, "warnings", []) or [])
+                scanned_tokens.extend(getattr(scanned_res, "tokens", []) or [])
+                scanned_warns = list(getattr(scanned_res, "warnings", []) or [])
+                if cls_res.classification == PageClassification.MIXED and (
+                    native_tokens or tokens_dicts
+                ):
+                    scanned_warns = [w for w in scanned_warns if w != "EMPTY_IMAGE_PAGE"]
+                warnings.extend(scanned_warns)
                 scanned_qual = getattr(scanned_res, "quality", PageQuality.OK)
-                if scanned_qual == PageQuality.FAILED:
+                if scanned_qual == PageQuality.FAILED and not (
+                    cls_res.classification == PageClassification.MIXED
+                    and (native_tokens or tokens_dicts)
+                ):
                     quality = PageQuality.FAILED
-                elif scanned_qual == PageQuality.NEEDS_ATTENTION and quality == PageQuality.OK:
+                elif scanned_qual in (PageQuality.NEEDS_ATTENTION, PageQuality.FAILED) and (
+                    quality == PageQuality.OK
+                ):
                     quality = PageQuality.NEEDS_ATTENTION
             except Exception:
                 warnings.append("OCR_EXTRACTION_FAILED")
@@ -389,10 +401,50 @@ def _extract_page_payload(
             if quality == PageQuality.OK:
                 quality = PageQuality.NEEDS_ATTENTION
 
+    if cls_res.classification == PageClassification.MIXED and scanned_tokens and (
+        native_tokens or tokens_dicts
+    ):
+        nat_boxes = [
+            _serialize_token(nt, i)["visual_bbox"]
+            for i, nt in enumerate(native_tokens or tokens_dicts)
+        ]
+        filtered_scanned: List[Any] = []
+        for idx_s, st in enumerate(scanned_tokens):
+            sb = _serialize_token(st, idx_s)["visual_bbox"]
+            sx0, sy0, sx1, sy1 = min(sb[0], sb[2]), min(sb[1], sb[3]), max(sb[0], sb[2]), max(sb[1], sb[3])
+            s_area = max((sx1 - sx0) * (sy1 - sy0), 1e-6)
+            cov = 0.0
+            dup = False
+            for nb in nat_boxes:
+                nx0, ny0, nx1, ny1 = min(nb[0], nb[2]), min(nb[1], nb[3]), max(nb[0], nb[2]), max(nb[1], nb[3])
+                inter = max(0.0, min(sx1, nx1) - max(sx0, nx0)) * max(0.0, min(sy1, ny1) - max(sy0, ny0))
+                if inter <= 0.0:
+                    continue
+                n_area = max((nx1 - nx0) * (ny1 - ny0), 1e-6)
+                union = s_area + n_area - inter
+                if (union > 0.0 and (inter / union) >= 0.5) or ((inter / n_area) >= 0.65):
+                    dup = True
+                    break
+                cov += inter
+                if (cov / s_area) >= 0.55:
+                    dup = True
+                    break
+            if not dup:
+                filtered_scanned.append(st)
+        scanned_tokens = filtered_scanned
+
+    collected_tokens: List[Any] = native_tokens + scanned_tokens
     if collected_tokens:
         if tokens_dicts:
             combined = tokens_dicts + collected_tokens
             full_text, tokens_dicts = _tokens_to_text_and_dicts(combined)
+        elif callable(normalize_tokens) and all(isinstance(t, TokenIR) for t in collected_tokens):
+            norm_res = normalize_tokens(collected_tokens)
+            full_text = str(getattr(norm_res, "text", "") or "")
+            tokens_dicts = [
+                _serialize_token(t, idx)
+                for idx, t in enumerate(getattr(norm_res, "tokens", []) or [])
+            ]
         else:
             full_text, tokens_dicts = _tokens_to_text_and_dicts(collected_tokens)
 

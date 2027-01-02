@@ -398,8 +398,17 @@ def _map_page_entities_to_regions(
             visual_height=visual_height,
         )
         regions_out = list(getattr(mapping_res, "regions", []) or [])
-        if regions_out:
-            return regions_out
+        return [
+            RegionPayload(
+                region_id=str(uuid.uuid4()),
+                entity_id=r.entity_id,
+                canonical_group=r.canonical_group,
+                visual_rects=r.visual_rects,
+                status=r.status,
+                provenance=r.provenance,
+            )
+            for r in regions_out
+        ]
 
     # Deterministic offset-overlap fallback mapper using shared CORE-02 merge_line_rects.
     mapped: List[RegionPayload] = []
@@ -867,7 +876,7 @@ def handle_analyze(
             for reg in regions_by_page.get(target_page_no, []):
                 db.add(
                     ReviewRegionORM(
-                        id=reg.region_id or str(uuid.uuid4()),
+                        id=str(uuid.uuid4()),
                         revision_id=latest_rev.id,
                         entity_id=reg.entity_id,
                         page_number=target_page_no,
@@ -1039,7 +1048,7 @@ def handle_analyze(
             for reg in regions_by_page[page_no]:
                 db.add(
                     ReviewRegionORM(
-                        id=reg.region_id or str(uuid.uuid4()),
+                        id=str(uuid.uuid4()),
                         revision_id=revision.id,
                         entity_id=reg.entity_id,
                         page_number=page_no,

@@ -21,6 +21,7 @@ Architecture invariants:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import stat
@@ -232,18 +233,46 @@ def _load_export_snapshot(
                     )
                 )
 
+        is_active_redact = reg_status in _ACTIVE_REDACT_STATUSES
+        if is_active_redact and (
+            not isinstance(reg.visual_rects, list) or len(reg.visual_rects) == 0
+        ):
+            raise TerminalJobError(
+                "EXPORT_INVALID_REGION_GEOMETRY",
+                "Active redaction region has no valid visual_rects.",
+            )
+
         raw_rects = reg.visual_rects if isinstance(reg.visual_rects, list) else []
         cleaned_rects: List[List[float]] = []
         for raw_rect in raw_rects:
-            if isinstance(raw_rect, (list, tuple)) and len(raw_rect) == 4:
-                cleaned_rects.append([float(v) for v in raw_rect])
+            if not isinstance(raw_rect, (list, tuple)) or len(raw_rect) != 4:
+                if is_active_redact:
+                    raise TerminalJobError(
+                        "EXPORT_INVALID_REGION_GEOMETRY",
+                        "Active redaction region contains malformed visual_rects entry.",
+                    )
+                continue
+            coords: List[float] = []
+            valid_coords = True
+            for val in raw_rect:
+                if isinstance(val, bool) or not isinstance(val, (int, float)):
+                    valid_coords = False
+                    break
+                fval = float(val)
+                if not math.isfinite(fval):
+                    valid_coords = False
+                    break
+                coords.append(fval)
+            if not valid_coords or coords[2] <= coords[0] or coords[3] <= coords[1]:
+                if is_active_redact:
+                    raise TerminalJobError(
+                        "EXPORT_INVALID_REGION_GEOMETRY",
+                        "Active redaction region contains non-finite or degenerate visual_rects.",
+                    )
+                continue
+            cleaned_rects.append(coords)
 
         if not cleaned_rects:
-            if reg_status in _ACTIVE_REDACT_STATUSES:
-                raise TerminalJobError(
-                    "EXPORT_INVALID_REGION_GEOMETRY",
-                    "Active redaction region has no valid visual_rects.",
-                )
             continue
 
         reg_prov = str(reg.provenance or "auto").strip().lower()
