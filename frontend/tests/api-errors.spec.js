@@ -540,6 +540,130 @@ test('401 on Queue upload clears state and in-flight upload resolving after 401 
   expect(unexpectedConsoleErrors).toEqual([])
 })
 
+for (const [errorCode, states, guidance] of [
+  ['PDF_BOMB_DETECTED', ['FAILED'], 'giảm dung lượng'],
+  ['PDF_UNSUPPORTED_FILTER', ['RUNNING', 'FAILED'], 'xuất lại PDF'],
+]) {
+  test(`Queue upload shows rejection without refresh for ${errorCode}`, async ({ page }) => {
+    await setCsrfCookie(page, 'test-csrf')
+    await mockAuthenticatedMe(page)
+    await page.clock.install()
+    let polls = 0
+    const pending = { ...DOC_ITEM, status: 'PENDING_INTAKE', processed_pages: 0 }
+    await page.route('**/api/v1/documents', (route) => {
+      if (route.request().method() === 'POST') return route.fulfill({ status: 201, json: pending })
+      const documents = polls >= states.length ? [{ ...pending, status: 'REJECTED' }] : []
+      return route.fulfill({ json: { documents } })
+    })
+    await page.route('**/api/v1/documents/doc-api-1/jobs', (route) => {
+      const status = states[polls++] || 'FAILED'
+      const job = {
+        document_id: pending.document_id,
+        job_id: pending.job_id,
+        job_type: 'ANALYZE',
+        status,
+        error_message: status === 'FAILED' ? errorCode : null,
+      }
+      return route.fulfill({ json: { jobs: [job] } })
+    })
+
+    await page.goto('/#queue')
+    await expect(page.locator('#view-queue')).toContainText('Không có tài liệu phù hợp.')
+    await page.locator('#pdfUploadInput').setInputFiles({
+      name: pending.filename,
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4\\n%%EOF\\n'),
+    })
+    const progress = page.locator('#view-queue progress:visible')
+    await expect(progress).toHaveAttribute('data-state', 'processing')
+    for (const status of states) {
+      await page.clock.fastForward(4000)
+      await expect(page.locator('.queue-job-meta:visible')).toHaveAttribute('data-job-status', status)
+    }
+    await expect(progress).toHaveAttribute('data-state', 'page_error')
+    await expect(page.locator('.queue-error:visible')).toContainText(guidance)
+    await page.clock.fastForward(8000)
+    expect(polls).toBe(states.length)
+  })
+}
+
+test('Queue keeps an upload when the initial list arrives late and jobs start empty', async ({ page }) => {
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+  await page.clock.install()
+  const pending = { ...DOC_ITEM, status: 'PENDING_INTAKE', processed_pages: 0 }
+  let releaseList
+  const gate = new Promise((resolve) => { releaseList = resolve })
+  let lists = 0
+  let polls = 0
+  await page.route('**/api/v1/documents', async (route) => {
+    if (route.request().method() === 'POST') return route.fulfill({ status: 201, json: pending })
+    if (++lists === 1) {
+      await gate
+      return route.fulfill({ json: { documents: [] } })
+    }
+    const status = polls >= 2 ? 'REJECTED' : 'PENDING_INTAKE'
+    return route.fulfill({ json: { documents: [{ ...pending, status }] } })
+  })
+  await page.route('**/api/v1/documents/doc-api-1/review', (route) =>
+    route.fulfill({ json: makeReviewPayload() }))
+  await page.route('**/api/v1/documents/doc-api-1/jobs', (route) => {
+    const jobs = ++polls === 1 ? [] : [{
+      job_id: pending.job_id, job_type: 'ANALYZE', status: 'FAILED', error_message: 'PDF_BOMB_DETECTED',
+    }]
+    return route.fulfill({ json: { jobs } })
+  })
+  await page.goto('/#queue')
+  await expect.poll(() => lists).toBe(1)
+  await page.locator('#pdfUploadInput').setInputFiles({
+    name: pending.filename, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\\n%%EOF\\n'),
+  })
+  const progress = page.locator('#view-queue progress:visible')
+  await expect(progress).toHaveAttribute('data-state', 'processing')
+  const listResponse = page.waitForResponse((res) => res.url().endsWith('/documents'))
+  releaseList()
+  await (await listResponse).finished()
+  await page.clock.fastForward(4000)
+  await expect.poll(() => polls).toBe(1)
+  await expect(progress).toHaveAttribute('data-state', 'processing')
+  await page.clock.fastForward(4000)
+  await expect(progress).toHaveAttribute('data-state', 'page_error')
+  await expect(page.locator('.queue-error:visible')).toContainText('giảm dung lượng')
+})
+
+test('Queue initialization ignores deleted documents even after a stale list retry', async ({ page }) => {
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+  let releaseList
+  const gate = new Promise((resolve) => { releaseList = resolve })
+  let lists = 0
+  const other = { ...DOC_ITEM, document_id: 'doc-other', filename: 'other.pdf' }
+  await page.route('**/api/v1/documents', async (route) => {
+    if (route.request().method() === 'POST') return route.fulfill({ status: 201, json: DOC_ITEM })
+    if (++lists === 1) await gate
+    return route.fulfill({ json: { documents: [DOC_ITEM, other] } })
+  })
+  await page.route('**/api/v1/documents/doc-api-1', (route) =>
+    route.fulfill({ json: { document_id: DOC_ITEM.document_id, status: 'DELETED' } }))
+  await page.route('**/api/v1/documents/doc-api-1/jobs', (route) => route.fulfill({ json: { jobs: [] } }))
+  await page.route('**/api/v1/documents/doc-other/review', (route) =>
+    route.fulfill({ json: { ...makeReviewPayload(), document_id: other.document_id } }))
+
+  await page.goto('/#queue')
+  await expect.poll(() => lists).toBe(1)
+  await page.locator('#pdfUploadInput').setInputFiles({
+    name: DOC_ITEM.filename, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\\n%%EOF\\n'),
+  })
+  await page.locator('[data-delete="doc-api-1"]:visible').click()
+  await page.locator('[data-confirm-delete="doc-api-1"]:visible').click()
+  await expect(page.locator('#toastRegion')).toContainText('Đã xóa')
+  const review = page.waitForRequest('**/api/v1/documents/doc-other/review')
+  releaseList()
+  await review
+  await expect(page.locator('[data-delete="doc-other"]:visible')).toBeVisible()
+  await expect(page.locator('[data-delete="doc-api-1"]')).toHaveCount(0)
+})
+
 test('Queue upload 201 syncs docList so clicking Mở Studio loads the uploaded document', async ({
   page,
 }) => {
@@ -1252,6 +1376,39 @@ test('Switching to loading Doc B disables Studio edits and discards any late Doc
   expect(doc2LockCalls).toBe(0)
   expect(pageErrors).toEqual([])
   expect(unexpectedConsoleErrors).toEqual([])
+})
+
+test('Invalid PATCH revision disables edits and export until a valid reload', async ({ page }) => {
+  await setCsrfCookie(page, 'test-csrf')
+  await mockAuthenticatedMe(page)
+  const writes = []
+  await page.route('**/api/v1/documents', (route) => route.fulfill({ json: { documents: [DOC_ITEM] } }))
+  await page.route('**/api/v1/documents/doc-api-1/**', (route) => {
+    const method = route.request().method()
+    if (method !== 'GET') {
+      writes.push(method)
+      return route.fulfill({ json: makeReviewPayload(null) })
+    }
+    if (!route.request().url().endsWith('/review')) return route.abort()
+    const doc = makeReviewPayload(writes.length ? 3 : 2)
+    if (!writes.length) {
+      doc.revision_status = 'LOCKED'
+      doc.locked_revision = { revision_no: 2, status: 'LOCKED' }
+    }
+    return route.fulfill({ json: doc })
+  })
+
+  await page.goto('/#studio')
+  await page.locator('#hideField').click()
+  await expect(page.locator('#studioErrorBanner')).toContainText('Số phiên bản tài liệu không hợp lệ')
+  await expect(page.locator('#hideField')).toHaveCount(0)
+  await page.goto('/#dlp')
+  await expect(page.locator('#refreshDlpBtn')).toBeVisible()
+  await expect(page.locator('#triggerExportBtn')).toHaveCount(0)
+  await page.goto('/#studio')
+  await page.locator('#reloadLatestBtn').click()
+  await expect(page.locator('#hideField')).toBeEnabled()
+  expect(writes).toEqual(['PATCH'])
 })
 
 test('PATCH returning jumped revision (N+2) clears Undo history to protect concurrent manual edits', async ({
@@ -3032,7 +3189,7 @@ test('Test B5: Cross-doc 404 on download revokes deleted doc and cross-doc 401 o
       await route.fulfill({
         status: 401,
         contentType: 'application/json',
-        body: JSON.stringify({ detail: { error_code: 'AUTH_EXPIRED', message: 'Phiên đăng nhập đã hết hạn.' } }),
+        body: JSON.stringify({ error_code: 'AUTH_EXPIRED', message: 'Phiên đăng nhập đã hết hạn.' }),
       })
       return
     }
@@ -3089,7 +3246,7 @@ test('Test B5: Cross-doc 404 on download revokes deleted doc and cross-doc 401 o
     await route.fulfill({
       status: 404,
       contentType: 'application/json',
-      body: JSON.stringify({ detail: { error_code: 'DOCUMENT_NOT_FOUND', message: 'Tài liệu đã bị xóa.' } }),
+      body: JSON.stringify({ error_code: 'DOCUMENT_NOT_FOUND', message: 'Tài liệu đã bị xóa.' }),
     })
   })
 
