@@ -6,6 +6,7 @@ PyMuPDF text/redaction APIs use unrotated CropBox coords.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Tuple
 
@@ -210,6 +211,41 @@ class PageTransforms:
     pixel_to_unrot: AffineMatrix2D
     unrot_to_pdf_user: AffineMatrix2D
     pdf_user_to_unrot: AffineMatrix2D
+    user_unit: float = 1.0
+
+
+def clip_cropbox_to_mediabox(
+    cropbox: Sequence[float],
+    mediabox: Sequence[float],
+) -> Tuple[Tuple[float, float, float, float], Tuple[float, float, float, float]]:
+    """Return normalized ``(effective_cropbox, mediabox)`` in PyMuPDF top-left CropBox coords.
+
+    In PyMuPDF, ``page.mediabox`` is ``(mx0, my0, mx1, my1)`` in ISO PDF coordinates while
+    ``page.cropbox`` uses ISO x-coordinates ``[mx0, mx1]`` and top-down MediaBox-relative
+    y-coordinates ``[0, my1 - my0]``.
+    """
+    if len(cropbox) != 4:
+        raise ValueError("cropbox must have 4 elements [x0, y0, x1, y1].")
+    if len(mediabox) != 4:
+        raise ValueError("mediabox must have 4 elements [x0, y0, x1, y1].")
+
+    raw_m = (float(mediabox[0]), float(mediabox[1]), float(mediabox[2]), float(mediabox[3]))
+    raw_c = (float(cropbox[0]), float(cropbox[1]), float(cropbox[2]), float(cropbox[3]))
+    if not all(math.isfinite(v) for v in raw_m + raw_c):
+        raise ValueError("cropbox and mediabox coordinates must be finite.")
+
+    mx0, mx1 = min(raw_m[0], raw_m[2]), max(raw_m[0], raw_m[2])
+    my0, my1 = min(raw_m[1], raw_m[3]), max(raw_m[1], raw_m[3])
+    cx0, cx1 = min(raw_c[0], raw_c[2]), max(raw_c[0], raw_c[2])
+    cy0, cy1 = min(raw_c[1], raw_c[3]), max(raw_c[1], raw_c[3])
+
+    eff_cx0 = max(mx0, min(cx0, mx1))
+    eff_cx1 = max(eff_cx0, min(cx1, mx1))
+    media_h = max(0.0, my1 - my0)
+    eff_cy0 = max(0.0, min(cy0, media_h))
+    eff_cy1 = max(eff_cy0, min(cy1, media_h))
+
+    return (eff_cx0, eff_cy0, eff_cx1, eff_cy1), (mx0, my0, mx1, my1)
 
 
 def build_page_transforms(
@@ -220,30 +256,46 @@ def build_page_transforms(
     mediabox: Optional[Sequence[float]] = None,
     dpi: float = 300.0,
     deskew_cv2_matrix: Optional[Sequence[Sequence[float]]] = None,
+    user_unit: float = 1.0,
 ) -> PageTransforms:
     """Build forward and inverse transforms for a single PDF page."""
-    if unrot_width <= 0 or unrot_height <= 0:
+    if not math.isfinite(unrot_width) or not math.isfinite(unrot_height) or unrot_width <= 0 or unrot_height <= 0:
         raise ValueError(f"Page dimensions must be positive, got ({unrot_width}, {unrot_height}).")
-    if dpi <= 0:
+    if not math.isfinite(dpi) or dpi <= 0:
         raise ValueError(f"DPI must be positive, got {dpi}.")
+    if isinstance(user_unit, bool) or not math.isfinite(float(user_unit)) or float(user_unit) <= 0.0:
+        raise ValueError(f"user_unit must be positive and finite, got {user_unit}.")
 
+    uu = float(user_unit)
     rot = rotation_deg % 360
     unrot_to_vis = _rotation_matrix_cw(unrot_width, unrot_height, rot)
     vis_to_unrot = unrot_to_vis.inverse()
 
-    if cropbox is None:
-        crop_tuple = (0.0, 0.0, float(unrot_width), float(unrot_height))
-    elif len(cropbox) != 4:
+    if cropbox is not None and len(cropbox) != 4:
         raise ValueError("cropbox must have 4 elements [x0, y0, x1, y1].")
-    else:
-        crop_tuple = (float(cropbox[0]), float(cropbox[1]), float(cropbox[2]), float(cropbox[3]))
-
-    if mediabox is None:
-        media_tuple = (0.0, 0.0, crop_tuple[2], crop_tuple[3])
-    elif len(mediabox) != 4:
+    if mediabox is not None and len(mediabox) != 4:
         raise ValueError("mediabox must have 4 elements [x0, y0, x1, y1].")
+
+    if cropbox is None and mediabox is None:
+        raw_crop = (0.0, 0.0, float(unrot_width) / uu, float(unrot_height) / uu)
+        raw_media = (0.0, 0.0, raw_crop[2], raw_crop[3])
+    elif cropbox is None and mediabox is not None:
+        m_vals = (float(mediabox[0]), float(mediabox[1]), float(mediabox[2]), float(mediabox[3]))
+        mx0, mx1 = min(m_vals[0], m_vals[2]), max(m_vals[0], m_vals[2])
+        my0, my1 = min(m_vals[1], m_vals[3]), max(m_vals[1], m_vals[3])
+        raw_media = (mx0, my0, mx1, my1)
+        raw_crop = (mx0, 0.0, mx1, my1 - my0)
+    elif cropbox is not None and mediabox is None:
+        raw_crop = (float(cropbox[0]), float(cropbox[1]), float(cropbox[2]), float(cropbox[3]))
+        cx0, cx1 = min(raw_crop[0], raw_crop[2]), max(raw_crop[0], raw_crop[2])
+        cy0, cy1 = min(raw_crop[1], raw_crop[3]), max(raw_crop[1], raw_crop[3])
+        raw_media = (min(0.0, cx0), 0.0, max(0.0, cx1), max(0.0, cy1 - min(0.0, cy0)))
     else:
-        media_tuple = (float(mediabox[0]), float(mediabox[1]), float(mediabox[2]), float(mediabox[3]))
+        assert cropbox is not None and mediabox is not None
+        raw_crop = (float(cropbox[0]), float(cropbox[1]), float(cropbox[2]), float(cropbox[3]))
+        raw_media = (float(mediabox[0]), float(mediabox[1]), float(mediabox[2]), float(mediabox[3]))
+
+    crop_tuple, media_tuple = clip_cropbox_to_mediabox(raw_crop, raw_media)
 
     vis_w = float(unrot_height if rot in (90, 270) else unrot_width)
     vis_h = float(unrot_width if rot in (90, 270) else unrot_height)
@@ -260,10 +312,11 @@ def build_page_transforms(
     px_to_vis = m_deskew.inverse() @ m_scale.inverse()
     px_to_unrot = px_to_vis @ vis_to_unrot
 
-    # PyMuPDF page.cropbox.x0 already includes any MediaBox x0 offset.
+    # PyMuPDF page.cropbox.x0 includes MediaBox x0 offset; y0 is top-down from MediaBox y1.
     _, _, _, my1 = media_tuple
-    cx0, cy0, _, _ = crop_tuple
-    unrot_to_pdf_user = AffineMatrix2D(1.0, 0.0, 0.0, -1.0, cx0, my1 - cy0)
+    eff_cx0, eff_cy0, _, _ = crop_tuple
+    inv_uu = 1.0 / uu
+    unrot_to_pdf_user = AffineMatrix2D(inv_uu, 0.0, 0.0, -inv_uu, eff_cx0, my1 - eff_cy0)
     pdf_user_to_unrot = unrot_to_pdf_user.inverse()
 
     return PageTransforms(
@@ -282,6 +335,7 @@ def build_page_transforms(
         pixel_to_unrot=px_to_unrot,
         unrot_to_pdf_user=unrot_to_pdf_user,
         pdf_user_to_unrot=pdf_user_to_unrot,
+        user_unit=uu,
     )
 
 
@@ -332,38 +386,91 @@ def pdf_user_to_unrot_rect(
     return UnrotRect(ux0, uy0, ux1, uy1)
 
 
+def axis_unrotate_bounds(
+    rect: Tuple[float, float, float, float],
+    rotation_deg: int,
+) -> Tuple[float, float, float, float]:
+    """Project a visual-frame rect into reading-axis order/clustering coords (translation-invariant)."""
+    rot = int(rotation_deg) % 360
+    x0, y0, x1, y1 = float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])
+    vx0, vx1 = min(x0, x1), max(x0, x1)
+    vy0, vy1 = min(y0, y1), max(y0, y1)
+    if rot == 0:
+        return (vx0, vy0, vx1, vy1)
+    if rot == 90:
+        return (vy0, -vx1, vy1, -vx0)
+    if rot == 180:
+        return (-vx1, -vy1, -vx0, -vy0)
+    if rot == 270:
+        return (-vy1, vx0, -vy0, vx1)
+    raise ValueError(f"Unsupported rotation angle: {rotation_deg}. Must be 0, 90, 180, or 270.")
+
+
+def cluster_rects_by_line(
+    rects: Sequence[VisualRect],
+    y_tolerance: float = 3.0,
+) -> List[List[int]]:
+    """Cluster rects into horizontal reading lines and return index groups sorted T->B, L->R."""
+    if not rects:
+        return []
+
+    indexed = sorted(
+        enumerate(rects),
+        key=lambda pair: (0.5 * (pair[1].y0 + pair[1].y1), pair[1].x0, pair[0]),
+    )
+    line_clusters: List[List[Tuple[int, VisualRect]]] = []
+
+    for idx, rect in indexed:
+        curr_cy = 0.5 * (rect.y0 + rect.y1)
+        placed = False
+        for cluster in line_clusters:
+            anchor_cy = sum(0.5 * (r.y0 + r.y1) for _, r in cluster) / len(cluster)
+            min_h = min(min(r.height for _, r in cluster), rect.height)
+            y_band = max(y_tolerance, 0.45 * min_h)
+            overlap_y = min(max(r.y1 for _, r in cluster), rect.y1) - max(min(r.y0 for _, r in cluster), rect.y0)
+            if abs(anchor_cy - curr_cy) <= y_band or (min_h > 0.0 and overlap_y >= 0.35 * min_h):
+                cluster.append((idx, rect))
+                placed = True
+                break
+        if not placed:
+            line_clusters.append([(idx, rect)])
+
+    line_clusters.sort(
+        key=lambda cluster: (
+            sum(0.5 * (r.y0 + r.y1) for _, r in cluster) / len(cluster),
+            min(r.x0 for _, r in cluster),
+        )
+    )
+    out: List[List[int]] = []
+    for cluster in line_clusters:
+        cluster.sort(key=lambda pair: (pair[1].x0, pair[1].x1, pair[0]))
+        out.append([idx for idx, _ in cluster])
+    return out
+
+
 def merge_line_rects(
     rects: Sequence[VisualRect],
     y_tolerance: float = 3.0,
     x_gap_tolerance: float = 12.0,
+    vertical_lines: bool = False,
 ) -> List[VisualRect]:
-    """Merge token boxes sitting on the same visual line."""
+    """Merge token boxes sitting on the same visual line (horizontal, or vertical for 90/270)."""
     if not rects:
         return []
 
-    by_y = sorted(rects, key=lambda r: (0.5 * (r.y0 + r.y1), r.x0))
-    line_clusters: List[List[VisualRect]] = []
-
-    for rect in by_y:
-        curr_cy = 0.5 * (rect.y0 + rect.y1)
-        placed = False
-        for cluster in line_clusters:
-            anchor_cy = sum(0.5 * (r.y0 + r.y1) for r in cluster) / len(cluster)
-            min_h = min(min(r.height for r in cluster), rect.height)
-            y_band = max(y_tolerance, 0.45 * min_h)
-            overlap_y = min(max(r.y1 for r in cluster), rect.y1) - max(min(r.y0 for r in cluster), rect.y0)
-            if abs(anchor_cy - curr_cy) <= y_band or (min_h > 0 and overlap_y >= 0.35 * min_h):
-                cluster.append(rect)
-                placed = True
-                break
-        if not placed:
-            line_clusters.append([rect])
+    work_rects = (
+        [VisualRect(r.y0, r.x0, r.y1, r.x1) for r in rects]
+        if vertical_lines
+        else list(rects)
+    )
+    clusters = cluster_rects_by_line(work_rects, y_tolerance=y_tolerance)
 
     merged: List[VisualRect] = []
-    for cluster in line_clusters:
-        cluster.sort(key=lambda r: (r.x0, r.x1))
-        merged.append(cluster[0])
-        for rect in cluster[1:]:
+    for cluster_indices in clusters:
+        first = work_rects[cluster_indices[0]]
+        merged.append(first)
+        for idx in cluster_indices[1:]:
+            rect = work_rects[idx]
             prev = merged[-1]
             if rect.x0 <= prev.x1 + x_gap_tolerance:
                 merged[-1] = VisualRect(
@@ -374,4 +481,7 @@ def merge_line_rects(
                 )
             else:
                 merged.append(rect)
+
+    if vertical_lines:
+        return [VisualRect(r.y0, r.x0, r.y1, r.x1) for r in merged]
     return merged

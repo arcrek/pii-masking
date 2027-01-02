@@ -1,0 +1,101 @@
+{
+  "fixture_id": "ADV-05",
+  "case_number": 5,
+  "title": "Nested and Shared Form XObject Across Two Pages",
+  "category": "nested_shared_form_xobject",
+  "filename": "ADV-05-nested-shared-form-xobject.pdf",
+  "page_count": 2,
+  "pages": [
+    {
+      "page_number": 1,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    },
+    {
+      "page_number": 2,
+      "mediabox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "cropbox": [
+        0.0,
+        0.0,
+        612.0,
+        792.0
+      ],
+      "rotation": 0,
+      "visual_width": 612.0,
+      "visual_height": 792.0
+    }
+  ],
+  "attack_vector": "Outer Form XObject /FmOuter wraps nested /FmInner containing synthetic text and is shared across Page 1 and Page 2. Top-level page content stream checks miss Form XObject text; in-place modification corrupts Page 2.",
+  "expected_extraction_behavior": "pdfplumber/VER-01 extracts text inside nested Form XObject on both pages.",
+  "expected_redaction_behavior": "Decouple /FmOuter on Page 1 (and recursively nested Form XObjects), scrub Page 1 box, and leave Page 2 intact.",
+  "expected_ver01_pre_redaction": "FAIL",
+  "expected_ver03_pre_redaction": "PASS",
+  "expected_post_redaction_checks": [
+    "VER-01",
+    "VER-03",
+    "VER-04"
+  ],
+  "targets": [
+    {
+      "region_id": "adv05-p1-nested-form",
+      "page_number": 1,
+      "rect": {
+        "x0": 70.0,
+        "y0": 178.0,
+        "x1": 354.0,
+        "y1": 212.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "redact",
+      "target_type": "form_xobject_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV05-FORM-SECRET-005"
+      ],
+      "sentinel_sha256": [
+        "8372182d9d70903160f72e4273f045c4e1f3732eaba06ef569b1bc7a936d9241"
+      ]
+    }
+  ],
+  "preserved_regions": [
+    {
+      "region_id": "adv05-p2-shared-form-keep",
+      "page_number": 2,
+      "rect": {
+        "x0": 70.0,
+        "y0": 418.0,
+        "x1": 354.0,
+        "y1": 452.0,
+        "coord_origin": "visual_cropbox_top_left"
+      },
+      "action": "preserve",
+      "target_type": "form_xobject_text",
+      "sentinel_tokens": [
+        "SYNTHETIC-ADV05-FORM-SECRET-005"
+      ],
+      "sentinel_sha256": [
+        "8372182d9d70903160f72e4273f045c4e1f3732eaba06ef569b1bc7a936d9241"
+      ]
+    }
+  ],
+  "sha256": "d83da9c8d65a6fab8c69727fa0410d8b20c7ec734a0341fda10795841c617723",
+  "synthetic_only": true,
+  "contains_real_pii": false
+}

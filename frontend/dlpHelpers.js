@@ -12,6 +12,10 @@ const CHECK_LABELS = {
 }
 
 const PAGE_WARNING_MESSAGES = {
+  PDF_BOMB_DETECTED:
+    'PDF bị từ chối vì không đáp ứng giới hạn an toàn. Hãy giảm dung lượng ảnh hoặc chia nhỏ PDF rồi tải lại.',
+  PDF_UNSUPPORTED_FILTER:
+    'PDF dùng kiểu mã hóa dữ liệu chưa được hỗ trợ. Hãy xuất lại PDF bằng công cụ khác rồi tải lên.',
   UNTRUSTED_INVISIBLE_OCR_LAYER:
     'Phát hiện lớp chữ OCR ẩn không đáng tin — hệ thống đã bỏ qua và cần kiểm tra trực quan kỹ.',
   VECTOR_ONLY_NO_SELECTABLE_TEXT:
