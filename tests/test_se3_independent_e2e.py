@@ -647,8 +647,8 @@ class TestSE3IndependentE2E(unittest.TestCase):
 
         doc = pymupdf.open()
         page = doc.new_page(width=595.0, height=842.0)
-        page.insert_text((72.0, 120.0), "Email:alice@example.com", fontsize=14)
-        page.insert_text((72.0, 170.0), "CCCD:079099001234", fontsize=14)
+        page.insert_text((72.0, 120.0), "Email:alice@example.com", fontsize=16)
+        page.insert_text((72.0, 170.0), "CCCD:079099001234", fontsize=16)
         nat_res = extract_native_page(page)
         pix = page.get_pixmap(dpi=300, alpha=False)
         doc.close()

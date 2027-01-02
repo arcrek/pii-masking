@@ -110,17 +110,17 @@ def _save_png_for_ocr(image: Union[np.ndarray, Image.Image, str, Path], dst_path
             arr = np.clip(arr, 0, 255).astype(np.uint8)
         arr = np.ascontiguousarray(arr)
         if arr.ndim == 2:
-            pil_img = Image.fromarray(arr, mode="L")
+            pil_img = Image.fromarray(arr)
         else:
             channels = arr.shape[2]
             if channels == 1:
-                pil_img = Image.fromarray(arr[:, :, 0], mode="L")
+                pil_img = Image.fromarray(np.ascontiguousarray(arr[:, :, 0]))
             elif channels == 3:
                 # OpenCV/PyMuPDF raster convention is BGR; convert to RGB cleanly without cv2.
-                pil_img = Image.fromarray(np.ascontiguousarray(arr[:, :, ::-1]), mode="RGB")
+                pil_img = Image.fromarray(np.ascontiguousarray(arr[:, :, ::-1]))
             elif channels == 4:
                 # Convert BGRA -> RGBA so _write_pil_png composites onto white cleanly.
-                pil_img = Image.fromarray(np.ascontiguousarray(arr[:, :, [2, 1, 0, 3]]), mode="RGBA")
+                pil_img = Image.fromarray(np.ascontiguousarray(arr[:, :, [2, 1, 0, 3]]))
             else:
                 raise ValueError(f"Unsupported channel count {channels} for OCR image array.")
         _write_pil_png(pil_img, dst_path)

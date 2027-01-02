@@ -165,12 +165,12 @@ def _warp_bgr_or_gray(
     )
     resample = Image.Resampling.NEAREST if nearest else Image.Resampling.BICUBIC
     if image.ndim == 2:
-        pil_in = Image.fromarray(image, mode="L")
+        pil_in = Image.fromarray(image)
         pil_out = pil_in.transform((dst_w, dst_h), Image.Transform.AFFINE, inv, resample=resample, fillcolor=border_fill)
         return np.array(pil_out, dtype=np.uint8)
     channels = image.shape[2]
     fill_rgb = tuple(border_fill for _ in range(channels))
-    pil_in = Image.fromarray(image, mode="RGB" if channels == 3 else "RGBA")
+    pil_in = Image.fromarray(image)
     pil_out = pil_in.transform((dst_w, dst_h), Image.Transform.AFFINE, inv, resample=resample, fillcolor=fill_rgb)
     return np.array(pil_out, dtype=np.uint8)
 
@@ -195,7 +195,7 @@ def estimate_skew_angle(gray_image: np.ndarray, max_abs_angle: float = 10.0) -> 
         if cv2 is not None:
             small = cv2.resize(gray, dst_size, interpolation=cv2.INTER_AREA)
         else:
-            small = np.array(Image.fromarray(gray, mode="L").resize(dst_size, Image.Resampling.BILINEAR), dtype=np.uint8)
+            small = np.array(Image.fromarray(gray).resize(dst_size, Image.Resampling.BILINEAR), dtype=np.uint8)
     else:
         small = gray
 
