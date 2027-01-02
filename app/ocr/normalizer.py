@@ -1,4 +1,4 @@
-"""Reading-order page text normalization and bbox projection helpers (OCR-05, OCR-07)."""
+"""Reading-order page text normalization and bbox projection helpers (OCR-05, OCR-06, OCR-07)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from app.contracts.geometry import (
     cluster_rects_by_line,
     ocr_bbox_to_visual_rect,
 )
+from app.ocr.layout_order import order_rects_by_layout
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -156,8 +157,10 @@ def normalize_tokens_to_page_text(
     line_y_tolerance: float = 3.0,
     reading_rotation_deg: Optional[int] = None,
     transforms: Optional[PageTransforms] = None,
+    *,
+    preserve_layout: bool = True,
 ) -> NormalizedPageText:
-    """Cluster tokens into reading lines, normalize text, and assign exact char offsets."""
+    """Order tokens by layout/lines, normalize text, and assign exact char offsets."""
     explicit_rot: Optional[int] = None
     if reading_rotation_deg is not None:
         explicit_rot = int(reading_rotation_deg) % 360
@@ -181,7 +184,11 @@ def normalize_tokens_to_page_text(
         _reading_rect_for_token(item, explicit_rot, inferred_rot, transforms, horiz_native)
         for item in prepared
     ]
-    clusters = cluster_rects_by_line(reading_rects, y_tolerance=line_y_tolerance)
+    clusters = (
+        order_rects_by_layout(reading_rects, y_tolerance=line_y_tolerance)
+        if preserve_layout
+        else cluster_rects_by_line(reading_rects, y_tolerance=line_y_tolerance)
+    )
 
     parts: List[str] = []
     out_tokens: List[TokenIR] = []
