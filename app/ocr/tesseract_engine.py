@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import subprocess
@@ -91,7 +92,7 @@ def _save_png_for_ocr(image: Union[np.ndarray, Image.Image, str, Path], dst_path
     if isinstance(image, (str, Path)):
         src = Path(image)
         if not src.is_file():
-            raise FileNotFoundError(f"OCR input image file does not exist: {src}")
+            raise FileNotFoundError("OCR input image file does not exist.")
         with Image.open(src) as pil_img:
             _write_pil_png(pil_img, dst_path)
         return
@@ -221,8 +222,8 @@ class TesseractOcrEngine:
     ) -> None:
         if not lang or not lang.strip():
             raise ValueError("lang must be a non-empty string.")
-        if timeout_sec <= 0:
-            raise ValueError("timeout_sec must be positive.")
+        if isinstance(timeout_sec, bool) or not math.isfinite(float(timeout_sec)) or float(timeout_sec) <= 0.0:
+            raise ValueError("timeout_sec must be a positive finite number.")
 
         self.lang = lang.strip()
         self.configured_tesseract_cmd = tesseract_cmd
@@ -245,18 +246,20 @@ class TesseractOcrEngine:
         if not use_lang:
             raise ValueError("lang must be a non-empty string when provided.")
         use_psm = self.psm if psm is None else int(psm)
-        use_timeout = self.timeout_sec if timeout_sec is None else float(timeout_sec)
-        if use_timeout <= 0.0:
-            raise ValueError("timeout_sec must be positive when provided.")
+        if timeout_sec is None:
+            use_timeout = self.timeout_sec
+        else:
+            if isinstance(timeout_sec, bool) or not math.isfinite(float(timeout_sec)) or float(timeout_sec) <= 0.0:
+                raise ValueError("timeout_sec must be a positive finite number when provided.")
+            use_timeout = float(timeout_sec)
 
         if not self.tesseract_cmd:
-            missing_desc = self.configured_tesseract_cmd or "tesseract"
             return OcrEngineResult(
                 words=[],
                 status="ERROR",
                 mean_confidence=0.0,
                 warnings=["OCR_ENGINE_ERROR"],
-                error_message=f"Tesseract binary not found: {missing_desc}",
+                error_message="Tesseract binary not found.",
             )
 
         try:
@@ -301,31 +304,30 @@ class TesseractOcrEngine:
                     capture_output=True,
                     check=False,
                 )
-        except subprocess.TimeoutExpired as exc:
+        except subprocess.TimeoutExpired:
             return OcrEngineResult(
                 words=[],
                 status="TIMEOUT",
                 mean_confidence=0.0,
                 warnings=["OCR_TIMEOUT"],
-                error_message=str(exc),
+                error_message=f"Tesseract OCR timed out after {use_timeout:.3f}s.",
             )
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, Image.DecompressionBombError) as exc:
             return OcrEngineResult(
                 words=[],
                 status="ERROR",
                 mean_confidence=0.0,
                 warnings=["OCR_ENGINE_ERROR"],
-                error_message=str(exc),
+                error_message=f"OCR image preparation or execution failed: {type(exc).__name__}",
             )
 
         if proc.returncode != 0:
-            stderr_text = proc.stderr.decode("utf-8", errors="replace").strip()
             return OcrEngineResult(
                 words=[],
                 status="ERROR",
                 mean_confidence=0.0,
                 warnings=["OCR_ENGINE_ERROR"],
-                error_message=stderr_text or f"Tesseract exited with return code {proc.returncode}.",
+                error_message=f"Tesseract exited with return code {proc.returncode}.",
             )
 
         tsv_output = proc.stdout.decode("utf-8", errors="replace")

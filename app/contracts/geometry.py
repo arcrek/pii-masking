@@ -6,6 +6,7 @@ PyMuPDF text/redaction APIs use unrotated CropBox coords.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Tuple
 
@@ -210,6 +211,41 @@ class PageTransforms:
     pixel_to_unrot: AffineMatrix2D
     unrot_to_pdf_user: AffineMatrix2D
     pdf_user_to_unrot: AffineMatrix2D
+    user_unit: float = 1.0
+
+
+def clip_cropbox_to_mediabox(
+    cropbox: Sequence[float],
+    mediabox: Sequence[float],
+) -> Tuple[Tuple[float, float, float, float], Tuple[float, float, float, float]]:
+    """Return normalized ``(effective_cropbox, mediabox)`` in PyMuPDF top-left CropBox coords.
+
+    In PyMuPDF, ``page.mediabox`` is ``(mx0, my0, mx1, my1)`` in ISO PDF coordinates while
+    ``page.cropbox`` uses ISO x-coordinates ``[mx0, mx1]`` and top-down MediaBox-relative
+    y-coordinates ``[0, my1 - my0]``.
+    """
+    if len(cropbox) != 4:
+        raise ValueError("cropbox must have 4 elements [x0, y0, x1, y1].")
+    if len(mediabox) != 4:
+        raise ValueError("mediabox must have 4 elements [x0, y0, x1, y1].")
+
+    raw_m = (float(mediabox[0]), float(mediabox[1]), float(mediabox[2]), float(mediabox[3]))
+    raw_c = (float(cropbox[0]), float(cropbox[1]), float(cropbox[2]), float(cropbox[3]))
+    if not all(math.isfinite(v) for v in raw_m + raw_c):
+        raise ValueError("cropbox and mediabox coordinates must be finite.")
+
+    mx0, mx1 = min(raw_m[0], raw_m[2]), max(raw_m[0], raw_m[2])
+    my0, my1 = min(raw_m[1], raw_m[3]), max(raw_m[1], raw_m[3])
+    cx0, cx1 = min(raw_c[0], raw_c[2]), max(raw_c[0], raw_c[2])
+    cy0, cy1 = min(raw_c[1], raw_c[3]), max(raw_c[1], raw_c[3])
+
+    eff_cx0 = max(mx0, min(cx0, mx1))
+    eff_cx1 = max(eff_cx0, min(cx1, mx1))
+    media_h = max(0.0, my1 - my0)
+    eff_cy0 = max(0.0, min(cy0, media_h))
+    eff_cy1 = max(eff_cy0, min(cy1, media_h))
+
+    return (eff_cx0, eff_cy0, eff_cx1, eff_cy1), (mx0, my0, mx1, my1)
 
 
 def build_page_transforms(
@@ -220,30 +256,46 @@ def build_page_transforms(
     mediabox: Optional[Sequence[float]] = None,
     dpi: float = 300.0,
     deskew_cv2_matrix: Optional[Sequence[Sequence[float]]] = None,
+    user_unit: float = 1.0,
 ) -> PageTransforms:
     """Build forward and inverse transforms for a single PDF page."""
-    if unrot_width <= 0 or unrot_height <= 0:
+    if not math.isfinite(unrot_width) or not math.isfinite(unrot_height) or unrot_width <= 0 or unrot_height <= 0:
         raise ValueError(f"Page dimensions must be positive, got ({unrot_width}, {unrot_height}).")
-    if dpi <= 0:
+    if not math.isfinite(dpi) or dpi <= 0:
         raise ValueError(f"DPI must be positive, got {dpi}.")
+    if isinstance(user_unit, bool) or not math.isfinite(float(user_unit)) or float(user_unit) <= 0.0:
+        raise ValueError(f"user_unit must be positive and finite, got {user_unit}.")
 
+    uu = float(user_unit)
     rot = rotation_deg % 360
     unrot_to_vis = _rotation_matrix_cw(unrot_width, unrot_height, rot)
     vis_to_unrot = unrot_to_vis.inverse()
 
-    if cropbox is None:
-        crop_tuple = (0.0, 0.0, float(unrot_width), float(unrot_height))
-    elif len(cropbox) != 4:
+    if cropbox is not None and len(cropbox) != 4:
         raise ValueError("cropbox must have 4 elements [x0, y0, x1, y1].")
-    else:
-        crop_tuple = (float(cropbox[0]), float(cropbox[1]), float(cropbox[2]), float(cropbox[3]))
-
-    if mediabox is None:
-        media_tuple = (0.0, 0.0, crop_tuple[2], crop_tuple[3])
-    elif len(mediabox) != 4:
+    if mediabox is not None and len(mediabox) != 4:
         raise ValueError("mediabox must have 4 elements [x0, y0, x1, y1].")
+
+    if cropbox is None and mediabox is None:
+        raw_crop = (0.0, 0.0, float(unrot_width) / uu, float(unrot_height) / uu)
+        raw_media = (0.0, 0.0, raw_crop[2], raw_crop[3])
+    elif cropbox is None and mediabox is not None:
+        m_vals = (float(mediabox[0]), float(mediabox[1]), float(mediabox[2]), float(mediabox[3]))
+        mx0, mx1 = min(m_vals[0], m_vals[2]), max(m_vals[0], m_vals[2])
+        my0, my1 = min(m_vals[1], m_vals[3]), max(m_vals[1], m_vals[3])
+        raw_media = (mx0, my0, mx1, my1)
+        raw_crop = (mx0, 0.0, mx1, my1 - my0)
+    elif cropbox is not None and mediabox is None:
+        raw_crop = (float(cropbox[0]), float(cropbox[1]), float(cropbox[2]), float(cropbox[3]))
+        cx0, cx1 = min(raw_crop[0], raw_crop[2]), max(raw_crop[0], raw_crop[2])
+        cy0, cy1 = min(raw_crop[1], raw_crop[3]), max(raw_crop[1], raw_crop[3])
+        raw_media = (min(0.0, cx0), 0.0, max(0.0, cx1), max(0.0, cy1 - min(0.0, cy0)))
     else:
-        media_tuple = (float(mediabox[0]), float(mediabox[1]), float(mediabox[2]), float(mediabox[3]))
+        assert cropbox is not None and mediabox is not None
+        raw_crop = (float(cropbox[0]), float(cropbox[1]), float(cropbox[2]), float(cropbox[3]))
+        raw_media = (float(mediabox[0]), float(mediabox[1]), float(mediabox[2]), float(mediabox[3]))
+
+    crop_tuple, media_tuple = clip_cropbox_to_mediabox(raw_crop, raw_media)
 
     vis_w = float(unrot_height if rot in (90, 270) else unrot_width)
     vis_h = float(unrot_width if rot in (90, 270) else unrot_height)
@@ -260,10 +312,11 @@ def build_page_transforms(
     px_to_vis = m_deskew.inverse() @ m_scale.inverse()
     px_to_unrot = px_to_vis @ vis_to_unrot
 
-    # PyMuPDF page.cropbox.x0 already includes any MediaBox x0 offset.
+    # PyMuPDF page.cropbox.x0 includes MediaBox x0 offset; y0 is top-down from MediaBox y1.
     _, _, _, my1 = media_tuple
-    cx0, cy0, _, _ = crop_tuple
-    unrot_to_pdf_user = AffineMatrix2D(1.0, 0.0, 0.0, -1.0, cx0, my1 - cy0)
+    eff_cx0, eff_cy0, _, _ = crop_tuple
+    inv_uu = 1.0 / uu
+    unrot_to_pdf_user = AffineMatrix2D(inv_uu, 0.0, 0.0, -inv_uu, eff_cx0, my1 - eff_cy0)
     pdf_user_to_unrot = unrot_to_pdf_user.inverse()
 
     return PageTransforms(
@@ -282,6 +335,7 @@ def build_page_transforms(
         pixel_to_unrot=px_to_unrot,
         unrot_to_pdf_user=unrot_to_pdf_user,
         pdf_user_to_unrot=pdf_user_to_unrot,
+        user_unit=uu,
     )
 
 

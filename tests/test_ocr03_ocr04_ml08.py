@@ -25,7 +25,13 @@ except ImportError:  # pragma: no cover - optional in minimal CI environments
     cv2 = None  # type: ignore[assignment]
 
 from app.contracts.document_ir import CanonicalEntity, PageQuality, TokenIR
-from app.contracts.geometry import VisualRect, ocr_bbox_to_visual_rect
+from app.contracts.geometry import (
+    VisualRect,
+    ocr_bbox_to_visual_rect,
+    pdf_user_to_unrot_rect,
+    unrot_to_pdf_user_rect,
+    visual_to_unrot_rect,
+)
 from app.contracts.ml_service import DetectedSpanDTO
 from app.ocr.region_mapper import map_entities_to_regions
 from app.ocr.scanned_extractor import (
@@ -328,6 +334,86 @@ class TestOCR04TesseractEngine(unittest.TestCase):
             res_real = engine.recognize_image(img, timeout_sec=0.001)
             self.assertEqual(res_real.status, "TIMEOUT")
             self.assertEqual(res_real.warnings, ["OCR_TIMEOUT"])
+
+    def test_timeout_validation_decompression_bomb_and_pii_safe_error_messages(self) -> None:
+        sample = np.full((64, 64, 3), 255, dtype=np.uint8)
+
+        # 1. Non-finite / non-positive / boolean timeout_sec rejected in both __init__ and recognize_image
+        for bad_timeout in (0.0, -2.5, float("inf"), float("-inf"), float("nan"), False, True):
+            with self.subTest(init_timeout=bad_timeout):
+                with self.assertRaises(ValueError):
+                    TesseractOcrEngine(timeout_sec=bad_timeout)  # type: ignore[arg-type]
+
+        engine = TesseractOcrEngine(tesseract_cmd="tesseract", timeout_sec=10.0)
+        engine.tesseract_cmd = "tesseract"
+        for bad_timeout in (0.0, -1.0, float("inf"), float("-inf"), float("nan"), False, True):
+            with self.subTest(call_timeout=bad_timeout):
+                with self.assertRaises(ValueError):
+                    engine.recognize_image(sample, timeout_sec=bad_timeout)  # type: ignore[arg-type]
+
+        # 2. Image.DecompressionBombError caught cleanly and returns status="ERROR" without leaking details
+        sensitive_name = "HopDong_NguyenVanAn_1992.png"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bomb_path = Path(tmpdir) / sensitive_name
+            Image.new("RGB", (32, 32), (255, 255, 255)).save(bomb_path, format="PNG")
+            old_max = Image.MAX_IMAGE_PIXELS
+            Image.MAX_IMAGE_PIXELS = 100  # 32*32 = 1024 > 2 * 100 -> raises Image.DecompressionBombError
+            try:
+                bomb_res = engine.recognize_image(bomb_path)
+            finally:
+                Image.MAX_IMAGE_PIXELS = old_max
+
+        self.assertEqual(bomb_res.status, "ERROR")
+        self.assertEqual(bomb_res.words, [])
+        self.assertEqual(bomb_res.warnings, ["OCR_ENGINE_ERROR"])
+        self.assertEqual(
+            bomb_res.error_message,
+            "OCR image preparation or execution failed: DecompressionBombError",
+        )
+        self.assertNotIn("HopDong", json.dumps(bomb_res.to_dict()))
+        self.assertNotIn("NguyenVanAn", json.dumps(bomb_res.to_dict()))
+
+        # 3. Missing path with sensitive PII filename never leaks into error_message or to_dict()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_pii_path = Path(tmpdir) / sensitive_name
+            missing_res = engine.recognize_image(missing_pii_path)
+
+        self.assertEqual(missing_res.status, "ERROR")
+        self.assertEqual(missing_res.warnings, ["OCR_ENGINE_ERROR"])
+        self.assertEqual(
+            missing_res.error_message,
+            "OCR image preparation or execution failed: FileNotFoundError",
+        )
+        serialized_missing = json.dumps(missing_res.to_dict())
+        self.assertNotIn(sensitive_name, serialized_missing)
+        self.assertNotIn("NguyenVanAn", serialized_missing)
+        self.assertNotIn("1992", serialized_missing)
+
+        # 4. TimeoutExpired and non-zero proc.returncode never echo argv, paths, or raw stderr PII
+        with mock.patch(
+            "app.ocr.tesseract_engine.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(
+                cmd=["tesseract", f"/tmp/{sensitive_name}"],
+                timeout=0.25,
+            ),
+        ):
+            to_res = engine.recognize_image(sample, timeout_sec=0.25)
+        self.assertEqual(to_res.status, "TIMEOUT")
+        self.assertEqual(to_res.error_message, "Tesseract OCR timed out after 0.250s.")
+        self.assertNotIn("NguyenVanAn", json.dumps(to_res.to_dict()))
+
+        fake_proc = subprocess.CompletedProcess(
+            args=["tesseract", f"/tmp/{sensitive_name}"],
+            returncode=2,
+            stdout=b"",
+            stderr=f"Error reading {sensitive_name}: Nguyen Van An 079099001234".encode("utf-8"),
+        )
+        with mock.patch("app.ocr.tesseract_engine.subprocess.run", return_value=fake_proc):
+            nz_res = engine.recognize_image(sample)
+        self.assertEqual(nz_res.status, "ERROR")
+        self.assertEqual(nz_res.error_message, "Tesseract exited with return code 2.")
+        self.assertNotIn("Nguyen", json.dumps(nz_res.to_dict()))
+        self.assertNotIn("079099001234", json.dumps(nz_res.to_dict()))
 
 
 class TestOCR03OCR07ScannedExtractor(unittest.TestCase):
@@ -840,6 +926,140 @@ class TestML08RegionMapper(unittest.TestCase):
         failed_res = extract_scanned_page(bad_page, engine=engine)
         self.assertEqual(failed_res.quality, PageQuality.FAILED)
         self.assertIn("SCANNED_EXTRACTION_FAILED", failed_res.warnings)
+
+    @unittest.skipIf(cv2 is None, "opencv-python-headless not installed in environment.")
+    def test_scanned_user_unit_and_oversized_cropbox_across_all_rotations(self) -> None:
+        ready, tessdata_dir = _has_tesseract_runtime(require_vie=True)
+        mock_only = not ready
+        real_engine = (
+            TesseractOcrEngine(lang="vie+eng", tessdata_dir=tessdata_dir, timeout_sec=30.0)
+            if ready
+            else None
+        )
+
+        cases = [
+            # Non-zero subset CropBox in non-zero MediaBox -> eff unscaled 500 x 580
+            ("[100 200 700 900]", "[150 260 650 840]", 500.0, 580.0, (150.0, 60.0, 650.0, 640.0)),
+            # Oversized CropBox larger than MediaBox -> clipped to eff unscaled 600 x 700
+            ("[100 200 700 900]", "[50 150 750 950]", 600.0, 700.0, (100.0, 0.0, 700.0, 700.0)),
+        ]
+
+        for user_unit in (0.5, 2.0):
+            for mb_pdf, cb_pdf, base_w, base_h, exp_eff_crop in cases:
+                for rot in (0, 90, 180, 270):
+                    with self.subTest(user_unit=user_unit, crop=cb_pdf, rotation=rot):
+                        exp_unrot_w = base_w * user_unit
+                        exp_unrot_h = base_h * user_unit
+                        exp_vis_w = exp_unrot_h if rot in (90, 270) else exp_unrot_w
+                        exp_vis_h = exp_unrot_w if rot in (90, 270) else exp_unrot_h
+
+                        # Render clean visual page image and measure exact dark-ink ground-truth bbox
+                        src_doc = pymupdf.open()
+                        src_p = src_doc.new_page(width=exp_vis_w, height=exp_vis_h)
+                        fs = 18.0 * user_unit
+                        src_p.insert_text((60.0 * user_unit, 110.0 * user_unit), "CONFIDENTIAL ALPHA", fontsize=fs)
+                        raw_sr = src_p.search_for("CONFIDENTIAL")[0]
+                        render_dpi = 200.0
+                        px_scale = render_dpi / 72.0
+                        src_pix = src_p.get_pixmap(dpi=int(render_dpi), alpha=False)
+                        vis_rgb = np.frombuffer(src_pix.samples, dtype=np.uint8).reshape(
+                            src_pix.height, src_pix.width, 3
+                        )
+                        vis_bgr = cv2.cvtColor(vis_rgb, cv2.COLOR_RGB2BGR)
+                        src_doc.close()
+
+                        sx0 = max(0, int(raw_sr.x0 * px_scale))
+                        sy0 = max(0, int(raw_sr.y0 * px_scale))
+                        sx1 = min(vis_bgr.shape[1], int(raw_sr.x1 * px_scale) + 1)
+                        sy1 = min(vis_bgr.shape[0], int(raw_sr.y1 * px_scale) + 1)
+                        sub_gray = cv2.cvtColor(vis_bgr[sy0:sy1, sx0:sx1], cv2.COLOR_BGR2GRAY)
+                        ys, xs = np.where(sub_gray < 128)
+                        gt_ink = (
+                            (sx0 + float(xs.min())) / px_scale,
+                            (sy0 + float(ys.min())) / px_scale,
+                            (sx0 + float(xs.max()) + 1.0) / px_scale,
+                            (sy0 + float(ys.max()) + 1.0) / px_scale,
+                        )
+
+                        if rot == 0:
+                            unrot_bgr = vis_bgr
+                        elif rot == 90:
+                            unrot_bgr = cv2.rotate(vis_bgr, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                        elif rot == 180:
+                            unrot_bgr = cv2.rotate(vis_bgr, cv2.ROTATE_180)
+                        else:
+                            unrot_bgr = cv2.rotate(vis_bgr, cv2.ROTATE_90_CLOCKWISE)
+
+                        ok, png_buf = cv2.imencode(".png", unrot_bgr)
+                        self.assertTrue(ok)
+
+                        seed = pymupdf.open()
+                        sp = seed.new_page(width=800.0, height=1000.0)
+                        seed.xref_set_key(sp.xref, "MediaBox", mb_pdf)
+                        seed.xref_set_key(sp.xref, "CropBox", cb_pdf)
+                        seed.xref_set_key(sp.xref, "UserUnit", str(user_unit))
+                        raw = seed.tobytes()
+                        seed.close()
+
+                        with pymupdf.open(stream=raw, filetype="pdf") as doc:
+                            page = doc[0]
+                            inv_t_rot0 = ~page.transformation_matrix
+                            page.insert_image(
+                                pymupdf.Rect(0.0, 0.0, exp_unrot_w, exp_unrot_h),
+                                stream=png_buf.tobytes(),
+                            )
+                            page.set_rotation(rot)
+
+                            if mock_only:
+                                stub_engine = mock.Mock(spec=TesseractOcrEngine)
+                                stub_engine.recognize_image.return_value = OcrEngineResult(
+                                    words=[
+                                        OcrWord(
+                                            text="CONFIDENTIAL",
+                                            bbox=(
+                                                gt_ink[0] * px_scale,
+                                                gt_ink[1] * px_scale,
+                                                gt_ink[2] * px_scale,
+                                                gt_ink[3] * px_scale,
+                                            ),
+                                            confidence=0.95,
+                                        )
+                                    ],
+                                    status="OK",
+                                    mean_confidence=0.95,
+                                )
+                                res = extract_scanned_page(page, engine=stub_engine, dpi=render_dpi)
+                            else:
+                                res = extract_scanned_page(page, engine=real_engine, dpi=render_dpi)
+
+                        self.assertEqual(res.ocr_status, "OK")
+                        self.assertEqual(res.quality, PageQuality.OK)
+                        self.assertAlmostEqual(res.transforms.user_unit, user_unit, places=4)
+                        self.assertEqual(res.transforms.cropbox, exp_eff_crop)
+                        self.assertEqual(res.transforms.mediabox, (100.0, 200.0, 700.0, 900.0))
+                        self.assertAlmostEqual(res.transforms.unrot_width, exp_unrot_w, places=3)
+                        self.assertAlmostEqual(res.transforms.unrot_height, exp_unrot_h, places=3)
+                        self.assertAlmostEqual(res.transforms.visual_width, exp_vis_w, places=3)
+                        self.assertAlmostEqual(res.transforms.visual_height, exp_vis_h, places=3)
+
+                        for got_m, exp_m in zip(
+                            res.transforms.unrot_to_pdf_user.to_tuple(),
+                            (inv_t_rot0.a, inv_t_rot0.b, inv_t_rot0.c, inv_t_rot0.d, inv_t_rot0.e, inv_t_rot0.f),
+                        ):
+                            self.assertAlmostEqual(got_m, exp_m, places=4)
+
+                        by_text = {t.text: t for t in res.tokens}
+                        self.assertIn("CONFIDENTIAL", by_text)
+                        got_vis = by_text["CONFIDENTIAL"].visual_bbox
+                        tol = 1.5 * max(1.0, user_unit)
+                        for g_val, e_val in zip(got_vis, gt_ink):
+                            self.assertLessEqual(abs(g_val - e_val), tol)
+
+                        u_rect = visual_to_unrot_rect(tuple(got_vis), exp_unrot_w, exp_unrot_h, rot)  # type: ignore[arg-type]
+                        pdf_user = unrot_to_pdf_user_rect(u_rect, res.transforms)
+                        u_back = pdf_user_to_unrot_rect(pdf_user, res.transforms)
+                        for a, b in zip(u_back.as_tuple(), u_rect.as_tuple()):
+                            self.assertAlmostEqual(a, b, places=4)
 
 
 if __name__ == "__main__":

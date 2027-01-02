@@ -71,13 +71,30 @@ def _prepare_token(tok: TokenIR, orig_index: int) -> _PreparedToken | None:
     )
 
 
-def _infer_vertical_native_rotation(prepared: Sequence[_PreparedToken]) -> int:
-    """Detect whether all-native tokens sit on vertically rotated lines (90 vs 270 deg)."""
+def _has_horizontal_native_lines(prepared: Sequence[_PreparedToken]) -> bool:
+    """Return True when multi-char native visual tokens are predominantly horizontal."""
     vert = 0
     horiz = 0
     for item in prepared:
-        if item.tok.source != "native":
-            return 0
+        if item.tok.source != "native" or len(item.norm_text) < 2:
+            continue
+        w = item.visual_rect.width
+        h = item.visual_rect.height
+        if h > 1.15 * w:
+            vert += 1
+        elif w > 1.15 * h:
+            horiz += 1
+    return horiz > 0 and horiz >= vert
+
+
+def _infer_vertical_native_rotation(prepared: Sequence[_PreparedToken]) -> int:
+    """Detect whether native tokens sit on vertically rotated lines (90 vs 270 deg)."""
+    native_items = [item for item in prepared if item.tok.source == "native"]
+    if not native_items:
+        return 0
+    vert = 0
+    horiz = 0
+    for item in native_items:
         if len(item.norm_text) < 2:
             continue
         w = item.visual_rect.width
@@ -91,7 +108,7 @@ def _infer_vertical_native_rotation(prepared: Sequence[_PreparedToken]) -> int:
 
     vote_90 = 0
     vote_270 = 0
-    for prev_item, curr_item in zip(prepared, prepared[1:]):
+    for prev_item, curr_item in zip(native_items, native_items[1:]):
         pr, cr = prev_item.visual_rect, curr_item.visual_rect
         min_w = min(pr.width, cr.width)
         overlap_x = min(pr.x1, cr.x1) - max(pr.x0, cr.x0)
@@ -109,20 +126,26 @@ def _reading_rect_for_token(
     explicit_rot: Optional[int],
     inferred_rot: int,
     transforms: Optional[PageTransforms],
+    horiz_native: bool,
 ) -> VisualRect:
     # Scanned OCR tokens are rendered visually upright even when /Rotate != 0.
     if item.tok.source == "ocr":
         return item.visual_rect
     if transforms is not None and item.tok.source == "native":
-        coords = transforms.visual_to_unrot.apply_rect(item.visual_rect.as_tuple())
-        return VisualRect(
-            min(coords[0], coords[2]),
-            min(coords[1], coords[3]),
-            max(coords[0], coords[2]),
-            max(coords[1], coords[3]),
-        )
+        t_rot = int(transforms.rotation_deg) % 360
+        # Gate visual_to_unrot on counter-rotated Landscape PDFs (/Rotate 90/270 + horizontal native stream).
+        if explicit_rot == 0 or (t_rot in (90, 270) and (inferred_rot == 0 or horiz_native)):
+            return item.visual_rect
+        if explicit_rot is None or explicit_rot == t_rot:
+            coords = transforms.visual_to_unrot.apply_rect(item.visual_rect.as_tuple())
+            return VisualRect(
+                min(coords[0], coords[2]),
+                min(coords[1], coords[3]),
+                max(coords[0], coords[2]),
+                max(coords[1], coords[3]),
+            )
     rot = explicit_rot if explicit_rot is not None else inferred_rot
-    if rot == 0:
+    if rot == 0 or (rot in (90, 270) and horiz_native):
         return item.visual_rect
     coords = axis_unrotate_bounds(item.visual_rect.as_tuple(), rot)
     return VisualRect(coords[0], coords[1], coords[2], coords[3])
@@ -140,8 +163,8 @@ def normalize_tokens_to_page_text(
         explicit_rot = int(reading_rotation_deg) % 360
         if explicit_rot not in (0, 90, 180, 270):
             raise ValueError(f"Unsupported reading_rotation_deg: {reading_rotation_deg}")
-    elif transforms is not None:
-        explicit_rot = int(transforms.rotation_deg) % 360
+    if transforms is not None and (int(transforms.rotation_deg) % 360) not in (0, 90, 180, 270):
+        raise ValueError(f"Unsupported transforms.rotation_deg: {transforms.rotation_deg}")
 
     prepared: List[_PreparedToken] = []
     for idx, tok in enumerate(tokens):
@@ -152,9 +175,10 @@ def normalize_tokens_to_page_text(
     if not prepared:
         return NormalizedPageText(text="", tokens=[], warnings=[])
 
-    inferred_rot = 0 if explicit_rot is not None else _infer_vertical_native_rotation(prepared)
+    inferred_rot = _infer_vertical_native_rotation(prepared)
+    horiz_native = _has_horizontal_native_lines(prepared)
     reading_rects = [
-        _reading_rect_for_token(item, explicit_rot, inferred_rot, transforms)
+        _reading_rect_for_token(item, explicit_rot, inferred_rot, transforms, horiz_native)
         for item in prepared
     ]
     clusters = cluster_rects_by_line(reading_rects, y_tolerance=line_y_tolerance)

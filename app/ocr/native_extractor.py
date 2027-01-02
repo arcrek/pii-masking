@@ -415,14 +415,13 @@ def extract_native_page(page: pymupdf.Page) -> NativeExtractionResult:
     filtered_invisible_chars = 0
 
     try:
-        crop = page.cropbox
-        unrot_w = float(crop.width)
-        unrot_h = float(crop.height)
         visual_w = float(page.rect.width)
         visual_h = float(page.rect.height)
         rotation_deg = int(page.rotation) % 360
         if rotation_deg not in (0, 90, 180, 270):
             rotation_deg = 0
+        unrot_w = visual_h if rotation_deg in (90, 270) else visual_w
+        unrot_h = visual_w if rotation_deg in (90, 270) else visual_h
 
         if unrot_w <= 0.0 or unrot_h <= 0.0 or visual_w <= 0.0 or visual_h <= 0.0:
             return NativeExtractionResult(
@@ -437,9 +436,13 @@ def extract_native_page(page: pymupdf.Page) -> NativeExtractionResult:
                 warnings=["EMPTY_NATIVE_TEXT"],
             )
 
+        prev_small_glyph = bool(pymupdf.TOOLS.set_small_glyph_heights(None))
         pymupdf.TOOLS.set_small_glyph_heights(True)
-        flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
-        raw_dict = page.get_text("rawdict", flags=flags)
+        try:
+            flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+            raw_dict = page.get_text("rawdict", flags=flags)
+        finally:
+            pymupdf.TOOLS.set_small_glyph_heights(prev_small_glyph)
         trace_data = _collect_invisible_trace_data(page)
 
         lines_tokens: List[List[Tuple[str, List[float]]]] = []

@@ -17,7 +17,12 @@ except ImportError:  # pragma: no cover - optional in minimal CI environments
     cv2 = None  # type: ignore[assignment]
 
 from app.contracts.document_ir import PageQuality, TokenIR
-from app.contracts.geometry import PageTransforms, build_page_transforms, ocr_bbox_to_visual_rect
+from app.contracts.geometry import (
+    PageTransforms,
+    build_page_transforms,
+    clip_cropbox_to_mediabox,
+    ocr_bbox_to_visual_rect,
+)
 from app.ocr.tesseract_engine import OcrEngineResult, TesseractOcrEngine
 
 _LOGGER = logging.getLogger(__name__)
@@ -305,11 +310,22 @@ def extract_scanned_page(
         raise ValueError(f"low_conf_threshold must be within [0, 1], got {low_conf_threshold}.")
 
     try:
+        visual_w = float(page.rect.width)
+        visual_h = float(page.rect.height)
+        rotation_deg = int(page.rotation) % 360
+        if rotation_deg not in (0, 90, 180, 270):
+            rotation_deg = 0
+        unrot_w = visual_h if rotation_deg in (90, 270) else visual_w
+        unrot_h = visual_w if rotation_deg in (90, 270) else visual_h
+
         crop = page.cropbox
         media = page.mediabox
-        unrot_w = float(crop.width)
-        unrot_h = float(crop.height)
-        rotation_deg = int(page.rotation) % 360
+        eff_crop, norm_media = clip_cropbox_to_mediabox(
+            (float(crop.x0), float(crop.y0), float(crop.x1), float(crop.y1)),
+            (float(media.x0), float(media.y0), float(media.x1), float(media.y1)),
+        )
+        eff_crop_w = eff_crop[2] - eff_crop[0]
+        user_unit = (unrot_w / eff_crop_w) if eff_crop_w > 0.0 else 1.0
 
         bgr, gray, effective_dpi, rendered_w, rendered_h = _render_page_bgr_and_gray(
             page=page,
@@ -324,10 +340,11 @@ def extract_scanned_page(
             unrot_width=unrot_w,
             unrot_height=unrot_h,
             rotation_deg=rotation_deg,
-            cropbox=[float(crop.x0), float(crop.y0), float(crop.x1), float(crop.y1)],
-            mediabox=[float(media.x0), float(media.y0), float(media.x1), float(media.y1)],
+            cropbox=eff_crop,
+            mediabox=norm_media,
             dpi=effective_dpi,
-            deskew_cv2_matrix=m_cv,
+            deskew_cv2_matrix=m_cv.tolist(),
+            user_unit=user_unit,
         )
 
         active_engine = engine if engine is not None else TesseractOcrEngine()

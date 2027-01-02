@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from app.contracts.document_ir import CanonicalEntity, RegionPayload, TokenIR
-from app.contracts.geometry import VisualRect, clamp_and_pad_rect, merge_line_rects
+from app.contracts.geometry import PageTransforms, VisualRect, clamp_and_pad_rect, merge_line_rects
 from app.contracts.ml_service import DetectedSpanDTO
 
 
@@ -43,7 +43,8 @@ def _extract_entity_span(entity: Union[CanonicalEntity, DetectedSpanDTO]) -> Tup
     )
 
 
-def _page_has_vertical_native_lines(tokens: Sequence[Tuple[int, int, TokenIR, VisualRect]]) -> bool:
+def _native_line_orientation(tokens: Sequence[Tuple[int, int, TokenIR, VisualRect]]) -> Tuple[bool, bool]:
+    """Return ``(has_vertical, has_horizontal)`` for multi-char native token boxes."""
     vert = 0
     horiz = 0
     for _, _, tok, rect in tokens:
@@ -53,7 +54,7 @@ def _page_has_vertical_native_lines(tokens: Sequence[Tuple[int, int, TokenIR, Vi
             vert += 1
         elif rect.width > 1.15 * rect.height:
             horiz += 1
-    return vert > 0 and vert > horiz
+    return (vert > 0 and vert > horiz, horiz > 0 and horiz >= vert)
 
 
 def map_entities_to_regions(
@@ -67,6 +68,7 @@ def map_entities_to_regions(
     padding: float = 0.0,
     reading_rotation_deg: Optional[int] = None,
     vertical_lines: Optional[bool] = None,
+    transforms: Optional[PageTransforms] = None,
 ) -> RegionMappingResult:
     """Map PII entity character spans strictly onto overlapping visual TokenIR boxes.
 
@@ -82,12 +84,15 @@ def map_entities_to_regions(
     if not math.isfinite(padding) or padding < 0.0:
         raise ValueError(f"padding must be finite and non-negative, got {padding}.")
 
-    explicit_vertical: Optional[bool] = vertical_lines
-    if explicit_vertical is None and reading_rotation_deg is not None:
-        rot = int(reading_rotation_deg) % 360
-        if rot not in (0, 90, 180, 270):
+    rot_hint: Optional[int] = None
+    if reading_rotation_deg is not None:
+        rot_hint = int(reading_rotation_deg) % 360
+        if rot_hint not in (0, 90, 180, 270):
             raise ValueError(f"Unsupported reading_rotation_deg: {reading_rotation_deg}")
-        explicit_vertical = rot in (90, 270)
+    elif transforms is not None:
+        rot_hint = int(transforms.rotation_deg) % 360
+        if rot_hint not in (0, 90, 180, 270):
+            raise ValueError(f"Unsupported transforms.rotation_deg: {transforms.rotation_deg}")
 
     token_rects: List[Tuple[int, int, TokenIR, VisualRect]] = []
     for tok in tokens:
@@ -103,7 +108,13 @@ def map_entities_to_regions(
             continue
         token_rects.append((int(tok.char_start), int(tok.char_end), tok, rect))
 
-    inferred_vertical = False if explicit_vertical is not None else _page_has_vertical_native_lines(token_rects)
+    inferred_vertical, horiz_native = _native_line_orientation(token_rects)
+    explicit_vertical: Optional[bool] = vertical_lines
+    if explicit_vertical is None and rot_hint is not None:
+        # Counter-rotated Landscape PDFs (/Rotate 90/270 + horizontal native stream) remain horizontal.
+        explicit_vertical = (rot_hint in (90, 270)) and not horiz_native
+        if transforms is not None and reading_rotation_deg is None and rot_hint in (90, 270):
+            explicit_vertical = inferred_vertical
 
     regions: List[RegionPayload] = []
     unmapped_entity_ids: List[str] = []

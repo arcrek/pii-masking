@@ -11,7 +11,14 @@ import numpy as np
 import pymupdf
 
 from app.contracts.document_ir import CanonicalEntity, PageQuality, TokenIR
-from app.contracts.geometry import VisualRect, build_page_transforms
+from app.contracts.geometry import (
+    UnrotRect,
+    VisualRect,
+    build_page_transforms,
+    pdf_user_to_unrot_rect,
+    unrot_to_pdf_user_rect,
+    visual_to_unrot_rect,
+)
 from app.ocr.native_extractor import (
     NativeExtractionResult,
     extract_native_page,
@@ -177,7 +184,9 @@ class TestOCR02NativeExtractorAndNormalizer(unittest.TestCase):
                 page.set_cropbox(pymupdf.Rect(*cropbox))
                 page.set_rotation(rot)
 
+                pymupdf.TOOLS.set_small_glyph_heights(False)
                 res = extract_native_page(page)
+                self.assertFalse(bool(pymupdf.TOOLS.set_small_glyph_heights(None)))
                 self.assertEqual(res.quality, PageQuality.OK)
                 self.assertEqual(res.rotation_deg, rot)
                 self.assertAlmostEqual(res.unrot_width, 512.0, places=2)
@@ -186,9 +195,14 @@ class TestOCR02NativeExtractorAndNormalizer(unittest.TestCase):
                 self.assertAlmostEqual(res.visual_height, float(page.rect.height), places=2)
                 self.assertEqual([t.text for t in res.tokens], ["Alice", "Mercer"])
 
-                # Cross-check against PyMuPDF's search_for() rotated into visual CropBox space.
-                search_alice = page.search_for("Alice")
-                search_mercer = page.search_for("Mercer")
+                # Cross-check against PyMuPDF's tight-glyph search_for() rotated into visual CropBox space.
+                prev_sgh = bool(pymupdf.TOOLS.set_small_glyph_heights(None))
+                pymupdf.TOOLS.set_small_glyph_heights(True)
+                try:
+                    search_alice = page.search_for("Alice")
+                    search_mercer = page.search_for("Mercer")
+                finally:
+                    pymupdf.TOOLS.set_small_glyph_heights(prev_sgh)
                 self.assertTrue(search_alice and search_mercer)
                 for tok, unrot_rect in zip(res.tokens, (search_alice[0], search_mercer[0])):
                     expected_rect = unrot_rect * page.rotation_matrix
@@ -497,6 +511,182 @@ class TestOCR02NativeExtractorAndNormalizer(unittest.TestCase):
         ]
         norm_180 = normalize_tokens_to_page_text(rot180_tokens, reading_rotation_deg=180)
         self.assertEqual(norm_180.text, "FirstLine SecondWord\nLineTwo")
+
+    def test_user_unit_and_oversized_cropbox_native_and_transforms_all_rotations(self) -> None:
+        # Validate user_unit error guards & backward compatibility when omitted
+        for bad_uu in (0.0, -1.0, float("nan"), float("inf"), float("-inf"), True, False):
+            with self.assertRaises(ValueError):
+                build_page_transforms(500.0, 700.0, user_unit=bad_uu)  # type: ignore[arg-type]
+
+        default_tr = build_page_transforms(500.0, 700.0)
+        self.assertEqual(default_tr.user_unit, 1.0)
+
+        # Verify set_small_glyph_heights(True) is also preserved if caller had enabled it beforehand
+        pymupdf.TOOLS.set_small_glyph_heights(True)
+        try:
+            _ = extract_native_page(_MockLigaturePage())  # type: ignore[arg-type]
+            self.assertTrue(bool(pymupdf.TOOLS.set_small_glyph_heights(None)))
+        finally:
+            pymupdf.TOOLS.set_small_glyph_heights(False)
+
+        cases = [
+            # Non-zero subset CropBox inside non-zero MediaBox
+            ("[100 200 700 900]", "[150 260 650 840]", 500.0, 580.0),
+            # Oversized CropBox exceeding MediaBox on all 4 sides
+            ("[100 200 700 900]", "[50 150 750 950]", 600.0, 700.0),
+        ]
+
+        for user_unit in (0.5, 2.0):
+            for mb_pdf, cb_pdf, base_w, base_h in cases:
+                for rot in (0, 90, 180, 270):
+                    with self.subTest(user_unit=user_unit, crop=cb_pdf, rotation=rot):
+                        seed = pymupdf.open()
+                        sp = seed.new_page(width=800.0, height=1000.0)
+                        seed.xref_set_key(sp.xref, "MediaBox", mb_pdf)
+                        seed.xref_set_key(sp.xref, "CropBox", cb_pdf)
+                        seed.xref_set_key(sp.xref, "UserUnit", str(user_unit))
+                        raw = seed.tobytes()
+                        seed.close()
+
+                        with pymupdf.open(stream=raw, filetype="pdf") as doc:
+                            page = doc[0]
+                            # Place text in effective scaled unrotated space before applying /Rotate
+                            page.insert_text(
+                                (120.0 * user_unit, 180.0 * user_unit),
+                                "Alice Mercer",
+                                fontsize=14.0 * user_unit,
+                            )
+                            inv_t_rot0 = ~page.transformation_matrix
+                            page.set_rotation(rot)
+
+                            res = extract_native_page(page)
+                            exp_unrot_w = base_w * user_unit
+                            exp_unrot_h = base_h * user_unit
+                            exp_vis_w = exp_unrot_h if rot in (90, 270) else exp_unrot_w
+                            exp_vis_h = exp_unrot_w if rot in (90, 270) else exp_unrot_h
+
+                            self.assertEqual(res.quality, PageQuality.OK)
+                            self.assertEqual(res.rotation_deg, rot)
+                            self.assertAlmostEqual(res.unrot_width, exp_unrot_w, places=3)
+                            self.assertAlmostEqual(res.unrot_height, exp_unrot_h, places=3)
+                            self.assertAlmostEqual(res.visual_width, exp_vis_w, places=3)
+                            self.assertAlmostEqual(res.visual_height, exp_vis_h, places=3)
+                            self.assertEqual([t.text for t in res.tokens], ["Alice", "Mercer"])
+
+                            transforms = build_page_transforms(
+                                unrot_width=res.unrot_width,
+                                unrot_height=res.unrot_height,
+                                rotation_deg=rot,
+                                cropbox=[
+                                    float(page.cropbox.x0),
+                                    float(page.cropbox.y0),
+                                    float(page.cropbox.x1),
+                                    float(page.cropbox.y1),
+                                ],
+                                mediabox=[
+                                    float(page.mediabox.x0),
+                                    float(page.mediabox.y0),
+                                    float(page.mediabox.x1),
+                                    float(page.mediabox.y1),
+                                ],
+                                user_unit=user_unit,
+                            )
+                            # Verify unrot_to_pdf_user matches PyMuPDF's exact ISO user-space inverse matrix
+                            for got_m, exp_m in zip(
+                                transforms.unrot_to_pdf_user.to_tuple(),
+                                (inv_t_rot0.a, inv_t_rot0.b, inv_t_rot0.c, inv_t_rot0.d, inv_t_rot0.e, inv_t_rot0.f),
+                            ):
+                                self.assertAlmostEqual(got_m, exp_m, places=4)
+
+                            # Round-trip token boxes visual -> unrot -> ISO PDF user -> unrot
+                            pix = page.get_pixmap(dpi=144)
+                            arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                            gray = arr[:, :, :3].mean(axis=2)
+                            px_scale = 144.0 / 72.0
+                            for tok in res.tokens:
+                                vx0, vy0, vx1, vy1 = tok.visual_bbox
+                                self.assertGreaterEqual(vx0, 0.0)
+                                self.assertGreaterEqual(vy0, 0.0)
+                                self.assertLessEqual(vx1, res.visual_width + 1e-6)
+                                self.assertLessEqual(vy1, res.visual_height + 1e-6)
+
+                                crop_px = gray[
+                                    max(0, int(vy0 * px_scale)) : min(pix.height, int(vy1 * px_scale) + 1),
+                                    max(0, int(vx0 * px_scale)) : min(pix.width, int(vx1 * px_scale) + 1),
+                                ]
+                                self.assertGreater(crop_px.size, 0)
+                                self.assertLess(float(crop_px.min()), 150.0)
+
+                                u_rect: UnrotRect = visual_to_unrot_rect(
+                                    (vx0, vy0, vx1, vy1), res.unrot_width, res.unrot_height, rot
+                                )
+                                pdf_rect = unrot_to_pdf_user_rect(u_rect, transforms)
+                                u_back = pdf_user_to_unrot_rect(pdf_rect, transforms)
+                                for a, b in zip(u_back.as_tuple(), u_rect.as_tuple()):
+                                    self.assertAlmostEqual(a, b, places=4)
+
+    def test_counter_rotated_landscape_with_transforms_preserves_horizontal_lines(self) -> None:
+        # PyMuPDF insert_text(rotate=...) is CCW, while page.set_rotation(...) is CW.
+        for rot, stream_rot in ((90, 90), (270, 270)):
+            with self.subTest(rotation=rot):
+                doc = pymupdf.open()
+                # Portrait MediaBox 595 x 842 with /Rotate 90 or 270 and counter-rotated content stream
+                page = doc.new_page(width=595.0, height=842.0)
+                if rot == 90:
+                    page.insert_text((100.0, 760.0), "Applicant: Nguyen Van An", fontsize=12, rotate=stream_rot)
+                    page.insert_text((130.0, 760.0), "Email: an@example.com", fontsize=12, rotate=stream_rot)
+                else:
+                    page.insert_text((495.0, 80.0), "Applicant: Nguyen Van An", fontsize=12, rotate=stream_rot)
+                    page.insert_text((465.0, 80.0), "Email: an@example.com", fontsize=12, rotate=stream_rot)
+                page.set_rotation(rot)
+
+                res = extract_native_page(page)
+                doc.close()
+
+                self.assertEqual(res.rotation_deg, rot)
+                transforms = build_page_transforms(
+                    unrot_width=res.unrot_width,
+                    unrot_height=res.unrot_height,
+                    rotation_deg=rot,
+                )
+
+                norm_with_transforms = normalize_tokens_to_page_text(res.tokens, transforms=transforms)
+                norm_default = normalize_tokens_to_page_text(res.tokens)
+                self.assertEqual(norm_with_transforms.text, "Applicant: Nguyen Van An\nEmail: an@example.com")
+                self.assertEqual(norm_with_transforms.text, norm_default.text)
+
+                start = norm_with_transforms.text.index("Nguyen Van An")
+                end = start + len("Nguyen Van An")
+                entity = CanonicalEntity(
+                    entity_id="person-landscape",
+                    raw_label="PERSON",
+                    canonical_group="PERSON",
+                    text="Nguyen Van An",
+                    char_start=start,
+                    char_end=end,
+                    score=0.99,
+                    source="rule",
+                    model_version="1.0",
+                )
+
+                for kwargs in (
+                    {"transforms": transforms},
+                    {"reading_rotation_deg": rot},
+                    {"transforms": transforms, "reading_rotation_deg": rot},
+                ):
+                    mapped = map_entities_to_regions(
+                        [entity],
+                        norm_with_transforms.tokens,
+                        visual_width=res.visual_width,
+                        visual_height=res.visual_height,
+                        **kwargs,
+                    )
+                    self.assertEqual(mapped.unmapped_entity_ids, [])
+                    self.assertEqual(len(mapped.regions), 1)
+                    # Must merge the 3 horizontal words into 1 horizontal line rect, not 3 vertical rects
+                    self.assertEqual(len(mapped.regions[0].visual_rects), 1)
+                    rx0, ry0, rx1, ry1 = mapped.regions[0].visual_rects[0]
+                    self.assertGreater(rx1 - rx0, 3.0 * (ry1 - ry0))
 
 
 if __name__ == "__main__":

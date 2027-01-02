@@ -987,7 +987,12 @@ class TestSE3IndependentE2E(unittest.TestCase):
 
                     self.assertEqual(cls_res.classification, PageClassification.NATIVE)
                     self.assertEqual(norm.text, "Alice Mercer")
-                    sr_full = [r * wp.rotation_matrix for r in wp.search_for("Alice Mercer")]
+                    prev_sgh = bool(pymupdf.TOOLS.set_small_glyph_heights(None))
+                    pymupdf.TOOLS.set_small_glyph_heights(True)
+                    try:
+                        sr_full = [r * wp.rotation_matrix for r in wp.search_for("Alice Mercer")]
+                    finally:
+                        pymupdf.TOOLS.set_small_glyph_heights(prev_sgh)
                     self.assertEqual(len(sr_full), 1)
                     exp = sr_full[0]
 
