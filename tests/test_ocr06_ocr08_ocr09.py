@@ -220,6 +220,75 @@ class TestOcr09MixedPipeline:
             ("SCANID079099001122", "ocr"),
         ]
 
+    def test_fuse_mixed_tokens_preserves_image_pii_near_short_native_prefix_and_replaces_garbled_native(
+        self,
+    ) -> None:
+        native = [
+            # Short native bullet slightly overlapping wide scanned ID
+            _make_tok(0, "1.", (72.0, 200.0, 78.0, 212.0), source="native"),
+            # Short native prefix merged by Tesseract with adjacent image-only value
+            _make_tok(1, "CCCD:", (72.0, 240.0, 110.0, 252.0), source="native"),
+            # Two adjacent clean native words merged into one OCR word (genuine echo -> must drop OCR)
+            _make_tok(2, "Nguyen", (72.0, 280.0, 115.0, 292.0), source="native"),
+            _make_tok(3, "VanAn", (118.0, 280.0, 160.0, 292.0), source="native"),
+            # Corrupted ToUnicode native token must be replaced by overlapping clean OCR token
+            _make_tok(4, "\ufffd\ufffd\ufffd\ufffd", (72.0, 320.0, 160.0, 332.0), source="native"),
+        ]
+        ocr = [
+            _make_tok(0, "079095001234", (74.0, 199.0, 190.0, 213.0), source="ocr", conf=0.92),
+            _make_tok(1, "CCCD:079095001234", (72.0, 239.0, 208.0, 253.0), source="ocr", conf=0.91),
+            _make_tok(2, "NguyenVanAn", (72.0, 279.0, 160.0, 293.0), source="ocr", conf=0.90),
+            _make_tok(3, "0912345678", (72.0, 320.0, 160.0, 332.0), source="ocr", conf=0.95),
+        ]
+        fused = fuse_mixed_tokens(native, ocr)
+        texts_sources = [(t.text, t.source) for t in fused]
+        assert ("079095001234", "ocr") in texts_sources
+        assert ("CCCD:079095001234", "ocr") in texts_sources
+        assert ("NguyenVanAn", "ocr") not in texts_sources
+        assert ("\ufffd\ufffd\ufffd\ufffd", "native") not in texts_sources
+        assert ("0912345678", "ocr") in texts_sources
+
+    def test_native_page_garbled_or_failed_triggers_ocr_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.ocr.native_extractor import NativeExtractionResult
+
+        doc = pymupdf.open()
+        try:
+            page = doc.new_page(width=595, height=842)
+            page.insert_text((72, 120), "RECOVERED079099001234", fontsize=18)
+
+            # Simulate broken ToUnicode returning garbled glyphs from extract_native_page
+            monkeypatch.setattr(
+                "app.ocr.pipeline.extract_native_page",
+                lambda _pg: NativeExtractionResult(
+                    tokens=[
+                        _make_tok(
+                            0,
+                            "\ufffd\ufffd\ufffd\ufffd\ufffd",
+                            (72.0, 105.0, 260.0, 125.0),
+                            source="native",
+                        )
+                    ],
+                    quality=PageQuality.NEEDS_ATTENTION,
+                    unrot_width=595.0,
+                    unrot_height=842.0,
+                    visual_width=595.0,
+                    visual_height=842.0,
+                    rotation_deg=0,
+                    filtered_invisible_chars=0,
+                    warnings=[],
+                ),
+            )
+
+            ir = process_page_to_ir(page, page_number=1)
+        finally:
+            doc.close()
+
+        assert ir.classification == PageClassification.NATIVE
+        assert ir.quality == PageQuality.NEEDS_ATTENTION
+        assert "GARBLED_TEXT" in ir.warnings
+        assert "RECOVERED079099001234" in ir.normalized_text
+        assert any(t.source == "ocr" for t in ir.tokens)
+
     def test_process_page_to_ir_end_to_end_on_synthetic_mixed_pdf(self) -> None:
         img = Image.new("RGB", (900, 220), (255, 255, 255))
         draw = ImageDraw.Draw(img)
