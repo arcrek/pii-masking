@@ -49,6 +49,31 @@ export function fromBackendDocumentStatus(rawStatus) {
   return DOCUMENT_STATUS_MAP[upper] ?? 'processing'
 }
 
+function normalizePageType(rawType) {
+  const upper = typeof rawType === 'string' ? rawType.trim().toUpperCase() : ''
+  if (upper === 'SCANNED_FLATTENED') return 'SCANNED'
+  return upper || 'MIXED'
+}
+
+function parseStrictPositiveInt(rawValue) {
+  if (typeof rawValue === 'number') {
+    return Number.isSafeInteger(rawValue) && rawValue >= 1 ? rawValue : null
+  }
+  if (typeof rawValue === 'string') {
+    const trimmed = rawValue.trim()
+    if (!/^[1-9]\d*$/.test(trimmed)) return null
+    const parsed = Number(trimmed)
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null
+  }
+  return null
+}
+
+function normalizeOptionalId(rawId) {
+  if (typeof rawId !== 'string') return null
+  const trimmed = rawId.trim()
+  return trimmed ? trimmed : null
+}
+
 export function normalizeQueueDocument(raw = {}, fallbackFile = null) {
   const processedPages = Math.max(
     0,
@@ -82,7 +107,7 @@ export function normalizeQueueDocument(raw = {}, fallbackFile = null) {
     title: String(raw?.title ?? (raw?.filename ?? fallbackFile?.name ?? '')),
     uploader: String(raw?.uploader ?? 'Tài khoản phiên hiện tại'),
     uploadedAt: raw?.uploadedAt ?? raw?.uploaded_at ?? raw?.created_at ?? 'Vừa tải lên',
-    pageType: raw?.pageType ?? raw?.page_type ?? 'MIXED',
+    pageType: normalizePageType(raw?.pageType ?? raw?.page_type),
     processedPages,
     totalPages,
     pageCount: totalPages,
@@ -214,6 +239,7 @@ function normalizeRegion(r) {
   const { status, provenance } = fromBackendRegionStatus(r.status, r.provenance)
   return {
     id: r.id ?? r.region_id,
+    entityId: normalizeOptionalId(r.entityId ?? r.entity_id),
     pageNumber: r.pageNumber ?? r.page_number ?? 1,
     label: r.label ?? r.canonicalGroup ?? r.canonical_group ?? 'Vùng',
     canonicalGroup: r.canonicalGroup ?? r.canonical_group ?? 'MANUAL',
@@ -228,9 +254,24 @@ function normalizeRegion(r) {
   }
 }
 
-function normalizeLockedRevision(raw, fallbackDocId, fallbackFilename) {
-  if (!raw || typeof raw !== 'object') return null
-  const revisionNo = Number(raw.revisionNo ?? raw.revision_no ?? 1)
+function invalidRevisionError() {
+  return new ValidationError('Số phiên bản tài liệu không hợp lệ. Vui lòng tải lại tài liệu.', {
+    errorCode: 'INVALID_REVISION_NO',
+  })
+}
+
+function requireRevisionNo(raw) {
+  const revisionNo = parseStrictPositiveInt(raw?.revisionNo ?? raw?.revision_no)
+  if (revisionNo === null) throw invalidRevisionError()
+  return revisionNo
+}
+
+function normalizeLockedRevision(raw, fallbackDocId, fallbackFilename, reviewNo, isLocked) {
+  if (raw == null && !isLocked) return null
+  const revisionNo = requireRevisionNo(raw)
+  if (isLocked ? revisionNo !== reviewNo : revisionNo >= reviewNo) {
+    throw invalidRevisionError()
+  }
   const rawEntities = raw.entities ?? raw.regions
   return {
     id: raw.id ?? raw.revision_id ?? `rev_r${revisionNo}`,
@@ -245,6 +286,10 @@ function normalizeLockedRevision(raw, fallbackDocId, fallbackFilename) {
 }
 
 function normalizeHttpDoc(payload) {
+  const revisionNo = requireRevisionNo(payload)
+  const revisionStatus = String(payload.revisionStatus ?? payload.revision_status ?? 'DRAFT')
+    .trim()
+    .toUpperCase()
   const docId = payload.id ?? payload.document_id
   const pages = (payload.pages || []).map((p) => {
     if (!isAllowedPreviewUrl(p.previewUrl || p.preview_url || '')) {
@@ -273,9 +318,11 @@ function normalizeHttpDoc(payload) {
     pages,
     regions,
     reviewedPages: { ...(payload.reviewedPages ?? payload.reviewed_pages ?? {}) },
-    revisionNo: Number(payload.revisionNo ?? payload.revision_no ?? 1),
-    revisionStatus: payload.revisionStatus ?? payload.revision_status ?? 'DRAFT',
-    lockedRevision: normalizeLockedRevision(rawLocked, docId, payload.filename),
+    revisionNo,
+    revisionStatus,
+    lockedRevision: normalizeLockedRevision(
+      rawLocked, docId, payload.filename, revisionNo, revisionStatus === 'LOCKED',
+    ),
   }
 }
 
@@ -465,13 +512,13 @@ function normalizeJob(raw = {}) {
 }
 
 function normalizeExportArtifact(raw = {}, docId = '') {
-  const exportId = raw?.exportId ?? raw?.export_id ?? ''
+  const exportId = normalizeOptionalId(raw?.exportId ?? raw?.export_id) ?? ''
   const fallbackPath = `/api/v1/documents/${encodeURIComponent(docId)}/exports/${encodeURIComponent(exportId)}/download`
   const candidateUrl = raw?.downloadUrl ?? raw?.download_url
   return {
     exportId,
     documentId: raw?.documentId ?? raw?.document_id ?? docId,
-    revisionNo: Number(raw?.revisionNo ?? raw?.revision_no ?? 1),
+    revisionNo: parseStrictPositiveInt(raw?.revisionNo ?? raw?.revision_no),
     downloadUrl:
       typeof candidateUrl === 'string' && isSafeApiPath(candidateUrl) ? candidateUrl : fallbackPath,
     sha256Checksum: raw?.sha256Checksum ?? raw?.sha256_checksum ?? '',
@@ -486,9 +533,9 @@ function normalizeVerificationReport(raw) {
   if (!raw || typeof raw !== 'object') return null
   return {
     reportId: raw?.reportId ?? raw?.report_id ?? '',
-    exportId: raw?.exportId ?? raw?.export_id ?? '',
+    exportId: normalizeOptionalId(raw?.exportId ?? raw?.export_id),
     documentId: raw?.documentId ?? raw?.document_id ?? '',
-    revisionNo: Number(raw?.revisionNo ?? raw?.revision_no ?? 1),
+    revisionNo: parseStrictPositiveInt(raw?.revisionNo ?? raw?.revision_no),
     overallStatus: String(raw?.overallStatus ?? raw?.overall_status ?? 'INCONCLUSIVE').toUpperCase(),
     details: raw?.details && typeof raw.details === 'object' ? { ...raw.details } : {},
     createdAt: raw?.createdAt ?? raw?.created_at ?? '',
