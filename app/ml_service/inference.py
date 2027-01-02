@@ -249,14 +249,22 @@ class PiiInferenceEngine:
 
         - 'vi': runs spacy_vn_19_ner ONLY (never runs English neural NER on pure VI).
         - 'en': runs English neural NER ONLY (never runs spacy_vn_19_ner on pure EN).
-        - 'mixed': runs BOTH spacy_vn_19_ner and English neural NER.
+        - 'mixed': runs BOTH spacy_vn_19_ner and English neural NER, dropping English
+          neural NER spans containing Vietnamese diacritics (owned by spacy_vn_19_ner)
+          so English OntoNotes weights do not hallucinate PERSON/LOCATION on Vietnamese prose.
         """
         if lang == "vi":
             return self._extract_vn_model(text)
         if lang == "en":
             return self._extract_en_model(text)
         if lang == "mixed":
-            return self._extract_vn_model(text) + self._extract_en_model(text)
+            vn_spans = self._extract_vn_model(text)
+            en_spans = [
+                span
+                for span in self._extract_en_model(text)
+                if not VI_DIACRITICS_REGEX.search(text[span["start"] : span["end"]])
+            ]
+            return vn_spans + en_spans
         return []
 
     def predict_chunk(self, chunk_text: str, offset: int = 0, lang_hint: str = "auto") -> List[DetectedEntitySpan]:

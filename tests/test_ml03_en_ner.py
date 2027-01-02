@@ -276,6 +276,51 @@ class TestEnglishNeuralNerUnit(unittest.TestCase):
         self.assertEqual(mixed_by_text.get("John Smith"), "PERSON")
         self.assertEqual(mixed_by_text.get("Seattle"), "ADDRESS")
 
+    def test_mixed_routing_suppresses_en_ner_hallucinations_on_accented_vietnamese_words(self) -> None:
+        """In mixed VI+EN mode, English neural NER spans containing VI diacritics are dropped while VN model owns VI spans."""
+        vn_spy = _SpyVnSpacyModel(
+            lambda t: [
+                _FakeSpacyEnt(
+                    t.index("Nguyễn Văn An"),
+                    t.index("Nguyễn Văn An") + len("Nguyễn Văn An"),
+                    "GIVENNAME",
+                )
+            ]
+            if "Nguyễn Văn An" in t
+            else []
+        )
+        en_hallucinating_spy = _FakePresidioAnalyzer(
+            lambda t, _lang: _substring_results(
+                t,
+                [
+                    ("John Smith", "PERSON", 0.85),
+                    ("Seattle", "LOCATION", 0.85),
+                    ("Số", "PERSON", 0.85),
+                    ("địa chỉ email", "PERSON", 0.85),
+                    ("Biên", "LOCATION", 0.85),
+                ],
+            )
+        )
+        engine = PiiInferenceEngine(
+            en_ner_detector=EnglishNeuralNerDetector(analyzer=en_hallucinating_spy)
+        )
+        engine._spacy_nlp = vn_spy
+
+        mixed_doc = (
+            "COMMERCIAL CONTRACT | Biên bản xác minh Nguyễn Văn An và John Smith tại Seattle. "
+            "| chiếu: | Số giấy phép lái xe, địa chỉ email."
+        )
+        self.assertEqual(engine.detect_language(mixed_doc), "mixed")
+        entities = engine.predict(mixed_doc, lang_hint="auto")
+        by_text = {e.text: e.canonical_group for e in entities}
+
+        self.assertEqual(by_text.get("Nguyễn Văn An"), "PERSON")
+        self.assertEqual(by_text.get("John Smith"), "PERSON")
+        self.assertEqual(by_text.get("Seattle"), "ADDRESS")
+        self.assertNotIn("Số", by_text)
+        self.assertNotIn("địa chỉ email", by_text)
+        self.assertNotIn("Biên", by_text)
+
     def test_graceful_fallback_when_model_missing_with_zero_downloads(self) -> None:
         """Missing en_core_web_lg fails gracefully with is_loaded=False and zero runtime downloads."""
         detector = EnglishNeuralNerDetector(model_name="en_core_web_nonexistent_test_model")
