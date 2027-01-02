@@ -2222,10 +2222,14 @@ else:
     def test_analyze_subprocess_native_fallback_filters_3tr_and_restores_glyph_heights(
         self,
     ) -> None:
-        """Live MIXED extraction deduplicates native+OCR and _extract_native_fallback filters 3 Tr / opacity<=0."""
-        from unittest import mock
-
+        """Zero-fallback OCR-09 extraction deduplicates MIXED pages, filters 3 Tr / opacity<=0, and restores glyph heights."""
+        import app.worker.stages.analyze_stage as analyze_stage_mod
+        import app.worker.stages.analyze_subprocess as analyze_sub_mod
         from app.worker.stages.analyze_subprocess import run_analyze_extraction
+
+        self.assertFalse(hasattr(analyze_sub_mod, "_try_import_attr"))
+        self.assertFalse(hasattr(analyze_sub_mod, "_extract_native_fallback"))
+        self.assertFalse(hasattr(analyze_stage_mod, "_try_import_se3_region_mapper"))
 
         adv06_pdf = (
             _REPO_ROOT
@@ -2238,7 +2242,7 @@ else:
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            # 1. Live SE3 extraction on ADV-06 MIXED page: visible header once + raster scan tokens, zero 3 Tr poison.
+            # 1. Zero-fallback OCR-09 extraction on ADV-06 MIXED page: visible header once + raster scan tokens, zero 3 Tr poison.
             for initial_flag in (False, True):
                 pymupdf.TOOLS.set_small_glyph_heights(initial_flag)
                 payload = run_analyze_extraction(
@@ -2254,27 +2258,7 @@ else:
                 self.assertNotIn("3TR", page_info["full_text"])
                 self.assertIn("SCAN-BOX-1", page_info["full_text"])
 
-            # 2. Explicit _extract_native_fallback verification (when optional OCR modules are patched out).
-            with mock.patch(
-                "app.worker.stages.analyze_subprocess._try_import_attr",
-                return_value=None,
-            ):
-                for initial_flag in (False, True):
-                    pymupdf.TOOLS.set_small_glyph_heights(initial_flag)
-                    fb_payload = run_analyze_extraction(
-                        input_pdf=adv06_pdf,
-                        output_json=root / f"adv06_fb_{initial_flag}.json",
-                        previews_dir=root / f"prev_fb_{initial_flag}",
-                    )
-                    self.assertEqual(bool(pymupdf.TOOLS.set_small_glyph_heights()), initial_flag)
-                    fb_page = fb_payload["pages"][0]
-                    self.assertEqual(fb_page["full_text"], "SYNTHETIC-ADV06-VISIBLE-HEADER")
-                    self.assertEqual(
-                        [tok["text"] for tok in fb_page["tokens"]],
-                        ["SYNTHETIC-ADV06-VISIBLE-HEADER"],
-                    )
-
-            # 3. Also verify zero-opacity text on a MIXED page is excluded while visible text is kept.
+            # 2. Verify zero-opacity text on a MIXED page is excluded while visible text is kept.
             opacity_pdf = root / "zero_opacity_mixed.pdf"
             doc = pymupdf.open()
             page = doc.new_page(width=612, height=792)

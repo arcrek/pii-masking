@@ -17,9 +17,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
-from config.health import run_health_server
 from config.logger import (
     MANAGED_GLOBAL_LOGGERS,
     SafeFormatter,
@@ -190,19 +188,50 @@ class TestSystemConfig(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 bad_cfg.validate_startup_security(require_jwt=True)
 
-    def test_run_health_server_fails_closed_before_binding_socket(self) -> None:
-        insecure_dev_cfg = SystemConfig(app_env="development", allow_insecure_dev_jwt=False)
+    def test_fastapi_lifespan_fails_closed_on_insecure_jwt_and_serves_health_when_valid(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from app.db.models import Base
+        from app.db.session import create_db_engine
+        from app.main import create_app
+
+        repo_root = Path(__file__).resolve().parent.parent
+        self.assertFalse(
+            (repo_root / "config" / "health.py").exists(),
+            "Legacy Phase-1 stdlib config/health.py stub must stay removed.",
+        )
+
+        insecure_dev_cfg = SystemConfig(
+            app_env="development",
+            allow_insecure_dev_jwt=False,
+            database_url="postgresql+psycopg://pii_user:strong_local_pw_123456@localhost:5432/pii",
+        )
         root_logger = logging.getLogger()
         saved_root_handlers = list(root_logger.handlers)
         saved_root_level = root_logger.level
         try:
-            with (
-                mock.patch("config.health.get_config", return_value=insecure_dev_cfg),
-                mock.patch("config.health.HTTPServer") as mock_http_server,
-            ):
-                with self.assertRaises(RuntimeError):
-                    run_health_server(host="127.0.0.1", port=0)
-                mock_http_server.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                with TestClient(create_app(config=insecure_dev_cfg)):
+                    pass
+
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                db_path = Path(tmp_dir) / "health_test.db"
+                engine = create_db_engine(f"sqlite:///{db_path}")
+                Base.metadata.create_all(engine)
+                valid_cfg = SystemConfig(
+                    app_env="development",
+                    jwt_secret_key="s" * 40,
+                    database_url="postgresql+psycopg://pii_user:strong_local_pw_123456@localhost:5432/pii",
+                    storage_root=Path(tmp_dir) / "storage",
+                    temp_storage_dir=Path(tmp_dir) / "tmp_storage",
+                )
+                try:
+                    with TestClient(create_app(config=valid_cfg, engine=engine)) as client:
+                        res = client.get("/health")
+                        self.assertEqual(res.status_code, 200)
+                        self.assertEqual(res.json()["status"], "ok")
+                finally:
+                    engine.dispose()
         finally:
             root_logger.handlers[:] = saved_root_handlers
             root_logger.setLevel(saved_root_level)

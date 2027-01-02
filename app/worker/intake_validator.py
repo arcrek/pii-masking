@@ -13,6 +13,8 @@ Outputs strictly PII-free JSON telemetry and structured rejection codes:
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
@@ -33,6 +35,9 @@ _IMAGE_CODEC_FILTERS = frozenset(
 )
 _FLATE_FILTERS = frozenset({"FlateDecode", "Fl"})
 _CONTRACTING_ASCII_FILTERS = frozenset({"ASCIIHexDecode", "AHx", "ASCII85Decode", "A85"})
+_ASCII85_FILTERS = frozenset({"ASCII85Decode", "A85"})
+_ASCIIHEX_FILTERS = frozenset({"ASCIIHexDecode", "AHx"})
+_PDF_WHITESPACE_BYTES = b" \t\n\r\x0c\x00"
 _UNSUPPORTED_COMPRESSION_FILTERS = frozenset({"LZWDecode", "LZW", "RunLengthDecode", "RL"})
 _ZLIB_STEP_BYTES = 1024 * 1024  # 1 MiB bounded streaming decompression slice
 
@@ -118,12 +123,79 @@ def _parse_stream_filters_strict(
     return None, "PDF_CORRUPTED"
 
 
+def _decode_ascii_filter_bounded(
+    filter_name: str,
+    raw_bytes: Optional[bytes],
+    *,
+    remaining_total_budget: int,
+    max_stream_inflation_bytes: int,
+    max_inflation_ratio: float,
+) -> Tuple[Optional[bytes], Optional[str]]:
+    """Decode an ISO 32000-1 ASCII85Decode or ASCIIHexDecode stream with pre-allocation bounds."""
+    if raw_bytes is None or len(raw_bytes) == 0:
+        return None, "PDF_CORRUPTED"
+
+    raw_len = len(raw_bytes)
+    if filter_name in _ASCII85_FILTERS:
+        eod_idx = raw_bytes.find(b"~>")
+        if eod_idx == -1:
+            return None, "PDF_CORRUPTED"
+        if raw_bytes[eod_idx + 2 :].translate(None, _PDF_WHITESPACE_BYTES):
+            return None, "PDF_CORRUPTED"
+        payload = raw_bytes[:eod_idx]
+        z_count = payload.count(b"z")
+        ws_count = sum(
+            payload.count(bytes([b])) for b in _PDF_WHITESPACE_BYTES
+        )
+        b85_digits = len(payload) - z_count - ws_count
+        if b85_digits < 0:
+            return None, "PDF_CORRUPTED"
+        estimated_max_bytes = (z_count * 4) + ((b85_digits * 4 + 4) // 5)
+        if estimated_max_bytes > remaining_total_budget:
+            return None, "PDF_BOMB_DETECTED"
+        if estimated_max_bytes > max_stream_inflation_bytes and (
+            (estimated_max_bytes / raw_len) > max_inflation_ratio
+        ):
+            return None, "PDF_BOMB_DETECTED"
+        try:
+            decoded = base64.a85decode(
+                payload,
+                foldspaces=False,
+                adobe=False,
+                ignorechars=_PDF_WHITESPACE_BYTES,
+            )
+        except ValueError:
+            return None, "PDF_CORRUPTED"
+        return decoded, None
+
+    if filter_name in _ASCIIHEX_FILTERS:
+        eod_idx = raw_bytes.find(b">")
+        if eod_idx == -1:
+            return None, "PDF_CORRUPTED"
+        if raw_bytes[eod_idx + 1 :].translate(None, _PDF_WHITESPACE_BYTES):
+            return None, "PDF_CORRUPTED"
+        hex_body = raw_bytes[:eod_idx].translate(None, _PDF_WHITESPACE_BYTES)
+        estimated_bytes = (len(hex_body) + 1) // 2
+        if estimated_bytes > remaining_total_budget:
+            return None, "PDF_BOMB_DETECTED"
+        if len(hex_body) % 2 == 1:
+            hex_body = hex_body + b"0"
+        try:
+            decoded = binascii.unhexlify(hex_body)
+        except (binascii.Error, ValueError):
+            return None, "PDF_CORRUPTED"
+        return decoded, None
+
+    return None, "PDF_CORRUPTED"
+
+
 def _bounded_flate_uncompressed_len(
     raw_bytes: bytes,
     *,
     remaining_total_budget: int,
     max_stream_inflation_bytes: int,
     max_inflation_ratio: float,
+    ratio_denominator: Optional[int] = None,
 ) -> tuple[Optional[int], Optional[str]]:
     """Decompress a FlateDecode stream in bounded 1 MiB steps and verify complete EOF.
 
@@ -132,6 +204,7 @@ def _bounded_flate_uncompressed_len(
     raw_len = len(raw_bytes)
     if raw_len == 0:
         return 0, "PDF_CORRUPTED"
+    denom = max(1, min(raw_len, int(ratio_denominator))) if ratio_denominator is not None else raw_len
 
     # First try standard zlib wrapper; fall back to raw deflate if headerless
     for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
@@ -145,7 +218,7 @@ def _bounded_flate_uncompressed_len(
                 if observed > remaining_total_budget:
                     return observed, "PDF_BOMB_DETECTED"
                 if observed > max_stream_inflation_bytes and (
-                    (observed / raw_len) > max_inflation_ratio
+                    (observed / denom) > max_inflation_ratio
                 ):
                     return observed, "PDF_BOMB_DETECTED"
                 pending = decomp.unconsumed_tail
@@ -156,7 +229,7 @@ def _bounded_flate_uncompressed_len(
             if observed > remaining_total_budget:
                 return observed, "PDF_BOMB_DETECTED"
             if observed > max_stream_inflation_bytes and (
-                (observed / raw_len) > max_inflation_ratio
+                (observed / denom) > max_inflation_ratio
             ):
                 return observed, "PDF_BOMB_DETECTED"
             if not decomp.eof:
@@ -403,7 +476,12 @@ def validate_pdf_file(
                     total_uncompressed_bytes=total_uncompressed_bytes,
                 )
 
-            if len(filters) > 1:
+            is_allowed_ascii_flate_chain = (
+                len(filters) == 2
+                and filters[0] in _CONTRACTING_ASCII_FILTERS
+                and filters[1] in _FLATE_FILTERS
+            )
+            if len(filters) > 1 and not is_allowed_ascii_flate_chain:
                 return _result_payload(
                     ok=False,
                     error_code="PDF_BOMB_DETECTED",
@@ -438,8 +516,72 @@ def validate_pdf_file(
             raw_len = len(raw_bytes) if raw_bytes is not None else 0
             remaining_budget = max_uncompressed_bytes - total_uncompressed_bytes
 
-            if not filters or (len(filters) == 1 and filters[0] in _CONTRACTING_ASCII_FILTERS):
+            if not filters:
                 uncompressed_len = raw_len
+            elif len(filters) == 1 and filters[0] in _CONTRACTING_ASCII_FILTERS:
+                ascii_decoded, ascii_err = _decode_ascii_filter_bounded(
+                    filters[0],
+                    raw_bytes,
+                    remaining_total_budget=remaining_budget,
+                    max_stream_inflation_bytes=max_stream_inflation_bytes,
+                    max_inflation_ratio=max_inflation_ratio,
+                )
+                if ascii_err is not None or ascii_decoded is None:
+                    return _result_payload(
+                        ok=False,
+                        error_code=ascii_err or "PDF_CORRUPTED",
+                        reason=(
+                            "PDF ASCII stream exceeded safe size limit."
+                            if ascii_err == "PDF_BOMB_DETECTED"
+                            else "Failed to decode ASCII-encoded PDF stream."
+                        ),
+                        page_count=page_count,
+                        xref_count=xref_count,
+                        total_uncompressed_bytes=total_uncompressed_bytes,
+                    )
+                uncompressed_len = len(ascii_decoded)
+            elif is_allowed_ascii_flate_chain:
+                ascii_decoded, ascii_err = _decode_ascii_filter_bounded(
+                    filters[0],
+                    raw_bytes,
+                    remaining_total_budget=remaining_budget,
+                    max_stream_inflation_bytes=max_stream_inflation_bytes,
+                    max_inflation_ratio=max_inflation_ratio,
+                )
+                if ascii_err is not None or ascii_decoded is None or len(ascii_decoded) == 0:
+                    return _result_payload(
+                        ok=False,
+                        error_code=ascii_err or "PDF_CORRUPTED",
+                        reason=(
+                            "PDF ASCII+FlateDecode stream exceeded safe size limit."
+                            if ascii_err == "PDF_BOMB_DETECTED"
+                            else "Failed to decode outer ASCII layer of chained PDF stream."
+                        ),
+                        page_count=page_count,
+                        xref_count=xref_count,
+                        total_uncompressed_bytes=total_uncompressed_bytes,
+                    )
+                observed_len, stream_err = _bounded_flate_uncompressed_len(
+                    ascii_decoded,
+                    remaining_total_budget=remaining_budget,
+                    max_stream_inflation_bytes=max_stream_inflation_bytes,
+                    max_inflation_ratio=max_inflation_ratio,
+                    ratio_denominator=min(raw_len, len(ascii_decoded)),
+                )
+                if stream_err is not None:
+                    return _result_payload(
+                        ok=False,
+                        error_code=stream_err,
+                        reason=(
+                            "PDF ASCII+FlateDecode stream exceeded safe inflation or size limit."
+                            if stream_err == "PDF_BOMB_DETECTED"
+                            else "Failed to decode FlateDecode layer of chained PDF stream."
+                        ),
+                        page_count=page_count,
+                        xref_count=xref_count,
+                        total_uncompressed_bytes=total_uncompressed_bytes + int(observed_len or 0),
+                    )
+                uncompressed_len = int(observed_len or 0)
             elif len(filters) == 1 and filters[0] in _IMAGE_CODEC_FILTERS:
                 # Image codecs require valid positive image XObject dimensions
                 if xref not in validated_image_xref_pixels:

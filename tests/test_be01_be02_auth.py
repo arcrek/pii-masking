@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import datetime
+import tempfile
 import time
 import unittest
+from pathlib import Path
 
+from sqlalchemy import func, select
+
+import app.security as security_pkg
+import app.security.auth as auth_mod
+from app.db.models import Base, LoginRateLimitORM
+from app.db.session import create_db_engine, create_session_factory
 from app.security.auth import (
-    LoginRateLimiter,
     hash_password,
     verify_password,
 )
+from app.security.auth_db import DbLoginRateLimiter
 from app.security.session import (
     SessionManager,
 )
@@ -54,74 +63,134 @@ class TestAuthAndSession(unittest.TestCase):
             auth_mod._ARGON2_HASHER = orig_argon
             auth_mod.bcrypt = orig_bcrypt
 
-    def test_be01_login_rate_limiter_lockout(self) -> None:
-        limiter = LoginRateLimiter(max_attempts=3, window_seconds=10, lockout_seconds=30)
-        username = "test_user"
-        ip = "192.168.1.100"
+    def test_be01_in_memory_login_rate_limiter_removed_and_db_limiter_locks_out(self) -> None:
+        self.assertFalse(hasattr(auth_mod, "LoginRateLimiter"))
+        self.assertFalse(hasattr(security_pkg, "LoginRateLimiter"))
 
-        # Attempts 1 and 2: not locked
-        is_locked, count = limiter.record_failure(username, ip)
-        self.assertFalse(is_locked)
-        self.assertEqual(count, 1)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            engine = create_db_engine(f"sqlite:///{Path(tmp_dir) / 'rl1.db'}")
+            Base.metadata.create_all(engine)
+            sf = create_session_factory(engine)
+            limiter = DbLoginRateLimiter(
+                max_attempts=3,
+                window_seconds=10,
+                lockout_seconds=30,
+                prune_interval_seconds=3600,
+            )
+            username = "test_user"
+            ip = "192.168.1.100"
+            try:
+                with sf() as db:
+                    # Attempts 1 and 2: not locked
+                    r1 = limiter.reserve_attempt(db, username, ip)
+                    self.assertFalse(r1.blocked)
+                    self.assertEqual(r1.attempts, 1)
+                    self.assertFalse(r1.triggered_lockout)
 
-        is_locked, count = limiter.record_failure(username, ip)
-        self.assertFalse(is_locked)
-        self.assertEqual(count, 2)
+                    r2 = limiter.reserve_attempt(db, username, ip)
+                    self.assertFalse(r2.blocked)
+                    self.assertEqual(r2.attempts, 2)
+                    self.assertFalse(r2.triggered_lockout)
 
-        # Attempt 3: reached threshold, must lock
-        is_locked, count = limiter.record_failure(username, ip)
-        self.assertTrue(is_locked)
-        self.assertEqual(count, 3)
+                    # Attempt 3: reaches threshold, triggers lockout for subsequent attempts
+                    r3 = limiter.reserve_attempt(db, username, ip)
+                    self.assertFalse(r3.blocked)
+                    self.assertEqual(r3.attempts, 3)
+                    self.assertTrue(r3.triggered_lockout)
 
-        locked, remaining = limiter.is_locked(username, ip)
-        self.assertTrue(locked)
-        self.assertGreater(remaining, 0)
+                    # Attempt 4: blocked with positive retry_after
+                    r4 = limiter.reserve_attempt(db, username, ip)
+                    self.assertTrue(r4.blocked)
+                    self.assertEqual(r4.attempts, 3)
+                    self.assertGreater(r4.retry_after or 0, 0)
 
-        # Different IP or user is NOT locked
-        other_locked, _ = limiter.is_locked("other_user", ip)
-        self.assertFalse(other_locked)
+                    # Different user on same IP is NOT locked (IP budget is 20)
+                    other = limiter.reserve_attempt(db, "other_user", ip)
+                    self.assertFalse(other.blocked)
 
-        # Reset on success
-        limiter.record_success(username, ip)
-        locked_after_success, _ = limiter.is_locked(username, ip)
-        self.assertFalse(locked_after_success)
+                    # Reset on success clears lockout
+                    limiter.record_success(db, username, ip)
+                    after_success = limiter.reserve_attempt(db, username, ip)
+                    self.assertFalse(after_success.blocked)
+                    self.assertEqual(after_success.attempts, 1)
+            finally:
+                engine.dispose()
 
     def test_be01_lockout_persists_past_window_seconds(self) -> None:
-        """Lockout must NOT be cleared early when time exceeds window_seconds (Critical Finding 5)."""
-        limiter = LoginRateLimiter(max_attempts=2, window_seconds=0.1, lockout_seconds=1.0)
-        username = "brute_force_user"
-        ip = "10.10.10.10"
+        """Lockout must NOT be cleared early when time exceeds window_seconds."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            engine = create_db_engine(f"sqlite:///{Path(tmp_dir) / 'rl2.db'}")
+            Base.metadata.create_all(engine)
+            sf = create_session_factory(engine)
+            limiter = DbLoginRateLimiter(
+                max_attempts=2,
+                window_seconds=0,
+                lockout_seconds=5,
+                prune_interval_seconds=3600,
+            )
+            username = "brute_force_user"
+            ip = "10.10.10.10"
+            try:
+                with sf() as db:
+                    r1 = limiter.reserve_attempt(db, username, ip)
+                    self.assertFalse(r1.blocked)
+                    # Same instant / window: manually force second failure inside window before sleep
+                    row = db.get(LoginRateLimitORM, limiter._make_key(username, ip))
+                    assert row is not None
+                    row.last_attempt_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=5)
+                    db.commit()
 
-        limiter.record_failure(username, ip)
-        is_locked, count = limiter.record_failure(username, ip)
-        self.assertTrue(is_locked)
-        self.assertEqual(count, 2)
+                    r2 = limiter.reserve_attempt(db, username, ip)
+                    self.assertFalse(r2.blocked)
+                    self.assertEqual(r2.attempts, 2)
+                    self.assertTrue(r2.triggered_lockout)
 
-        # Wait for window_seconds to elapse, but stay inside lockout_seconds
-        time.sleep(0.15)
+                    # Wait past window_seconds (0s), while staying inside lockout_seconds (5s)
+                    time.sleep(0.1)
 
-        # Calling record_failure again MUST keep the account locked and not reset count
-        is_still_locked, attempts = limiter.record_failure(username, ip)
-        self.assertTrue(is_still_locked)
-        self.assertEqual(attempts, 2)
+                    r3 = limiter.reserve_attempt(db, username, ip)
+                    self.assertTrue(r3.blocked)
+                    self.assertEqual(r3.attempts, 2)
+                    self.assertGreater(r3.retry_after or 0, 0)
+            finally:
+                engine.dispose()
 
-        # is_locked must also still report locked
-        locked, rem = limiter.is_locked(username, ip)
-        self.assertTrue(locked)
-        self.assertIsNotNone(rem)
-        self.assertGreater(rem, 0)
+    def test_be01_rate_limiter_per_ip_spray_cap_and_pruning(self) -> None:
+        """DbLoginRateLimiter bounds per-IP username-rotation sprays and prunes expired rows."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            engine = create_db_engine(f"sqlite:///{Path(tmp_dir) / 'rl3.db'}")
+            Base.metadata.create_all(engine)
+            sf = create_session_factory(engine)
+            limiter = DbLoginRateLimiter(
+                max_attempts=5,
+                ip_max_attempts=4,
+                window_seconds=60,
+                ip_window_seconds=60,
+                lockout_seconds=120,
+                ip_lockout_seconds=120,
+                prune_batch_size=50,
+                prune_interval_seconds=3600,
+            )
+            spray_ip = "203.0.113.77"
+            try:
+                with sf() as db:
+                    for idx in range(4):
+                        res = limiter.reserve_attempt(db, f"victim_{idx}", spray_ip)
+                        self.assertFalse(res.blocked)
+                    # 5th attempt from same IP with a brand-new username is blocked before creating a user row
+                    blocked_res = limiter.reserve_attempt(db, "victim_999", spray_ip)
+                    self.assertTrue(blocked_res.blocked)
+                    total_rows = int(
+                        db.execute(select(func.count()).select_from(LoginRateLimitORM)).scalar_one()
+                    )
+                    # At most 1 IP row + 4 user rows created despite continued spray
+                    self.assertEqual(total_rows, 5)
 
-    def test_be01_rate_limiter_worst_case_eviction(self) -> None:
-        """Rate limiter strictly caps tracked keys under distributed spray (Suggestion 3)."""
-        max_keys = 20
-        limiter = LoginRateLimiter(max_attempts=5, window_seconds=300.0, lockout_seconds=900.0, max_tracked_keys=max_keys)
-
-        # Insert 30 distinct keys within window (none are expired)
-        for i in range(30):
-            limiter.record_failure(f"user_{i}", f"10.0.0.{i}")
-
-        # Eviction must keep tracked keys under max_tracked_keys
-        self.assertLessEqual(len(limiter._records), max_keys)
+                    future = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=300)
+                    pruned = limiter.prune_expired(db, now=future)
+                    self.assertEqual(pruned, 5)
+            finally:
+                engine.dispose()
 
     def test_be02_session_creation_and_validation(self) -> None:
         session_mgr = SessionManager()

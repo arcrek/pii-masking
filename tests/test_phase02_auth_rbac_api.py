@@ -588,6 +588,11 @@ class TestPhase02AuthRbacAndApi(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             dist = Path(tmp_dir)
             (dist / "index.html").write_text("<html><body>PII Studio SPA</body></html>", encoding="utf-8")
+            (dist / "login").mkdir()
+            (dist / "login" / "index.html").write_text(
+                "<html><body>PII Shield Login</body></html>",
+                encoding="utf-8",
+            )
             (dist / "bundle.js").write_text("console.log('ok');", encoding="utf-8")
 
             app = create_app(config=_build_test_config(), engine=engine, frontend_dist_dir=dist)
@@ -596,13 +601,32 @@ class TestPhase02AuthRbacAndApi(unittest.TestCase):
                 self.assertEqual(root_res.status_code, 200)
                 self.assertIn("PII Studio SPA", root_res.text)
 
+                login_res = client.get("/login/")
+                self.assertEqual(login_res.status_code, 200)
+                self.assertIn("PII Shield Login", login_res.text)
+
+                login_file_res = client.get("/login/index.html")
+                self.assertEqual(login_file_res.status_code, 200)
+                self.assertIn("PII Shield Login", login_file_res.text)
+
                 deep_res = client.get("/studio/doc-123")
                 self.assertEqual(deep_res.status_code, 200)
                 self.assertIn("PII Studio SPA", deep_res.text)
 
+                for html_res in (root_res, login_res, login_file_res, deep_res):
+                    self.assertEqual(html_res.headers.get("cache-control"), "no-store")
+                    self.assertEqual(html_res.headers.get("x-content-type-options"), "nosniff")
+                    self.assertEqual(html_res.headers.get("x-frame-options"), "DENY")
+                    self.assertEqual(html_res.headers.get("referrer-policy"), "no-referrer")
+                    csp = html_res.headers.get("content-security-policy", "")
+                    self.assertIn("default-src 'self'", csp)
+                    self.assertIn("frame-ancestors 'none'", csp)
+
                 asset_res = client.get("/bundle.js")
                 self.assertEqual(asset_res.status_code, 200)
                 self.assertIn("console.log('ok')", asset_res.text)
+                self.assertEqual(asset_res.headers.get("x-content-type-options"), "nosniff")
+                self.assertNotEqual(asset_res.headers.get("cache-control"), "no-store")
 
                 # Unknown /api/v1/* must return JSON 404, NOT index.html
                 api_404 = client.get("/api/v1/does-not-exist")
